@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -82,4 +82,10 @@ test('documents, built files, the worker and API answers all carry the security 
   assert.equal(response.status,200,path);
   assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name=>[name,response.headers.get(name)])),expected,path);
  }
+});
+
+test('the server mounts the security headers globally, before any route or router',()=>{
+ const server=readFileSync('src/server.ts','utf8'),mount=server.indexOf('app.use(compression());app.use(securityHeadersMiddleware);');
+ assert.ok(mount>=0,'src/server.ts mounts the headers right after compression()');
+ for(const route of ['app.get(',"app.use('/api"])assert.ok(server.indexOf(route)>mount,`before the first ${route}`);
 });

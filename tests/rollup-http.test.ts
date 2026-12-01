@@ -151,6 +151,22 @@ test('a full budget table drops expired entries, not the budgets still running',
  assert.equal((await from('203.0.113.1')).status,429,'the running budget survives');
 });
 
+test('past 10,000 running budgets the table drops the oldest, and only as many as it must',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_000_000});
+ const app=express();app.set('trust proxy',true);app.use('/api/rollup',createRollupRouter(()=>({ready:()=>true,submit:async()=>{}}) as unknown as RollupService));
+ const server=app.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const base=`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/rollup`,from=async(address:string)=>(await post(base+'/x',{},undefined,{'x-forwarded-for':address})).status;
+ const filler=(i:number)=>`10.0.${i>>8}.${i&255}`,spend=async(address:string,times:number)=>{for(let i=0;i<times;i++)assert.equal(await from(address),404,`${address} POST ${i+1}`);};
+ await spend('203.0.113.1',60);assert.equal(await from('203.0.113.1'),429);
+ for(let i=0;i<10_000;i+=100)await Promise.all(Array.from({length:100},(_,j)=>from(filler(i+j))));
+ assert.equal(await from('203.0.113.1'),429,'10,001 budgets fit');
+ await spend('203.0.113.2',60);
+ assert.equal(await from('198.51.100.1'),404);
+ assert.equal(await from('203.0.113.2'),429,'the newest full budget survives');
+ assert.equal(await from('203.0.113.1'),404,'the oldest was dropped');
+ await spend(filler(5_000),59);assert.equal(await from(filler(5_000)),429,'a running budget past the oldest keeps its count');
+});
+
 const TOKEN='per-process-token',claim={'x-shielded-gateway':TOKEN};
 
 test('gateway traffic on loopback skips the per-address POST limit',async t=>{
