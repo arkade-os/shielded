@@ -462,6 +462,14 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
      });
     }
     if(journal.status().pending){
+     if(Transaction.fromPSBT(base64.decode(journal.pendingPlan()!.request.arkTx)).id===tx.id){
+      // Only the plan holds this batch's note records. Without `sent`, reconcile cannot abandon a plan whose transaction landed.
+      const was=sent;let r:{receipt?:StockNativeReceipt}={};sent=undefined;
+      try{r=await journal.reconcile() as {receipt?:StockNativeReceipt};}finally{if(!r.receipt)sent=was;}
+      if(!r.receipt)throw new Error(`Transaction ${tx.id} is this operator's own batch ${archive.batches}; it settles from its plan once the network shows it.`);
+      inflight=[];inflightPadding=[];
+      return {batch:archive.batches,txid:r.receipt.txid};
+     }
      journal.discard();sent=undefined;
      if(state.batchCount>archive.batches)state.undoLast();
      padding[inflightKind].unshift(...inflightPadding);pending[inflightKind].unshift(...inflight);inflight=[];inflightPadding=[];

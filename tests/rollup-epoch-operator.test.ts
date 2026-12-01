@@ -625,6 +625,46 @@ test('after a restart, following the winner drops the journaled plan with no app
  assert.deepEqual([c.status().pending,c.state.commitment()],[undefined,a.state.commitment()]);
 });
 
+const body=(r:RollupEpochRecord)=>({kind:r.kind,slots:r.slots,noteBlockRoot:r.noteBlockRoot});
+/** The operator's batch lands but its submit throws, so its plan stays journaled; `ref` builds the same batch on a network that answers, for the record the plan holds. */
+async function lostAnswer(t:TestContext,indexed:boolean){
+ const w=await world(64),found=new Map<string,StockNativeReceipt>(),drops:string[][]=[],net={indexed},refDir=mkdtempSync(join(tmpdir(),'rollup-epoch-ref-'));
+ const transport:RollupTransport={...w.transport,lookup:async request=>net.indexed?found.get(request.arkTx):undefined,
+  submit:async(request,first)=>{found.set(request.arkTx,await w.transport.submit(request,first));throw new Error('proxy timeout');}};
+ const open=()=>w.open(t,{transport,onDrop:ids=>drops.push(ids)}),op=await open();
+ const ref=await w.open(t,{directory:refDir,transport:{...w.transport,submit:async(request,first)=>{const receipt=await w.transport.submit(request,first);w.landed.pop();return receipt;}}});
+ const mine=await w.shield(op.state,1000n),pads=padsFor(op.state,'spend',BATCH_SLOTS-1);
+ for(const o of [op,ref]){await o.submit(mine);o.addPadding(pads);}
+ assert.match(await blocked(op),/proxy timeout/);
+ assert.equal(await landsAs(ref),0);
+ return {w,op,mine,net,drops,open,expected:recordIn(refDir,0)};
+}
+
+test('following the operator\'s own landed batch whose answer was lost keeps the plan\'s record and note records, and drops nothing',async t=>{
+ const {w,op,mine,drops,expected}=await lostAnswer(t,true),{tx}=landedTx(w,0);
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:1}),{batch:0,txid:tx.id});
+ const record=recordAt(w,0);
+ assert.deepEqual([body(record),record.txid,chainOnly(record),record.slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!))],[body(expected),tx.id,false,true]);
+ assert.deepEqual([op.status().pending,op.pendingIds(),drops,stateAt(op)],[undefined,[],[],headAt(op)]);
+});
+
+test('following the operator\'s own batch before the network shows it leaves the plan to the tick, which lands its record',async t=>{
+ const {w,op,net,expected}=await lostAnswer(t,false);
+ await assert.rejects(op.follow({...landedTx(w,0),at:1}),/own batch 0/);
+ assert.deepEqual([op.status().pending?.stage,readdirSync(join(w.dir,'batches'))],['submitted',[]]);
+ assert.match(await blocked(op),/no known outcome/,'the refused follow kept the resend grace');
+ net.indexed=true;
+ assert.equal(await landsAs(op),0);
+ assert.deepEqual([body(recordAt(w,0)),stateAt(op)],[body(expected),headAt(op)]);
+});
+
+test('a follow that brings the slots of the operator\'s own batch, after a restart, still ends with the plan\'s record',async t=>{
+ const {w,op,open,expected}=await lostAnswer(t,true);
+ op.close();const again=await open();
+ assert.deepEqual(await again.follow({...landedTx(w,0),slots:expected.slots.map(({ciphertext:_,...s})=>s),at:1}),{batch:0,txid:landedTx(w,0).tx.id});
+ assert.deepEqual([body(recordAt(w,0)),stateAt(again)],[body(expected),headAt(again)]);
+});
+
 test('a follow whose journal write fails applies nothing, and the batch is followed once the journal is free',async t=>{
  const w=await world(64),a=await w.open(t);
  await land(a,'spend',[fastSpend(a.state)]);

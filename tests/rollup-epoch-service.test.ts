@@ -266,6 +266,23 @@ test('/external waits for the batch in flight, then follows the winner though th
  service.close();
 });
 
+test('/external of the pool\'s own batch whose answer was lost settles it from its plan, and its spend reads included',async t=>{
+ const net=offline(),service=await ready(net,scratch('rollup-epoch-own-'),keySet('epoch'),'64'),found=new Map<string,StockNativeReceipt>(),{submit,lookup}=net.transport;
+ let indexed=false;
+ net.transport.submit=async(request,first)=>{found.set(request.arkTx,await submit(request,first));throw new Error('proxy timeout');};
+ net.transport.lookup=async request=>indexed?found.get(request.arkTx):undefined;
+ t.after(()=>{net.transport.submit=submit;net.transport.lookup=lookup;});
+ await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
+ const spend=epochSpend(deposit(anchors(service),0n)) as {id:string};
+ await service.submit(spend as never);
+ await until('the batch landed and its lost answer blocks the pool',()=>net.landed.length===1&&net.logs.some(line=>line.includes('proxy timeout')),net);
+ const txid=net.landed[0]!.id;
+ // No timer runs between these two lines and the follow taking the pool's turn, so the tick cannot settle the batch first.
+ indexed=true;
+ assert.deepEqual(await service.external(txid),{batch:0,txid});
+ assert.deepEqual([service.spend(spend.id),chainOnly(batchesOf(service,0,1)[0]!)],[{status:'included',batch:0,txid},false]);
+});
+
 test('/external fills in a batch it followed chain-only, and /batches then serves the full record',async t=>{
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-enriched-');
  (await ready(net,directory,keys,'64')).close();
