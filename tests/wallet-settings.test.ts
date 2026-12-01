@@ -97,3 +97,13 @@ test('the backup card on Home never shows the words; Show phrase opens Settings 
  assert.match(wallet,/<WalletBackupCard words=\{phraseWords\} onReveal=\{\(\)=>openSettings\('phrase'\)\} onSaved=\{/);
  assert.ok(wallet.includes('menu={<WalletSecurityMenu canReveal={true} unsaved={!backedUp&&!!secret} '),'the phrase row stays reachable before the backup, carrying its badge');
 });
+
+test('the dock and the desktop sections lead each label with its icon',()=>{
+ const fallback=renderToStaticMarkup(createElement(Icon,{name:'nope'}));
+ for(const name of ['receive','send'])assert.notEqual(renderToStaticMarkup(createElement(Icon,{name})),fallback,name);
+ const wallet=page();
+ assert.ok(wallet.includes("const NAV_ICON={home:'wallet',activity:'clock',receive:'receive',send:'send'} as const;"));
+ assert.ok(wallet.includes("onClick={()=>selectTab(name)}><Icon name={NAV_ICON[name]} size={18}/>{name[0]!.toUpperCase()+name.slice(1)}</button>)}</nav>}"),'desktop');
+ assert.ok(wallet.includes("onClick={()=>openPanel(name)}><Icon name={NAV_ICON[name]} size={18}/>{name[0]!.toUpperCase()+name.slice(1)}</button>)}</nav></>}"),'dock');
+ assert.match(css(),/\.stock-page \.stock-dock button,\.stock-page \.stock-main-tabs button\{display:flex;align-items:center;justify-content:center;gap:6px\}/);
+});
