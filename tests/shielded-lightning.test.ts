@@ -64,6 +64,13 @@ test('a locally impossible explicit amount is refused before any quote disclosur
  assert.equal(remote.quoted(),0);
 });
 
+test('a Lightning payment under 330 sats is refused as below the pool floor, not as a missing note',async()=>{
+ const {wallet}=fakeWallet({arkade:0}),floored={...wallet,canWithdraw:(amount:bigint)=>amount>=330n} as ShieldedWallet,remote=fakeRail([{total:103,send:handle}]);
+ await assert.rejects(poolFunded(floored,remote.rail).quote(req(INVOICE,100),{} as never),{message:'Lightning payments from the pool start at 330 sats.'});
+ assert.equal(remote.quoted(),0);
+ await assert.rejects(poolFunded(floored,remote.rail).quote(req(INVOICE),{} as never),{message:'Lightning payments from the pool start at 330 sats.'});
+});
+
 test('a Lightning address whose Arkade destination the pool cannot pay hands over to its Lightning option',async t=>{
  const foreign=new ArkAddress(await SingleKey.fromPrivateKey(new Uint8Array(32).fill(5)).xOnlyPublicKey(),new Uint8Array(32).fill(7),decoded.hrp).encode();
  let offline=false;

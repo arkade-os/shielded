@@ -3,21 +3,22 @@ import {LnurlError,LnurlTransportError,createLnurlClient,toPayRequestUrl,type Ln
 import {lnurlRails} from '@arkade-os/lnurl-client/arkade';
 import {lightningRail,type SwapClient,type SwapRailClient} from '@arkade-os/swap';
 import {LNURL_BASE,isSealedFetch} from './network-privacy.ts';
+import {DUST} from './pool.ts';
 import {shieldedRail,shieldedTargetOf,shieldedWithdrawRail} from './rails.ts';
 import type {ShieldedWallet} from './wallet.ts';
 
 export {LNURL_BASE};
 export const FOREIGN_LNURL=`With private networking on, this wallet pays only Lightning addresses at ${new URL(LNURL_BASE).host} for now. Ask the payee for a Lightning invoice instead.`;
-const sats=(value:number)=>value.toLocaleString('en-US');
+const sats=(value:number)=>value.toLocaleString('en-US'),POOL_FLOOR=`Lightning payments from the pool start at ${DUST} sats.`;
 // A network blip is not a refusal: falling back on one would charge a swap fee for a payment the pool could make free.
 const transient=(error:unknown)=>error instanceof LnurlTransportError||(error instanceof LnurlError&&(error.retryable||(error.httpStatus??0)>=500));
 
 export function poolFunded(wallet:ShieldedWallet,rail:PaymentRail):PaymentRail{
  return {...rail,async quote(req,ctx){
   await wallet.restoreLightningSpends();
-  if(req.amount!==undefined&&(!Number.isSafeInteger(req.amount)||req.amount<=0||!wallet.canWithdraw(BigInt(req.amount))))throw new Error('No single unreserved pool note covers this Lightning payment.');
+  if(req.amount!==undefined&&(!Number.isSafeInteger(req.amount)||req.amount<=0||!wallet.canWithdraw(BigInt(req.amount))))throw new Error(req.amount!>0&&req.amount!<DUST?POOL_FLOOR:'No single unreserved pool note covers this Lightning payment.');
   const quote=await rail.quote(req,ctx);
-  const check=()=>{if(!Number.isSafeInteger(quote.total)||quote.total<=0||!wallet.canWithdraw(BigInt(quote.total)))throw new Error(`No single unreserved pool note covers the ${sats(quote.total)} sats this Lightning payment needs.`);};
+  const check=()=>{if(!Number.isSafeInteger(quote.total)||quote.total<=0||!wallet.canWithdraw(BigInt(quote.total)))throw new Error(quote.total>0&&quote.total<DUST?POOL_FLOOR:`No single unreserved pool note covers the ${sats(quote.total)} sats this Lightning payment needs.`);};
   check();return {...quote,send:async()=>{await wallet.restoreLightningSpends();check();const expiresAt=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt;if(expiresAt!==undefined&&expiresAt*1000<=Date.now())throw new Error('This Lightning quote expired. Request a new quote before paying.');return quote.send();}};
  }};
 }

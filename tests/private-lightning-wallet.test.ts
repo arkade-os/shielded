@@ -1047,6 +1047,15 @@ test('terminal updates during acceptance dispose once after the payment returns 
  }finally{await service[Symbol.asyncDispose]();}
 });
 
+test('a Lightning invoice under 330 sats is refused as below the pool floor, before anything is allocated',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository();f.wallet.canWithdraw=(n:bigint)=>n>=330n&&n<=5000n;
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await assert.rejects(service.quote({to:'lntbs-invoice',amount:100n}),{message:'Lightning payments from the pool start at 330 sats.'});
+  assert.deepEqual(await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool),[]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
 for(const disposeDuringRepair of [false,true])test(`live terminal receipt repair uses atomic IndexedDB persistence ${disposeDuringRepair?'while disposal waits':'and enriches payer history'}`,async()=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),poolName=`live-receipt-${crypto.randomUUID()}`,errors:Error[]=[];
  Object.assign(f.wallet.pool.status.pool!,{token:poolName});

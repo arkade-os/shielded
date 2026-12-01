@@ -391,7 +391,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   if(amount===undefined||amount<=0n||amount>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('Lightning needs a valid whole-sat amount');
   const fee=receive?feeOn(wallet,amount):0n;
   if(receive&&amount-fee<BigInt(DUST))throw new Error(`Each individual Lightning payout needs at least ${DUST} sats to enter the shielded pool${fee?`, plus the pool's ${fee}-sat deposit fee`:''}.`);
-  if(send&&!wallet.canWithdraw(amount))throw new Error('No single unreserved pool note covers this Lightning payment');
+  if(send&&!wallet.canWithdraw(amount))throw new Error(amount<BigInt(DUST)?`Lightning payments from the pool start at ${DUST} sats.`:'No single unreserved pool note covers this Lightning payment');
   // Swap refuses an unserved route only in the session quote below, after the artifact is allocated and watched, and nothing ends it.
   // Discovery keeps its snapshot up to 10 minutes while a session quote loads afresh, so a miss is confirmed on a fresh client first.
   if(resolution.market===undefined&&(await freshResolve(input)).market===undefined){const [from,to]=[resolution.give,resolution.take].map(e=>`${e.corridor}:${isBtcAssetLenient(e.asset)?'btc':e.asset}`);throw new UnsupportedRoute(`no market serves ${from} -> ${to} on the active discovery snapshot`,{give:resolution.give.corridor,take:resolution.take.corridor});}
