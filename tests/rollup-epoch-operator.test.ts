@@ -665,9 +665,22 @@ test('past the own-follow grace, a follow of the operator\'s own batch the netwo
  await assert.rejects(op.follow({...landedTx(w,0),at:landed+5000}),/own batch 0/,'inside the grace');
  assert.equal(op.status().pending?.stage,'submitted');
  assert.deepEqual(await op.follow({...landedTx(w,0),at:landed-1}),{batch:0,txid:tx.id});
- assert.deepEqual([op.status().pending,body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id)],[undefined,body(expected),true,headAt(op),1]);
+ assert.deepEqual([op.status().pending,body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id),kept(w)],[undefined,body(expected),true,headAt(op),1,1]);
  net.indexed=true;await queue(op);assert.match(await blocked(op),/proxy timeout/);
+ assert.equal(kept(w),0,'the plan kept for the give-up goes at the next tick, its head moved');
  assert.equal(await landsAs(op),1,'built, sent and settled on the followed head');
+});
+
+test('a crash right after giving up an own pending plan loses no note records: the reopened operator follows with the plan kept on disk',async t=>{
+ const {w,op,open,mine,expected}=await lostAnswer(t,false),{tx}=landedTx(w,0),at=Date.now()-OWN_FOLLOW_GRACE_MS-1,rename=fs.renameSync;
+ t.mock.method(console,'warn',()=>{});
+ const died=t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{if(String(to).includes('batches'))throw new Error('the process died here');return rename(from,to);});
+ syncBuiltinESMExports();
+ try{await assert.rejects(op.follow({...landedTx(w,0),at}),/the process died here/);}finally{died.mock.restore();syncBuiltinESMExports();}
+ assert.deepEqual([op.status().pending,readdirSync(join(w.dir,'batches')).filter(n=>n.endsWith('.json'))],[undefined,[]],'the plan left the journal before any record was written');
+ op.close();const again=await open();
+ assert.deepEqual(await again.follow({...landedTx(w,0),at}),{batch:0,txid:tx.id});
+ assert.deepEqual([body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(again)],[body(expected),true,headAt(again)]);
 });
 
 test('past the own-follow grace, a follow of the operator\'s own batch the network does confirm still settles from its plan',async t=>{

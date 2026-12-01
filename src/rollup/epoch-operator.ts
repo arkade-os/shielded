@@ -133,6 +133,8 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  const poolCoin=(c:RollupPoolCoin,leaf:Uint8Array):RollupCoin=>({txid:c.txid,vout:c.vout,value:c.value,sourceTx:hex.decode(c.sourceTxHex),tapTree:pool.tree.encode(),leaf:pool.tree.findLeaf(hex.encode(leaf))});
  const headOf=(plan:RollupEpochPlan)=>{const input=Transaction.fromPSBT(base64.decode(plan.request.checkpoints[0]!)).getInput(0);return {txid:hex.encode(input.txid!),vout:input.index!};};
  const keptPath=(plan:RollupEpochPlan)=>join(kept,`${Transaction.fromPSBT(base64.decode(plan.request.arkTx)).id}.json`);
+ // Staged outside abandoned/, which older versions parse file by file, so a crash mid-write leaves nothing there.
+ const keep=(plan:RollupEpochPlan)=>writeSnapshot(keptPath(plan),new TextEncoder().encode(JSON.stringify(plan)),join(o.directory,'abandoned.json.tmp'));
  let sent:{at:number;failed:boolean;tries:number;graceMs:number}|undefined;
  const lastBatchAt:Record<EpochBatchKind,number>={spend:-Infinity,join:-Infinity,recover:-Infinity};
  const journal=await openStockJournal<RollupArchive,RollupEpochPlan,StockNativeReceipt>(join(o.directory,'journal'),o.pin,o.genesis,{
@@ -150,8 +152,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   abandoned:async plan=>{
    if(!sent?.failed||sent.tries<2||now()-sent.at<sent.graceMs)return false;
    if(await o.transport.lookup(plan.request)||!await o.transport.unspent(headOf(plan)))return false;
-   // Staged outside abandoned/, which older versions parse file by file, so a crash mid-write leaves nothing there.
-   writeSnapshot(keptPath(plan),new TextEncoder().encode(JSON.stringify(plan)),join(o.directory,'abandoned.json.tmp'));return true;
+   keep(plan);return true;
   },
   apply:(archive,plan,receipt)=>{
    writeSnapshot(bodyPath(archive.batches),new TextEncoder().encode(JSON.stringify({...plan.record,txid:receipt.txid,at:now()})));indexTxid(archive.batches,receipt.txid);batchTxids?.add(receipt.txid);
@@ -488,12 +489,14 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
       try{r=await journal.reconcile() as {receipt?:StockNativeReceipt};}catch(error){failed={error};}finally{if(!r.receipt)sent=was;}
       if(r.receipt){inflight=[];inflightPadding=[];return {batch:archive.batches,txid:r.receipt.txid};}
       waitOrGiveUp('own','it settles from its plan',()=>plan,failed);
+      // Kept before the journal lets it go: a crash before this follow writes its record leaves a kept plan the next follow or tick uses.
+      keep(plan);
      }
      journal.discard();sent=undefined;
      if(state.batchCount>archive.batches)state.undoLast();
      padding[inflightKind].unshift(...inflightPadding);pending[inflightKind].unshift(...inflight);inflight=[];inflightPadding=[];
     }
-    if(existsSync(join(kept,`${tx.id}.json`))){
+    if(!givenUp&&existsSync(join(kept,`${tx.id}.json`))){
      let adopted:RollupTick|false,failed:{error:unknown}|undefined;
      // A throw after adopt journaled the plan leaves it pending, which only the pending path may settle.
      try{adopted=await adopt(tx.id);}catch(error){if(journal.status().pending)throw error;failed={error};}
