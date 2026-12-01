@@ -4,7 +4,8 @@ type JournalStorage=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 export interface NativeMutation {url:string;method:string;body?:string}
 export interface NativeMutationResponse extends NativeMutation {status:number;requestBody?:string}
 interface PendingMutation {origin:string;id:string;body:string;nullifiers:string[];coin?:string;createdAt:number;batchAt?:number}
-const KEY='shielded-native-pool-mutations-v1',MAX_BYTES=4*1024*1024,MAX_ENTRIES=256,TRACKED_MS=3_600_000;
+const KEY='shielded-native-pool-mutations-v1',MAX_BYTES=4*1024*1024,MAX_ENTRIES=256;
+export const TRACKED_MS=3_600_000;
 /** Native posts have no relay holding a sealed copy, but their client timeouts are not a bound the pool enforces, so they keep the sealed path's grace. */
 export const NATIVE_GRACE_MS=900_000;
 export const REFUSED_CODES=new Set(['slot-shape','group-invalid','recover-unarchived','window-tag','nullifier-range','stale-anchor','fee-missing']);
