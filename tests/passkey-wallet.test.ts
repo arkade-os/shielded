@@ -12,7 +12,7 @@ import {parseMasterSecret} from '../packages/protocol/src/wallet-keys.ts';
 import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {LOCKED,createLockedPageWallet,lockedRecordOf,unlockPageWallet} from '../app/src/locked-wallet.ts';
 import {BORN,CREATED,PASSKEY,SECRET,createPageWallet,createPasskeyPageWallet,pageCache,passkeyFailureView,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
-import {WalletBackupCard} from '../app/src/WalletSecurityMenu.tsx';
+import {WalletBackupCard,WalletPhrase} from '../app/src/WalletSecurityMenu.tsx';
 
 const RP='shielded.mutinynet.arkade.sh';
 const storageOf=()=>{
@@ -64,9 +64,9 @@ test('a passkey wallet stores today’s secret beside its passkey record, and sh
    if(wordCount===12)assert.ok(!value.includes(hex(prf.subarray(0,16))),'no PRF output or entropy at rest');
   }
   if(wordCount===24)assert.equal(made.secret,hex(prf),'a 24-word secret is its PRF output, as every 24-word secret is its words');
-  const card=renderToStaticMarkup(createElement(WalletBackupCard,{words:passkeyRecordOf(storage)!.words,phrase:made.words,reveal:true,onReveal:()=>{},onSaved:()=>{}}));
+  const card=renderToStaticMarkup(createElement(WalletBackupCard,{words:passkeyRecordOf(storage)!.words,onReveal:()=>{},onSaved:()=>{}}));
   assert.match(card,new RegExp(`These ${wordCount} words restore your pool notes`));
-  assert.equal([...card.matchAll(/<li>/g)].length,wordCount);
+  assert.equal([...renderToStaticMarkup(createElement(WalletPhrase,{phrase:made.words})).matchAll(/<li>/g)].length,wordCount);
  }
 });
 

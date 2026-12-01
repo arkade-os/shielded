@@ -3,12 +3,6 @@ import {useState} from 'react';
 // Unique across React roots, unlike useId, so no mark resolves another mark's gradient.
 let marks=0;
 
-export function WalletHeaderActions({native,onAbout}:{native:boolean;onAbout:()=>void}){
- return native
-  ? <button type="button" className="stock-home" aria-haspopup="dialog" onClick={onAbout}>About</button>
-  : <a className="stock-home" href="/">About</a>;
-}
-
 /** The app icon's shield, drawn from src-tauri/icon.svg without its square. */
 export function BrandMark(){
  const [id]=useState(()=>`brand-mark-${++marks}`);

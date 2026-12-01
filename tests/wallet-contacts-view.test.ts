@@ -19,6 +19,11 @@ test('the empty card explains contacts stay local and recents are off',()=>{
  assert.match(html,/<input type="checkbox" name="remember-recents"\/>Remember recent payees/);assert.doesNotMatch(html,/Clear recents/);
 });
 
+test('the card body shows at once under its Settings heading, not behind a closed disclosure',()=>{
+ assert.match(card({}),/^<div class="stock-contacts"><p class="stock-muted">/);
+ assert.doesNotMatch(card({}),/<details|<summary/);
+});
+
 test('the card lists each contact with its short address',()=>{
  const html=card({contacts:[{address:SH,name:'Bob',at:1},{address:ARK,name:'Carol',at:2}]});
  for(const text of ['Bob','Carol',shortValue(SH),shortValue(ARK),'Edit','Delete'])assert.ok(html.includes(text),text);

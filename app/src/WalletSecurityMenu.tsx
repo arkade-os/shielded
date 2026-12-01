@@ -1,21 +1,32 @@
-import {CopyButton} from './components.tsx';
+import type {MouseEvent} from 'react';
+import {CopyButton,Icon} from './components.tsx';
 
-export type WalletSecurityView='phrase'|'viewing'|'clear';
+export type WalletSecurityView='phrase'|'contacts'|'viewing'|'network'|'details'|'clear';
 
-export function WalletSecurityMenu({canReveal,canClear,onOpen}:{canReveal:boolean;canClear:boolean;onOpen:(view:WalletSecurityView)=>void}){
+export function WalletSecurityMenu({canReveal,unsaved=false,settled,ready,contacts,balanceHidden=false,onBalanceHidden,native,canClear,onOpen,onAbout,onAboutLink}:{canReveal:boolean;unsaved?:boolean;settled:boolean;ready:boolean;contacts:number;balanceHidden?:boolean;onBalanceHidden?:()=>void;native:boolean;canClear:boolean;onOpen:(view:WalletSecurityView)=>void;onAbout:()=>void;onAboutLink?:(event:MouseEvent<HTMLAnchorElement>)=>void}){
+ const row=(view:WalletSecurityView,icon:string,title:string,line:string,badge?:string,danger=false)=><button type="button" className={'stock-security-choice'+(danger?' stock-security-danger':'')} data-settings-row={view} onClick={()=>onOpen(view)}><Icon name={icon}/><strong>{title}{badge&&<em className="stock-settings-badge">{badge}</em>}</strong><small>{line}</small><span aria-hidden="true">›</span></button>;
+ const about=<><Icon name="info"/><strong>About Shielded</strong><small>How it works, source and build</small><span aria-hidden="true">›</span></>;
  return <div className="stock-security-menu">
-  {canReveal&&<button type="button" className="stock-security-choice" onClick={()=>onOpen('phrase')}><strong>Recovery phrase</strong><small>Back up or reveal your words</small><span aria-hidden="true">›</span></button>}
-  <button type="button" className="stock-security-choice" onClick={()=>onOpen('viewing')}><strong>Viewing access</strong><small>Share read-only wallet history</small><span aria-hidden="true">›</span></button>
-  {canClear&&<button type="button" className="stock-security-choice stock-security-danger" onClick={()=>onOpen('clear')}><strong>Clear wallet</strong><small>Remove this wallet from this device</small><span aria-hidden="true">›</span></button>}
+  {canReveal&&row('phrase','lock','Recovery phrase','Back up or view your recovery phrase',unsaved?'Not backed up':undefined)}
+  {settled&&row('contacts','contacts','Contacts',contacts?`${contacts} saved`:'Save people you pay')}
+  {settled&&row('viewing','eye','Viewing access','Share read-only wallet history')}
+  <button type="button" role="switch" aria-checked={balanceHidden} className="stock-security-choice" data-settings-row="hide" onClick={onBalanceHidden}><Icon name="eye-off"/><strong>Hide balance</strong><span className="stock-settings-switch" aria-hidden="true"/></button>
+  {row('network','test','Network','Mutinynet · test funds only')}
+  {ready&&row('details','layers','Wallet details','Notes and pool activity')}
+  {native?<button type="button" className="stock-security-choice" data-settings-row="about" aria-haspopup="dialog" onClick={onAbout}>{about}</button>:<a className="stock-security-choice" data-settings-row="about" href="/" onClick={onAboutLink}>{about}</a>}
+  {canClear&&row('clear','trash','Clear wallet','Remove this wallet from this device',undefined,true)}
  </div>;
 }
+
+/** Clearing an unsaved wallet destroys its only copy of the secret, so it waits for a backup or a look at the words. */
+export const clearNeedsBackup=(hasSecret:boolean,backedUp:boolean,seen:boolean)=>hasSecret&&!backedUp&&!seen;
 
 export function WalletPhrase({phrase}:{phrase:string}){
  return <><ol className="stock-words">{phrase.split(' ').map((word,i)=><li key={i}>{word}</li>)}</ol><CopyButton value={phrase}/></>;
 }
 
-export function WalletBackupCard({words,phrase,reveal,error,onReveal,onSaved}:{words:number;phrase:string;reveal:boolean;error?:string;onReveal:()=>void;onSaved:()=>void}){
- return <section className="stock-card stock-recovery"><h2>Save your recovery phrase</h2><p className="stock-muted">{`These ${words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds.`}</p><details className="stock-more"><summary>Before you switch devices</summary><p className="stock-muted">Keep this browser&apos;s data until pending Lightning swaps and their payouts have finished. The phrase alone does not restore every outstanding swap.</p></details>{reveal&&<WalletPhrase phrase={phrase}/>}{error&&<p className="stock-blocked" role="alert">{error}</p>}<div className="stock-actions">{!reveal&&<button onClick={onReveal}>Show phrase</button>}<button className="stock-ghost" onClick={onSaved}>I saved it</button></div></section>;
+export function WalletBackupCard({words,onReveal,onSaved}:{words:number;onReveal:()=>void;onSaved:()=>void}){
+ return <section className="stock-card stock-recovery"><h2>Save your recovery phrase</h2><p className="stock-muted">{`These ${words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds.`}</p><details className="stock-more"><summary>Before you switch devices</summary><p className="stock-muted">Keep this browser&apos;s data until pending Lightning swaps and their payouts have finished. The phrase alone does not restore every outstanding swap.</p></details><div className="stock-actions"><button onClick={onReveal}>Show phrase</button><button className="stock-ghost" onClick={onSaved}>I saved it</button></div></section>;
 }
 
 export function WalletCreatedNotice({created}:{created:number}){
