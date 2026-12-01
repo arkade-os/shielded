@@ -271,7 +271,20 @@ export async function importLegacySent(wallet:Pick<ShieldedWallet,'account'|'rec
 }
 
 export const WALLET_EXISTS='A wallet already exists in this browser. Reload to open it.';
-/** A stored wallet that cannot open: a startup error, or a pool that answered but is not ready (the page reads /status once and never opens then). */
+export const POOL_WAIT_MS=5000;
+/** The pool restarts on every deploy, so a page opened meanwhile asks again until it is ready instead of waiting for a reload. */
+export async function readUntilReady<T extends {phase?:string}>(read:()=>Promise<T|undefined>,signal:AbortSignal,o:{onAnswer:(status:T)=>void;stopped?:()=>boolean}):Promise<T|undefined>{
+ for(;;){
+  const status=await read();
+  if(!status||signal.aborted||o.stopped?.())return;
+  o.onAnswer(status);
+  if(status.phase==='ready')return status;
+  await new Promise<void>(resolve=>{const timer=setTimeout(done,POOL_WAIT_MS);function done(){clearTimeout(timer);signal.removeEventListener('abort',done);resolve();}signal.addEventListener('abort',done);});
+  if(signal.aborted||o.stopped?.())return;
+ }
+}
+export const poolWaitLine=(phase?:string)=>phase===undefined||phase==='ready'?undefined:phase==='blocked'?'The pool is stopped. Your wallet opens when it is back.':'The pool is starting. Your wallet opens when it is ready.';
+/** A stored wallet that cannot open yet: a startup error, or a pool that answers but is not ready while readUntilReady waits for it. */
 export const earlyPhraseOffered=(o:{secret:string;restoring:boolean;error:string;phase?:string})=>!!o.secret&&!o.restoring&&(!!o.error||(o.phase!==undefined&&o.phase!=='ready'));
 export const passkeyUserName=(at:number)=>`Shielded wallet · ${new Date(at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}`;
 /** A browser that reports no PRF returns no PRF result at create, which the SDK calls 'unknown', not 'unsupported': no fallback, only an orphan passkey. */
