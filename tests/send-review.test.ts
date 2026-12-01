@@ -146,9 +146,9 @@ test('an expired quote stays readable as expired, while read, confirm and send b
 
 test('a sent payment says what went where, then offers Done and Send another',()=>{
  const html=renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS,name:()=>'Alice'}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
- assert.ok(html.includes('<h3 tabindex="-1">Sent</h3><p>1,000 sats to Alice</p><p class="stock-muted">Withdraw from the pool</p>'));
+ assert.match(html,/^<div class="stock-send stock-review"><span class="stock-result-mark" aria-hidden="true"><svg [^]*?<\/svg><\/span><h3 tabindex="-1">Sent<\/h3><p class="stock-review-amount">1,000 sats<\/p><p>To Alice<\/p><p class="stock-muted">Withdraw from the pool<\/p>/);
  assert.deepEqual([...html.matchAll(/<button type="button"[^>]*>([^<]+)/g)].map(m=>m[1]),['Done','Send another']);
- assert.ok(renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}})).includes('<p>1,000 sats to tark1qqe…qj6x</p>'),'the shortened recipient without a name');
+ assert.ok(renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}})).includes('<p>To tark1qqe…qj6x</p>'),'the shortened recipient without a name');
 });
 
 test('a failed payment says Not sent with its message; one that may still land says Not confirmed yet and opens Activity',()=>{
@@ -157,8 +157,10 @@ test('a failed payment says Not sent with its message; one that may still land s
  const failed=result(false),pending=result(true);
  assert.ok(failed.includes('<h3 tabindex="-1">Not sent</h3><p class="stock-blocked" role="alert">The payment changed. Review its route again.</p>'));
  assert.deepEqual(buttons(failed),['Back to payment']);
- assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3>'));
- assert.deepEqual(buttons(pending),['Back to payment','Open Activity']);
+ assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">'),'a condition, not the red failure box');
+ assert.deepEqual(buttons(pending),['Open Activity','Back to payment'],'the safe action is the default when a retry could pay twice');
+ assert.match(pending,/class="stock-primary">Open Activity<\/button><button type="button" class="stock-ghost">Back to payment/);
+ assert.match(failed,/class="stock-primary">Back to payment<\/button>/);
 });
 
 test('only an error the code already marks as possibly delivered counts as not confirmed',()=>{
@@ -167,6 +169,7 @@ test('only an error the code already marks as possibly delivered counts as not c
  assert.equal(outcomeUnknown(new FetchError('down',{method:'POST'})),true);
  assert.equal(outcomeUnknown(new FetchError('down',{method:'GET'})),false);
  assert.equal(outcomeUnknown(new Error('The spend did not settle in time; the pool may still include it.')),false,'no string is parsed');
+ assert.equal(outcomeUnknown(new Error('settle',{cause:Object.assign(new Error('deadline'),{code:'outcome-unknown'})})),true,'a code on any error in the cause chain, as the payment-outcome change will set it');
 });
 
 test('the result shows only while Send stays open on this payment, and every way out leaves it',()=>{
