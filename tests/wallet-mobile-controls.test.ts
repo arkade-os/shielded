@@ -149,7 +149,7 @@ test('Send ignores a confirm in the quote\'s first moment and its route always r
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.match(wallet,/const submit=\(\)=>\{if\(quote\)\{if\(!quotes\.confirmable\(quoteContext\)\)return;const dest=to\.trim\(\);void run\(/,'returns before run(), so no failed sheet opens');
  const route=/\{quote&&<div className="stock-route">([\s\S]*?)<\/div>\}/.exec(wallet)?.[1]??'';
- assert.match(route,/<small>Amount \{assetId\?assetText\(units!,assetId,sendMeta\):`\$\{sats\(quote\.amount\)\} sats`\} · To \{contactNameOf\(names,to\.trim\(\)\)\?\?\(to\.trim\(\)\.length>13\?short\(to\.trim\(\)\):to\.trim\(\)\)\}<\/small>/);
+ assert.match(route,/<small>Amount \{assetId\?assetText\(units!,assetId,sendMeta\):`\$\{sats\(quote\.amount\)\} sats`\}(?:\{assetId&&quote\.amount>0&&<> · with \{sats\(quote\.amount\)\} sats<\/>\})? · To \{contactNameOf\(names,to\.trim\(\)\)\?\?\(to\.trim\(\)\.length>13\?short\(to\.trim\(\)\):to\.trim\(\)\)\}<\/small>/);
  assert.doesNotMatch(route.split('<small>Amount')[0]!,/quote\.fee>0/,'not only when there is a fee');
 });
 
@@ -210,4 +210,10 @@ test('every end of a user action releases the sheet, including the busy flag cle
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('useEffect(()=>{if(!busy)sheetOwner.release();},[busy]);'));
  assert.equal(wallet.match(/busyRef\.current=false;/g)?.length,wallet.match(/busyRef\.current=false;setBusy\(false\);/g)?.length,'busy mirrors busyRef wherever it clears');
+});
+
+test('an asset quote restates the sats its route carries with the asset',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("<small>Amount {assetId?assetText(units!,assetId,sendMeta):`${sats(quote.amount)} sats`}{assetId&&quote.amount>0&&<> · with {sats(quote.amount)} sats</>} · To {"),'the withdraw rail carries the typed sats or dust; the shielded rail carries none, so says nothing');
 });
