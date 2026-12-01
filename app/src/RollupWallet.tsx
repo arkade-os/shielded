@@ -854,6 +854,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   return <li key={item.id}><details><summary><span className={'stock-kind '+(kind?SWATCH[kind]??'arkade':'arkade')}>{label}{name&&<> · {name}</>}{kind==='lightning-receive'&&<> · {status}</>}</span>
     <b className={direction==='own'?undefined:direction}>{maskAmount(amount,balanceHidden)}</b><time>{when(item.createdAt)}</time></summary>
    <dl>
+    {balanceHidden&&<><dt>Amount</dt><dd>{amount}</dd></>}
     <dt>Where</dt><dd>{whereOf(kind,received)}</dd>
     {typeof item.intent?.metadata?.batch==='number'&&<><dt>Batch</dt><dd>#{String(item.intent.metadata.batch)}</dd></>}
     {tx&&<><dt>{tx.kind==='bitcoin'?'Bitcoin transaction':'Transaction'}</dt><dd>{txLink(tx.kind,tx.txid)}</dd></>}
