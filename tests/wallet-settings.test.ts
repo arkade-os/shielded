@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {Icon} from '../app/src/components.tsx';
+import {Icon,WalletBalanceNotice,maskAmount} from '../app/src/components.tsx';
 import {WalletBackupCard,WalletSecurityMenu} from '../app/src/WalletSecurityMenu.tsx';
 import WalletSettings from '../app/src/WalletSettings.tsx';
 
@@ -14,17 +14,17 @@ const titles=(html:string)=>[...html.matchAll(/<strong>([^<]+)/g)].map(m=>m[1]);
 
 test('Settings lists its rows in order, each with an icon, a title, one line and a chevron',()=>{
  const html=menu();
- assert.deepEqual(titles(html),['Recovery phrase','Contacts','Viewing access','Network','Wallet details','About Shielded','Clear wallet']);
+ assert.deepEqual(titles(html),['Recovery phrase','Contacts','Viewing access','Hide balance','Network','Wallet details','About Shielded','Clear wallet']);
  for(const line of ['Back up or view your recovery phrase','Save people you pay','Share read-only wallet history','Mutinynet · test funds only','Notes and pool activity','How it works, source and build','Remove this wallet from this device'])assert.ok(html.includes(`<small>${line}</small>`),line);
- assert.equal(html.match(/<svg /g)?.length,7);
+ assert.equal(html.match(/<svg /g)?.length,8);
  assert.equal(html.match(/<span aria-hidden="true">›<\/span>/g)?.length,7);
  assert.match(html,/class="stock-security-choice stock-security-danger" data-settings-row="clear"/);
 });
 
 test('Contacts counts what is saved; rows wait for the pool as the Home blocks did',()=>{
  assert.ok(menu({contacts:2}).includes('<small>2 saved</small>'));
- assert.deepEqual(titles(menu({settled:false,ready:false})),['Recovery phrase','Network','About Shielded','Clear wallet']);
- assert.deepEqual(titles(menu({ready:false,canReveal:false,canClear:false})),['Contacts','Viewing access','Network','About Shielded']);
+ assert.deepEqual(titles(menu({settled:false,ready:false})),['Recovery phrase','Hide balance','Network','About Shielded','Clear wallet']);
+ assert.deepEqual(titles(menu({ready:false,canReveal:false,canClear:false})),['Contacts','Viewing access','Hide balance','Network','About Shielded']);
 });
 
 test('Recovery phrase carries a Not backed up badge until the phrase is saved',()=>{
@@ -58,7 +58,7 @@ test('the header gear opens Settings, and About leaves the header',()=>{
  const wallet=page();
  assert.ok(wallet.includes('<div className="app-header-status">{headerControls}<AppUpdateNotice/><button type="button" className="stock-settings-open" aria-label="Settings" aria-haspopup="dialog" onClick={()=>openSettings()}><Icon name="gear"/></button></div>'));
  assert.doesNotMatch(wallet,/\bWalletHeaderActions\b(?!\.tsx)/);
- assert.match(css(),/\.stock-page \.stock-settings-open\{[^}]*width:44px;height:44px/);
+ assert.match(css(),/\.stock-page \.stock-settings-open[,{][^}]*width:44px;height:44px/);
 });
 
 test('Contacts, Security and Wallet details render only inside Settings',()=>{
@@ -106,4 +106,40 @@ test('the dock and the desktop sections lead each label with its icon',()=>{
  assert.ok(wallet.includes("onClick={()=>selectTab(name)}><Icon name={NAV_ICON[name]} size={18}/>{name[0]!.toUpperCase()+name.slice(1)}</button>)}</nav>}"),'desktop');
  assert.ok(wallet.includes("onClick={()=>openPanel(name)}><Icon name={NAV_ICON[name]} size={18}/>{name[0]!.toUpperCase()+name.slice(1)}</button>)}</nav></>}"),'dock');
  assert.match(css(),/\.stock-page \.stock-dock button,\.stock-page \.stock-main-tabs button\{display:flex;align-items:center;justify-content:center;gap:6px\}/);
+});
+
+test('one helper decides the masked text',()=>{
+ assert.equal(maskAmount('+1,000 sats',true),'•••');
+ assert.equal(maskAmount('+1,000 sats',false),'+1,000 sats');
+ assert.equal(maskAmount('1,000',true,'•••••'),'•••••');
+});
+
+test('Hide balance is a switch row between Viewing access and Network',()=>{
+ assert.deepEqual(titles(menu()),['Recovery phrase','Contacts','Viewing access','Hide balance','Network','Wallet details','About Shielded','Clear wallet']);
+ assert.match(menu(),/<button type="button" role="switch" aria-checked="false" class="stock-security-choice" data-settings-row="hide">/);
+ assert.match(menu({balanceHidden:true}),/role="switch" aria-checked="true"/);
+ assert.notEqual(renderToStaticMarkup(createElement(Icon,{name:'eye-off'})),renderToStaticMarkup(createElement(Icon,{name:'nope'})));
+});
+
+test('a hidden balance masks the money-moved toast',()=>{
+ const notice={id:'a',text:'Received 1,000 sats',detail:'',received:true,more:0};
+ assert.match(renderToStaticMarkup(createElement(WalletBalanceNotice,{notice,onDismiss:()=>{}})),/<b class="in">Received 1,000 sats<\/b>/);
+ const hidden=renderToStaticMarkup(createElement(WalletBalanceNotice,{notice,masked:true,onDismiss:()=>{}}));
+ assert.match(hidden,/<b class="in">Received •••<\/b>/);assert.doesNotMatch(hidden,/1,000/);
+});
+
+test('the balance card, Home holdings and activity rows mask; transaction details do not',()=>{
+ const wallet=page(),card=/const balanceCard=\(\)=>([\s\S]*?)<\/section>;/.exec(wallet)?.[1]??'',rows=wallet.slice(wallet.indexOf('const historyItems='),wallet.indexOf('const historyContent='));
+ assert.ok(card.includes('<button type="button" className="stock-balance-eye" aria-pressed={balanceHidden} aria-label={balanceHidden?\'Show balance\':\'Hide balance\'} onClick={toggleBalance}><Icon name={balanceHidden?\'eye-off\':\'eye\'}/></button>'));
+ assert.ok(card.includes('<strong aria-hidden={balanceHidden||undefined}>{maskAmount(sats(balance),balanceHidden,\'•••••\')} <em>sats</em></strong>{balanceHidden&&<span className="visually-hidden">Balance hidden</span>}'));
+ assert.ok(card.includes('<b>{maskAmount(`${sats(unshielded)} sats`,balanceHidden)}</b>'));
+ assert.ok(card.includes('<b>{maskAmount(`${formatAssetAmount(h.shielded+h.unshielded,meta?.decimals??0)} ${markedUnit(meta)}`,balanceHidden)}</b>'));
+ assert.ok(rows.includes('<b className={direction===\'own\'?undefined:direction}>{maskAmount(amount,balanceHidden)}</b>'));
+ assert.ok(rows.includes("facts:[['Amount',amount],"),'details keep the real amount');
+ assert.ok(wallet.includes('<WalletBalanceNotice notice={notice} masked={balanceHidden} onDismiss={dismissNotice}/>'));
+ assert.ok(wallet.includes("const HIDE_BALANCE='shielded-hide-balance-v1';"));
+ assert.ok(wallet.includes("[balanceHidden,setBalanceHidden]=useState(()=>storage.getItem(HIDE_BALANCE)==='1')"));
+ assert.ok(wallet.includes("if(e.key===null||e.key===HIDE_BALANCE)setBalanceHidden(storage.getItem(HIDE_BALANCE)==='1');"),'another tab updates it');
+ assert.ok(wallet.includes("const toggleBalance=()=>{const next=!balanceHidden;try{if(next)storage.setItem(HIDE_BALANCE,'1');else storage.removeItem(HIDE_BALANCE);}catch{}setBalanceHidden(next);};"));
+ assert.ok(wallet.includes('balanceHidden={balanceHidden} onBalanceHidden={toggleBalance}'));
 });

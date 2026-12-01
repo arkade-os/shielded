@@ -139,9 +139,14 @@
 .stock-page .stock-settings>header h2{margin:0;font-size:21px}
 .stock-page .stock-settings .stock-security-menu{padding:0 14px;border:1px solid var(--rule);border-radius:18px;background:rgba(255,253,248,.72)}
 .stock-page .stock-settings-badge{margin-left:8px;padding:2px 8px;border-radius:999px;background:rgba(143,29,58,.1);color:var(--gules);font-size:12px;font-weight:600;font-style:normal;vertical-align:1px}
-.stock-page .stock-settings-open{display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--slate);box-shadow:none;cursor:pointer}
-.stock-page .stock-settings-open:hover,.stock-page .stock-settings-open:focus-visible{color:var(--navy)}
-.stock-page .stock-settings-open:focus-visible{outline:2px solid var(--or-ink);outline-offset:2px}
+.stock-page .stock-settings-open,.stock-page .stock-card button.stock-balance-eye{display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--slate);box-shadow:none;cursor:pointer}
+.stock-page .stock-settings-open:hover,.stock-page .stock-settings-open:focus-visible,.stock-page .stock-card button.stock-balance-eye:hover,.stock-page .stock-card button.stock-balance-eye:focus-visible{background:transparent;color:var(--navy)}
+.stock-page .stock-settings-open:focus-visible,.stock-page .stock-card button.stock-balance-eye:focus-visible{outline:2px solid var(--or-ink);outline-offset:2px}
+.stock-page .stock-balance-head{display:flex;align-items:center;gap:4px;margin-block:-12px}
+.stock-page .stock-settings-switch{position:relative;width:40px;height:24px;border-radius:999px;background:rgba(16,53,84,.2);transition:background .2s}
+.stock-page .stock-settings-switch::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(16,53,84,.3);transition:transform .2s}
+.stock-page [aria-checked=true]>.stock-settings-switch{background:var(--navy)}
+.stock-page [aria-checked=true]>.stock-settings-switch::after{transform:translateX(16px)}
 .stock-page .stock-contacts{display:grid;gap:12px;min-width:0}
 .stock-page .stock-card button.stock-textlink{min-height:0;padding:0;border:0;border-radius:0;background:none;color:var(--navy);font:inherit;text-decoration:underline;text-decoration-color:var(--or);text-underline-offset:3px}
 .stock-page .stock-notes>div{border:1px solid var(--rule);border-radius:14px;background:#fffaf1;outline:0}

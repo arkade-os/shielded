@@ -33,6 +33,7 @@ export function Icon({name,size=20,className=''}:{name:string;size?:number;class
  trash:<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>,
  receive:<path d="M17 7 7 17m0-9v9h9"/>,
  send:<path d="M7 17 17 7M8 7h9v9"/>,
+ 'eye-off':<><path d="m3 3 18 18M10.6 5.1Q11.3 5 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.6 6.6C3.9 8.4 2 12 2 12s4 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></>,
  };
  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>{paths[name]||paths.layers}</svg>
 }
@@ -40,12 +41,13 @@ export function Hash({value,full=false}:{value?:string;full?:boolean}) { if(!val
 export function Badge({children,tone='neutral'}:{children:React.ReactNode;tone?:string}) {return <span className={`badge ${tone}`}>{children}</span>}
 export function Empty({icon='layers',title,description}:{icon?:string;title:string;description:string}){return <div className="empty-state"><div className="empty-icon"><Icon name={icon} size={23}/></div><strong>{title}</strong><p>{description}</p></div>}
 export function CopyButton({value,label}:{value:string;label?:string}) {const[copied,setCopied]=React.useState<''|'copied'|'failed'>('');return <><button type="button" className={label?'stock-ghost stock-mini':'icon-button'} aria-label={label?undefined:'Copy to clipboard'} onClick={async()=>{let result:'copied'|'failed'='copied';try{await writeWalletClipboard(value);}catch{result='failed';}setCopied(result);setTimeout(()=>setCopied(''),1500)}}>{label?(copied==='copied'?'Copied':label):<Icon name={copied==='copied'?'check':'copy'} size={16}/>}</button><span className="visually-hidden" role="status">{copied==='copied'?'Copied':copied==='failed'?'Couldn’t copy. Try again.':''}</span></>}
+export const maskAmount=(text:string,hidden:boolean,mask='•••')=>hidden?mask:text;
 /** A money-moved toast. The dismiss button carries no handler of its own: its click, from a tap or from the keyboard, bubbles to the surface. */
-export function WalletBalanceNotice({notice,onDismiss}:{notice:ActivityNotice;onDismiss:()=>void}) {
+export function WalletBalanceNotice({notice,masked=false,onDismiss}:{notice:ActivityNotice;masked?:boolean;onDismiss:()=>void}) {
  React.useEffect(()=>{const timer=setTimeout(onDismiss,6000);return()=>clearTimeout(timer);},[notice.id,onDismiss]);
  return <div className="wallet-balance-notice" role="status" aria-live="polite" onClick={onDismiss}>
   <Icon name={notice.received?'download':'share'} size={16}/>
-  <span><b className={notice.received?'in':'out'}>{notice.text}</b>{notice.more>0&&<i>and {notice.more} more</i>}{notice.detail&&<em>{notice.detail}</em>}</span>
+  <span><b className={notice.received?'in':'out'}>{maskAmount(notice.text,masked,`${notice.received?'Received':'Sent'} •••`)}</b>{notice.more>0&&<i>and {notice.more} more</i>}{notice.detail&&<em>{notice.detail}</em>}</span>
   <button type="button" className="icon-button" aria-label="Dismiss"><Icon name="close" size={14}/></button>
  </div>
 }

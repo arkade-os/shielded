@@ -231,7 +231,7 @@ test('the Home list names every held asset with its kind and the Unverified mark
  const wallet=walletPage(),card=/const balanceCard=\(\)=>([\s\S]*?)<\/section>;/.exec(wallet)?.[1]??'';
  assert.ok(wallet.includes('const held=heldAssets({reserves,shielded:assetUnits,coins});'));
  assert.ok(card.includes('{(unshielded>0||held.length>0)&&<div className="stock-balance-side">'));
- assert.ok(card.includes('{held.map(h=>{const meta=metadata?.get(h.assetId);return <div key={h.assetId}><small>{assetTitle(h.assetId,meta)} · {KIND_TEXT[holdingKind(h)]} · {UNVERIFIED}</small><b>{formatAssetAmount(h.shielded+h.unshielded,meta?.decimals??0)} {markedUnit(meta)}</b></div>;})}'));
+ assert.ok(card.includes('{held.map(h=>{const meta=metadata?.get(h.assetId);return <div key={h.assetId}><small>{assetTitle(h.assetId,meta)} · {KIND_TEXT[holdingKind(h)]} · {UNVERIFIED}</small><b>{maskAmount(`${formatAssetAmount(h.shielded+h.unshielded,meta?.decimals??0)} ${markedUnit(meta)}`,balanceHidden)}</b></div>;})}'));
  assert.ok(wallet.includes('<b>{formatAssetAmount(a.units,meta?.decimals??0)} {markedUnit(meta)}</b>'),'the Receive holdings amount');
  assert.doesNotMatch(wallet,/\bassetUnit\(/,'no asset amount on the page goes unmarked');
  assert.doesNotMatch(wallet,/shownAssets/,'shownAssets is gone');
