@@ -66,10 +66,10 @@ export function readEpochSnapshot(path:string,hash:Hash,pin:StockReleasePin,batc
 }
 
 /** Replaces the file whole: a crash leaves the previous snapshot or this one, never a mix. */
-export function writeSnapshot(path:string,bytes:Uint8Array):void {
- const fd=openSync(path+'.tmp','w');
+export function writeSnapshot(path:string,bytes:Uint8Array,tmp=path+'.tmp'):void {
+ const fd=openSync(tmp,'w');
  try{writeFileSync(fd,bytes);fsyncSync(fd);}finally{closeSync(fd);}
- renameSync(path+'.tmp',path);
+ renameSync(tmp,path);
 }
 
 /** The state commitment in a pool head's state packet, or undefined when the transaction carries no readable one. */

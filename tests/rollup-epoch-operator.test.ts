@@ -804,7 +804,7 @@ test('an abandoned plan reaches its file fsynced and whole',async t=>{
  try{({w}=await abandonedLate(t));}finally{t.mock.restoreAll();syncBuiltinESMExports();}
  const dir=join(w.dir,'abandoned'),[name]=readdirSync(dir),text=readFileSync(join(dir,name!),'utf8');
  assert.deepEqual([readdirSync(dir),name,text],[[`${landedTx(w,0).tx.id}.json`],`${landedTx(w,0).tx.id}.json`,JSON.stringify(JSON.parse(text))]);
- assert.ok(synced.some(path=>path.startsWith(join(dir,name!))),synced.join(', '));
+ assert.ok(synced.includes(join(w.dir,'abandoned.json.tmp')),synced.join(', '));
 });
 
 test('a torn or empty abandoned-plan file is ignored with one warning each, so ticks go on and batches land',async t=>{
@@ -828,6 +828,20 @@ test('only <txid>.json in abandoned/ is a kept plan, so a whole leftover temp fi
  const {w,op,net}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),dir=join(w.dir,'abandoned'),name=`${landedTx(w,0).tx.id}.json`;
  fs.renameSync(join(dir,name),join(dir,`${name}.tmp`));writeFileSync(join(dir,'notes.txt'),'kept by a person');net.indexed=true;
  assert.deepEqual([await op.tick(),readdirSync(dir).sort(),warn.mock.calls.length],[undefined,[`${name}.tmp`,'notes.txt'],0]);
+});
+
+test('a crash between writing a kept plan and renaming it leaves nothing new in abandoned/, and the plan stays pending',async t=>{
+ let clock=1_000_000,landed=false;
+ const w=await world(64),op=await w.open(t,{now:()=>clock,transport:{...w.transport,
+  submit:async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await w.transport.submit(request,first);throw new Error('proxy timeout');}}});
+ await queue(op);assert.match(await blocked(op),/proxy timeout/);
+ clock+=ROLLUP_RESEND_GRACE_MS;assert.match(await blocked(op),/already knows/);
+ clock+=ROLLUP_RESEND_GRACE_MS;
+ const rename=fs.renameSync;
+ t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{if(String(to).includes('abandoned'))throw new Error('the process died here');return rename(from,to);});
+ syncBuiltinESMExports();
+ try{await assert.rejects(op.tick(),/the process died here/);}finally{t.mock.restoreAll();syncBuiltinESMExports();}
+ assert.deepEqual([readdirSync(join(w.dir,'abandoned')),op.status().pending?.stage],[[],'submitted']);
 });
 
 test('a kept plan that failed to read once is read again, so a later follow still waits for it and the tick adopts it',async t=>{

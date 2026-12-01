@@ -150,7 +150,8 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   abandoned:async plan=>{
    if(!sent?.failed||sent.tries<2||now()-sent.at<sent.graceMs)return false;
    if(await o.transport.lookup(plan.request)||!await o.transport.unspent(headOf(plan)))return false;
-   writeSnapshot(keptPath(plan),new TextEncoder().encode(JSON.stringify(plan)));return true;
+   // Staged outside abandoned/, which older versions parse file by file, so a crash mid-write leaves nothing there.
+   writeSnapshot(keptPath(plan),new TextEncoder().encode(JSON.stringify(plan)),join(o.directory,'abandoned.json.tmp'));return true;
   },
   apply:(archive,plan,receipt)=>{
    writeSnapshot(bodyPath(archive.batches),new TextEncoder().encode(JSON.stringify({...plan.record,txid:receipt.txid,at:now()})));indexTxid(archive.batches,receipt.txid);batchTxids?.add(receipt.txid);
