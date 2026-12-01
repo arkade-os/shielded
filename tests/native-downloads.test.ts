@@ -57,12 +57,12 @@ test('public packages keep their signing requirements and exact build identity v
  assert.match(html,/Reproducible build inputs are pinned/);assert.match(html,/Node <code>24\.22\.2<\/code> · Rust <code>1\.96\.0<\/code>/);assert.match(html,/npm lock <code>cccccccccccc<\/code>/);
  assert.match(rows[2]!,/Unsigned and not notarized/);
  const primaryAndroid=rows[3]!.match(/<div class="nd-package-links">([\s\S]*?)<\/div>/)![1]!;
- assert.match(primaryAndroid,/Debug APK/);assert.doesNotMatch(primaryAndroid,/Unsigned release APK|unsigned/);
+ assert.match(primaryAndroid,/Download unavailable/);assert.doesNotMatch(primaryAndroid,/Debug APK|Unsigned release APK|unsigned/);
  assert.match(rows[3]!,/Unsigned release APK/);assert.match(rows[3]!,/development key can change/);assert.match(rows[3]!,/Keep the existing installation and its data/);
- assert.match(rows[3]!.match(/<div class="nd-platform-heading">[\s\S]*?<p>([\s\S]*?)<\/p>/)![1]!,/Debug APK signed with a development key/);
+ assert.match(rows[3]!.match(/<div class="nd-platform-heading">[\s\S]*?<p>([\s\S]*?)<\/p>/)![1]!,/Android app for ARM64 phones/);
  assert.match(rows[4]!,/Device IPA \(signing required\)/);assert.match(rows[4]!,/Simulator ZIP/);assert.match(rows[4]!,/unsigned and cannot be tapped to install/);
- for(const item of packages){assert.ok(html.includes(nativeDownloadUrl(release,item)),item.file);assert.ok(!html.includes(item.url),item.file);assert.ok(html.includes(`SHA-256 ${item.sha256}`),item.file);}
- assert.equal([...html.matchAll(/>Source<\/a>/g)].length,9);
+ for(const item of packages.filter(item=>item.profile!=='debug')){assert.ok(html.includes(nativeDownloadUrl(release,item)),item.file);assert.ok(!html.includes(item.url),item.file);assert.ok(html.includes(`SHA-256 ${item.sha256}`),item.file);}
+ assert.equal([...html.matchAll(/>Source<\/a>/g)].length,8);
  assert.doesNotMatch(html,/href=""|\/actions\/|releases\/latest|uninstall|disable Gatekeeper|xattr/);
 });
 
@@ -70,7 +70,7 @@ test('a legacy release remains downloadable and says its reproducibility metadat
   const {environment:_,...legacy}=release, parsed=parseNativeRelease({...legacy,buildNumber:37}), html=render(parsed);
   assert.match(html,/This older release predates reproducible build metadata/);
   assert.match(html,/class="nd-download"/);
-  for(const item of parsed.packages)assert.ok(html.includes(`SHA-256 ${item.sha256}`),item.file);
+  for(const item of parsed.packages.filter(item=>item.profile!=='debug'))assert.ok(html.includes(`SHA-256 ${item.sha256}`),item.file);
   assert.doesNotMatch(html,/Downloads are unavailable right now/);
 });
 
@@ -80,9 +80,22 @@ test('Android downloads prefer the stable signed APK while preserving every lega
  assert.match(primary,/Signed APK/);assert.ok(primary.includes(nativeDownloadUrl(signed,signed.androidUpdate!)));assert.doesNotMatch(primary,/Debug APK|Unsigned release APK/);
  assert.match(android.match(/<div class="nd-platform-heading">[\s\S]*?<p>([\s\S]*?)<\/p>/)![1]!,/Signed Android app with in-place updates over Tor/);
  assert.ok(html.indexOf('class="nd-package-links"')<html.indexOf('class="nd-reproducible"'),'download controls precede technical build details');
- assert.ok(android.includes(`SHA-256 ${update.sha256}`));assert.equal([...android.matchAll(/>Source<\/a>/g)].length,3);
- for(const item of signed.packages.filter(item=>item.platform==='android-arm64'))assert.ok(android.includes(`SHA-256 ${item.sha256}`));
+ assert.ok(android.includes(`SHA-256 ${update.sha256}`));assert.equal([...android.matchAll(/>Source<\/a>/g)].length,2);
+ for(const item of signed.packages.filter(item=>item.platform==='android-arm64'&&item.profile!=='debug'))assert.ok(android.includes(`SHA-256 ${item.sha256}`));
  assert.match(android,/in-place updates/);assert.match(android,/wallet data/);assert.match(android,/Keep the existing installation and its data/);
+});
+
+test('the download page never offers the debuggable Android build, while the signed APK and the in-app update package stay',()=>{
+ const base=nativeReleaseFixture(),signed=parseNativeRelease({...base,androidUpdate:androidUpdateFixture(base)});
+ const debug=signed.packages.filter(item=>item.profile==='debug');assert.equal(debug.length,1);
+ for(const html of [render(signed),renderToStaticMarkup(createElement(NativeDownloadsContent,{release:signed,platform:'android-arm64'}))]){
+  for(const item of debug){assert.ok(!html.includes(nativeDownloadUrl(signed,item)));assert.ok(!html.includes(item.file));}
+  assert.doesNotMatch(html,/debug/i);
+  assert.match(html,/Signed APK/);assert.ok(html.includes(nativeDownloadUrl(signed,signed.androidUpdate!)));
+  for(const item of signed.packages.filter(item=>item.profile!=='debug'&&item.platform==='android-arm64'))assert.ok(html.includes(nativeDownloadUrl(signed,item)),item.file);
+ }
+ const legacy=[...render(release).matchAll(/<article class="nd-platform"[\s\S]*?<\/article>/g)][3]![0];
+ assert.doesNotMatch(legacy,/debug/i);assert.match(legacy.match(/<div class="nd-package-links">([\s\S]*?)<\/div>/)![1]!,/Download unavailable/);
 });
 
 test('the landing page offers visible download anchors and retains the web wallet',()=>{
@@ -185,16 +198,16 @@ test('a known visitor sees their own packages and install guide with an accessib
  assert.doesNotMatch(html,/<summary>Install on Windows|<summary>Install on macOS|<summary>Install on Linux|<summary>Install on iOS/);
 });
 
-test('every primary and alternative binary has an adjacent QR control, including unsigned and debug APKs',()=>{
+test('every primary and alternative binary has an adjacent QR control, including unsigned APKs',()=>{
  const base=nativeReleaseFixture(),signed=parseNativeRelease({...base,androidUpdate:androidUpdateFixture(base)}),html=render(signed);
- const all=[...signed.packages,signed.androidUpdate!];
+ const all=[...signed.packages.filter(item=>item.profile!=='debug'),signed.androidUpdate!];
  for(const item of all){
   const at=html.indexOf(`<a href="${nativeDownloadUrl(signed,item)}">`);assert.ok(at>=0,item.file);const end=html.indexOf('</a>',at)+4;
   assert.match(html.slice(end,end+220),/^<button[^>]*class="nd-qr-button"[^>]*aria-label="Show QR code for /,item.file);
  }
  const primary=[...html.matchAll(/<a class="nd-download" href="([^"]+)">[\s\S]*?<\/a><button[^>]*class="nd-qr-button"/g)];
  assert.equal(primary.length,8);assert.ok(primary.some(match=>match[1]===nativeDownloadUrl(signed,signed.androidUpdate!)));
- assert.equal([...html.matchAll(/class="nd-qr-button"/g)].length,18);
+ assert.equal([...html.matchAll(/class="nd-qr-button"/g)].length,17);
  assert.doesNotMatch(html,/api\.qrserver|quickchart|chart\.googleapis/);
 });
 
