@@ -1248,8 +1248,8 @@ test('private action reservations release only after a safe outcome',async()=>{
 });
 
 test('every pre-admission refusal releases its notes, and a double-spend refusal keeps them',async()=>{
- const refused=(message:string,o:{status?:number;code?:string;cause?:unknown})=>Object.assign(new Error(message),o),sealed=(code:string)=>refused('The pool did not answer.',{cause:refused(code,{code})});
- const refusals=[...[...REFUSED_CODES].filter(code=>code!=='stale-anchor'&&code!=='fee-missing').map(code=>refused(code,{status:400,code})),refused('Malformed epoch slot.',{status:400}),refused('Too many requests from this address; try again in a minute.',{status:429,code:'admission-rate-limit'}),sealed('unavailable'),sealed('too-large')];
+ const refused=(message:string,o:{status?:number;code?:string;cause?:unknown;transient?:boolean})=>Object.assign(new Error(message),o),sealed=(code:string)=>refused('The pool did not answer.',{transient:true,cause:refused(code,{code})});
+ const refusals=[...[...REFUSED_CODES].filter(code=>code!=='stale-anchor'&&code!=='fee-missing').map(code=>refused(code,{status:400,code})),refused('Malformed epoch slot.',{status:400}),refused('Too many requests from this address; try again in a minute.',{status:429,code:'admission-rate-limit',transient:true}),sealed('unavailable'),sealed('too-large')];
  for(const refusal of [...refusals,refused('The note is already spent or pending.',{status:400,code:'double-spend'})]){
   const wallet=await open();
   try{
