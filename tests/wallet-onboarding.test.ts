@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {Children,createElement,Fragment,isValidElement,type ReactNode} from 'react';
+import {Children,createElement,Fragment,isValidElement,useReducer,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {WalletOnboardingProps} from '../app/src/WalletOnboarding.tsx';
 import {NATIVE_FOREGROUND_HOLD,nativePhase} from '../app/src/native-open.ts';
@@ -241,4 +241,24 @@ test('the phrase form reached from an unlock or a lost vault offers no passkey r
  assert.match(unlocked,/<textarea/);assert.doesNotMatch(unlocked,/Restore with a passkey/);
  const lost=flow({passkey,transport:'tor',torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'},lost:{detail:'gone',onErase:()=>{}}},['Restore with recovery phrase','Enter recovery phrase']);
  assert.match(lost,/<textarea/);assert.doesNotMatch(lost,/Restore with a passkey/);
+});
+
+test('a waiting passkey restore says so, and a later phrase submit reads Restoring wallet',()=>{
+ const live:Partial<WalletOnboardingProps>={phrase:'abandon',passkey:{onCreate:()=>{},onRestore:()=>{live.busy=true;}},onRestore:()=>{live.busy=true;}};
+ const find=(node:ReactNode,type:string):{props:Record<string,(...a:unknown[])=>void>}|undefined=>{let hit;Children.forEach(node,child=>{if(hit||!isValidElement<{children?:ReactNode}>(child))return;if(child.type===type)hit=child;else hit=find(child.props.children,type);});return hit;};
+ const labels=(node:ReactNode,found:string[]=[])=>{Children.forEach(node,child=>{if(!isValidElement<{children?:ReactNode}>(child))return;if(child.type==='button'&&typeof child.props.children==='string')found.push(child.props.children);else labels(child.props.children,found);});return found;};
+ const seen:string[][]=[];
+ const steps:((view:ReactNode)=>void)[]=[
+  view=>collect(view)['I already have a wallet']!(),
+  view=>collect(view)['Restore with a passkey']!(),
+  view=>{seen.push(labels(view));live.busy=false;},
+  view=>find(view,'form')!.props.onSubmit!({preventDefault(){}}),
+  view=>{seen.push(labels(view));},
+ ];
+ let step=0;
+ function Capture(){const [,bump]=useReducer((n:number)=>n+1,0);const view=WalletOnboarding({...defaults,...live});const next=steps[step++];if(next){next(view);bump();}return view;}
+ renderToStaticMarkup(createElement(Capture));
+ assert.equal(step,steps.length+1,'every step ran');
+ assert.deepEqual(seen[0]!.slice(-2),['Restore wallet','Waiting for your passkey…'],'the phrase button does not claim the passkey restore');
+ assert.deepEqual(seen[1]!.slice(-2),['Restoring wallet…','Restore with a passkey'],'a phrase submit after a passkey attempt reads as a restore');
 });
