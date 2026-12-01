@@ -426,13 +426,14 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   }
  };
 
- // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read.
- const unreadable=new Set<string>();
- const adopt=async(txid?:string):Promise<RollupTick>=>{
+ // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read; it is read again each tick, as the error may pass.
+ const warned=new Set<string>();
+ /** With `txid`, false says this call could not read that plan. */
+ const adopt=async(txid?:string):Promise<RollupTick|false>=>{
   for(const name of txid?[`${txid}.json`]:readdirSync(kept)){
    let plan:RollupEpochPlan,head:{txid:string;vout:number};
    try{plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;head=headOf(plan);}
-   catch(error){if(!unreadable.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);unreadable.add(name);continue;}
+   catch(error){if(!warned.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);warned.add(name);if(txid)return false;continue;}
    const archive=journal.status().archive;
    if(head.txid!==archive.head.txid||head.vout!==archive.head.vout){rmSync(join(kept,name));continue;}
    if(!await o.transport.lookup(plan.request))continue;
@@ -482,7 +483,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
     if(existsSync(join(kept,`${tx.id}.json`))){
      const adopted=await adopt(tx.id);
      if(adopted&&'txid' in adopted)return {batch:adopted.batch,txid:adopted.txid};
-     if(!unreadable.has(`${tx.id}.json`))throw new Error(`Transaction ${tx.id} is this operator's abandoned batch ${archive.batches}; it is adopted from its kept plan once the network shows it.`);
+     if(adopted!==false)throw new Error(`Transaction ${tx.id} is this operator's abandoned batch ${archive.batches}; it is adopted from its kept plan once the network shows it.`);
     }
     if(facts.kind==='recover')for(const s of slots??[])if(s.origin!==undefined)preload(s.origin,' (restore it, or follow this batch chain-only, without slots)');
     const replica=state.clone();

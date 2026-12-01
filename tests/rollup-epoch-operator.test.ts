@@ -762,6 +762,17 @@ test('a follow of a batch whose kept plan is torn is followed chain-only, as not
  assert.deepEqual([chainOnly(recordAt(w,0)),stateAt(op)],[true,headAt(op)]);
 });
 
+test('a kept plan that failed to read once is read again, so a later follow still waits for it and the tick adopts it',async t=>{
+ const {w,op,net,expected}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),read=fs.readFileSync;let busy=1;
+ t.mock.method(fs,'readFileSync',(...args:Parameters<typeof fs.readFileSync>)=>{if(busy&&String(args[0]).includes('abandoned')){busy--;throw Object.assign(new Error('EBUSY: resource busy or locked'),{code:'EBUSY'});}return read(...args);});
+ syncBuiltinESMExports();
+ try{assert.equal(await op.tick(),undefined);}finally{t.mock.restoreAll();syncBuiltinESMExports();}
+ await assert.rejects(op.follow({...landedTx(w,0),at:net.clock}),/abandoned batch 0/);
+ assert.equal(kept(w),1);
+ net.indexed=true;assert.equal(await landsAs(op),0);
+ assert.deepEqual([body(recordAt(w,0)),warn.mock.calls.length],[body(expected),1]);
+});
+
 test('a batch the network keeps refusing is abandoned: its deposit is dropped, the rest is rebuilt and lands, and the kept plan goes once the head moves',async t=>{
  let clock=1_000_000,submits=0,flaky=1;
  const w=await world(64),drops:[string[],string][]=[];
