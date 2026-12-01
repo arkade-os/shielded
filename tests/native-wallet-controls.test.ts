@@ -4,7 +4,7 @@ import {registerHooks} from 'node:module';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {test} from 'node:test';
-import {WalletBrand,WalletHeaderActions} from '../app/src/WalletHeaderActions.tsx';
+import {WalletBrand} from '../app/src/WalletHeaderActions.tsx';
 import {WalletCreatedNotice,WalletSecurityMenu} from '../app/src/WalletSecurityMenu.tsx';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
@@ -19,8 +19,8 @@ test('an external link prompt is a native dialog with the link, a copy button an
 });
 
 test('the native About control never navigates back through the app entry point',()=>{
- const html=renderToStaticMarkup(createElement(WalletHeaderActions,{native:true,onAbout:()=>{}}));
- assert.match(html,/<button[^>]*>About<\/button>/);
+ const html=renderToStaticMarkup(createElement(WalletSecurityMenu,{canReveal:true,settled:true,ready:true,contacts:0,native:true,canClear:true,onOpen:()=>{},onAbout:()=>{}}));
+ assert.match(html,/<button[^>]*data-settings-row="about"[^>]*>[^]*?About Shielded[^]*?<\/button>/);
  assert.doesNotMatch(html,/href=/);
 });
 
@@ -37,14 +37,14 @@ test('the brand mark draws the app icon shield rather than a stand-in',()=>{
 });
 
 test('a loaded wallet offers clearing but not restoring another wallet',()=>{
- const html=renderToStaticMarkup(createElement(WalletSecurityMenu,{canReveal:true,canClear:true,onOpen:()=>{}}));
+ const html=renderToStaticMarkup(createElement(WalletSecurityMenu,{canReveal:true,settled:true,ready:true,contacts:0,native:true,canClear:true,onOpen:()=>{},onAbout:()=>{}}));
  assert.match(html,/Recovery phrase/);
  assert.match(html,/Clear wallet/);
  assert.doesNotMatch(html,/Restore wallet/);
 });
 
 test('clear is unavailable where the host cannot delete its vault',()=>{
- const html=renderToStaticMarkup(createElement(WalletSecurityMenu,{canReveal:false,canClear:false,onOpen:()=>{}}));
+ const html=renderToStaticMarkup(createElement(WalletSecurityMenu,{canReveal:false,settled:true,ready:true,contacts:0,native:true,canClear:false,onOpen:()=>{},onAbout:()=>{}}));
  assert.doesNotMatch(html,/Clear wallet|Restore wallet/);
  assert.match(html,/Viewing access/);
 });

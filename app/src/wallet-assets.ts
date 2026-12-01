@@ -1,6 +1,7 @@
 import {arkTarget,isValidArkAddress,type AssetDetails} from '@arkade-os/sdk';
 import {arkAssetHoldings,payTarget} from './rollup-client.ts';
 import type {ArkCoin} from '../../src/shielded/pool.ts';
+import {shieldedTargetOf} from '../../src/shielded/rails.ts';
 export const UNVERIFIED='Unverified';
 export const MAX_ASSET_DECIMALS=18;
 export type AssetMeta={name?:string;ticker?:string;decimals:number};
@@ -144,8 +145,11 @@ export function assetRecipientError(asset:HeldAsset|undefined,to:string):string{
 
 export const unshieldedLimitLine=(amount:string,unit:string)=>`Up to ${amount} ${unit} on Arkade, outside the pool. Sending it makes the amount public.`;
 
-/** Only the Arkade leg can take an asset outside the pool, so a unified link is routed on that leg, never on its shielded one. */
-export const sendTarget=(asset:HeldAsset|undefined,to:string)=>asset?.shielded===0n?arkTarget(to.trim())??to.trim():to.trim();
+/** A unified link goes out on its Arkade leg when the pool cannot: an asset held only on Arkade, or an amount above `max`, the private limit the page shows. */
+export const sendTarget=(asset:HeldAsset|undefined,to:string,amount?:bigint,max?:bigint)=>{
+ const raw=to.trim(),short=amount!==undefined&&max!==undefined&&amount>max&&shieldedTargetOf(raw)!==undefined;
+ return asset?.shielded===0n||short?arkTarget(raw)??raw:raw;
+};
 
 export const NOT_HELD_ASSET='This payment link asks for an asset this wallet does not hold.';
 export const ASSET_DETAILS_PENDING="This wallet is still reading this asset's details. The link's amount will fill in a moment.";
