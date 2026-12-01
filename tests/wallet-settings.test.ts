@@ -177,3 +177,7 @@ test('a heading Settings focuses for the reader shows no ring; controls keep the
  assert.match(css(),/\.stock-page \.stock-settings h3\[tabindex="-1"\]:focus\{outline:none\}/);
  assert.doesNotMatch(css(),/stock-security-subview h3:focus-visible\{outline:2px/);
 });
+
+test('the last Settings row clears the bottom of the sheet',()=>{
+ assert.match(css(),/\.stock-page \.stock-card\.stock-settings\{--sheet-veil:1;[^}]*padding-bottom:max\(24px,env\(safe-area-inset-bottom\)\)/);
+});
