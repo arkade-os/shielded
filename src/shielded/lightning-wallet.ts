@@ -440,7 +440,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  // A failed payout watch is retried on every pass and reported once; only a swap that fails to open or start is parked.
  const unopenable=new Set<string>(),unwatched=new Set<string>();
  const stale=(artifact:LightningArtifact)=>artifact.kind!=='exit'&&(artifact.state==='quoted'&&(artifact.expiresAt??0)*1000<=Date.now()||artifact.state==='allocated'&&Date.now()-artifact.createdAt>STALE_ALLOCATION_MS);
- // Unpaid quotes a closed tab left behind. A tab still quoting holds the lock, or is inside the age bound between allocating and opening.
+ // The one place an unpaid quote is ended, once no session holds it. A tab still quoting holds the lock, or is inside the age bound between allocating and opening.
  const endStale=async(artifact:LightningArtifact)=>{
   if(!stale(artifact)||sessions.has(artifact.id))return;
   const release=await acquireSession(`${namespace}-${artifact.id}`).catch(()=>undefined);if(!release)return;
@@ -489,7 +489,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(event.type!=='connection_reset'&&!payouts.has(event.contractScript))return;
    wallet.changed();if(event.type==='vtxo_received'||event.type==='connection_reset')void scan().catch(report);
   });
-  const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now()){session.artifact.state='ended';session.artifact.unaccepted=true;await journal.updateArtifact(owner,pool,session.artifact).catch(report);await close(session);}else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
+  const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now())await close(session);else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
   timer=setTimeout(()=>void tick(),20_000);
   return {resolve:input=>discovery.resolve(input),markets:()=>discovery.markets(),quote,accept,receive,exitPayout,registerPayouts:(records,signal)=>registerPayouts(records,true,signal),getActivityHistory,recordLightning,quoteRecovery,getRecovery:recovery.get,prepareRecovery:recovery.prepare,repairRecovery:recovery.repair,startRecovery:recovery.start,pauseRecovery:recovery.pause,
    onUpdate(listener){for(const update of updates.values())listener(update);listeners.add(listener);return()=>listeners.delete(listener);},[Symbol.asyncDispose]:dispose};
