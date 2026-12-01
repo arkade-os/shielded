@@ -20,8 +20,25 @@ test('every private define is declared for TypeScript',()=>{
  for(const name of names)assert.match(declared,new RegExp(`^declare const ${name}:string;$`,'m'),name);
 });
 
-test('the transport is the first module main.tsx imports',()=>{
- assert.match(/^import\b.*$/m.exec(read('app/src/main.tsx'))?.[0]??'',/^import '\.\/private-boot(\.ts)?';/);
+test('main.tsx imports the app only after the private install has resolved, and nothing of it statically',()=>{
+ const main=read('app/src/main.tsx');
+ assert.deepEqual(staticGraph('app/src/main.tsx').files.filter(file=>!file.endsWith('.css')),['app/src/main.tsx','app/src/private-boot.ts']);
+ assert.match(main,/try\{await bootPrivate\(__NATIVE_BUILD__,install,location\.search,storage\);\}\s*catch\(error\)\{[^\n]*throw error;\}\s*try\{await import\('\.\/app(\.tsx)?'\);\}/,'a rejected install throws before the app import');
+ assert.equal(main.match(/import\('\.\/app(\.tsx)?'\)/g)?.length,1);
+ assert.match(main,/const install=__SHIELDED_OHTTP_CONFIG__&&__SHIELDED_NOSTR_GATEWAY__\?\(\)=>import\('\.\/private-install(\.ts)?'\)/,'a ternary on the defines, so an unpinned build folds the transport away');
+});
+
+test('the app reaches the wallet, viewing and native screens only through import()',()=>{
+ const app=read('app/src/app.tsx'),{files}=staticGraph('app/src/app.tsx');
+ for(const screen of ['RollupWallet','Disclose','NativeWallet']){
+  assert.match(app,new RegExp(`const ${screen}=lazy\\(\\(\\)=>import\\('\\./${screen}(\\.tsx)?'\\)\\);`),screen);
+  assert.ok(!files.includes(`app/src/${screen}.tsx`),`${screen}: RollupWallet reads privateTransport() as it evaluates`);
+ }
+});
+
+test('only constants and data evaluate both before the private install and in the app',()=>{
+ const app=new Set(staticGraph('app/src/app.tsx').files);
+ assert.deepEqual(staticGraph('app/src/private-install.ts').files.filter(file=>app.has(file)).sort(),['packages/protocol/src/rollup/constants.ts','src-tauri/android-signing.json','src/native-release.ts']);
 });
 
 const PREDICATES=/const lightningOn=nativeHost\|\|!PRIVATE\|\|initialPool\?\.privateLightning===true,batchStreams=nativeHost\|\|!PRIVATE;/;
@@ -55,17 +72,18 @@ function staticGraph(entry:string,skip:string[]=[]){
 }
 const ENGINE=/^(@arkade-os\/|snarkjs$|circomlibjs$)/;
 test('the landing paints without the wallet\'s engine: nothing it imports statically reaches the Arkade SDK, snarkjs, circomlibjs or pool.ts',()=>{
- for(const [entry,skip] of [['app/src/ShieldedHome.tsx',[]],['app/src/main.tsx',['./private-boot']]] as const){
-  const {files,packages}=staticGraph(entry,[...skip]);
+ for(const entry of ['app/src/ShieldedHome.tsx','app/src/app.tsx']){
+  const {files,packages}=staticGraph(entry);
   assert.ok(files.includes('app/src/NativeDownloads.tsx')&&packages.includes('react'),`${entry}: the walk reaches the landing`);
   assert.deepEqual(packages.filter(name=>ENGINE.test(name)),[],entry);
   assert.ok(!files.includes('src/shielded/pool.ts'),entry);
  }
- assert.ok(staticGraph('app/src/main.tsx').packages.includes('@arkade-os/sdk'),'private-boot is the one static path, through private-transport.ts; a pinned build ships it to every route');
+ assert.deepEqual(staticGraph('app/src/main.tsx').packages.filter(name=>!name.endsWith('.css')),[],'the entry reaches no package at all');
+ assert.ok(staticGraph('app/src/private-install.ts').packages.includes('@arkade-os/sdk'),'the transport is reached only through private-install, which only a flagged pinned build imports');
 });
 
 test('the private boot never loads the swap package, whose Nostr module captures WebSocket as it evaluates',()=>{
- for(const file of ['app/src/private-boot.ts','src/shielded/private-transport.ts','src/shielded/sealed-fetch.ts','src/shielded/network-privacy.ts','src/native/policy.ts'])assert.doesNotMatch(read(file),/from '@arkade-os\/swap|private-swap/,file);
+ for(const file of ['app/src/main.tsx','app/src/private-boot.ts','app/src/private-install.ts','src/shielded/private-transport.ts','src/shielded/sealed-fetch.ts','src/shielded/network-privacy.ts','src/native/policy.ts'])assert.doesNotMatch(read(file),/from '@arkade-os\/swap|private-swap/,file);
  assert.match(read('src/shielded/private-swap.ts'),/from '@arkade-os\/swap\/nostr'/,'the swap\'s Nostr module is reached only from the lazily loaded wallet');
 });
 
@@ -80,7 +98,7 @@ test('a private wallet offers no Bitcoin or renewal action its transport cannot 
  assert.match(wallet,/expiring>0&&\(batchStreams\?<button[^\n]*?>Renew expiring sats<\/button>:/);
  assert.match(wallet,/^import \{PRIVATE_FLAG\} from '\.\/private-boot(\.ts)?';$/m);
  assert.ok(wallet.includes('turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address.'));
- assert.ok(read('app/src/private-boot.ts').includes("To turn private networking off, remove ${PRIVATE_FLAG} from this site's local storage, then open this page again without ?private=1 in its address."),'a link with ?private=1 sets the flag again on reload');
+ assert.ok(read('app/src/main.tsx').includes("To turn private networking off, remove ${PRIVATE_FLAG} from this site's local storage, then open this page again without ?private=1 in its address."),'a link with ?private=1 sets the flag again on reload');
 });
 
 const TICK_EFFECT=/useEffect\(\(\)=>\{\s*if\(!wallet\|\|!nativeHost&&!PRIVATE\)return;([\s\S]*?)\},\[([^\]]*)\]\);/;

@@ -28,8 +28,15 @@ test('a healthy route renders its children unchanged',()=>{
 test('each route names itself in the document title, the landing keeps its own, and an unknown address says it was not found',()=>{
  const landing='Shielded · Bitcoin notes on Arkade';
  for(const [path,title] of [['/wallet','Shielded · Wallet'],['/rollup','Shielded · Wallet'],['/claim','Shielded · Wallet'],['/download','Shielded · Download'],['/verify','Shielded · Verify a payment'],['/watch','Shielded · Viewing access'],['/',landing],['/index.html',landing],['/elsewhere','Not found · Shielded'],['/wallet/extra','Not found · Shielded']] as const)assert.equal(routeTitle(path,landing),title,path);
- const main=readFileSync(new URL('../app/src/main.tsx',import.meta.url),'utf8');
+ const main=readFileSync(new URL('../app/src/app.tsx',import.meta.url),'utf8');
  assert.match(main,/import \{RouteBoundary,knownPath,routeTitle\} from '\.\/RouteBoundary\.tsx';/);assert.match(main,/if\(!__NATIVE_BUILD__\)document\.title=routeTitle\(path,document\.title\);/);
  assert.ok(main.includes(':<ShieldedHome downloadOnly={path===\'/download\'} missing={!knownPath(path)}/>}'),'every path no route claims renders the not-found view');
  assert.doesNotMatch(main,/class RouteBoundary|NativeUpdateLink/);
+});
+
+test('an app that fails to load shows the crash screen\'s shape, built without React, with a Reload button',()=>{
+ const entry=readFileSync(new URL('../app/src/main.tsx',import.meta.url),'utf8'),boundary=readFileSync(new URL('../app/src/RouteBoundary.tsx',import.meta.url),'utf8');
+ assert.match(boundary,/<div className="stock-page"><main className="stock-shell"><section className="stock-card" role="alert"><h1>[^<]*<\/h1><p className="stock-muted">[^<]*<\/p><button type="button" className="stock-primary" onClick=\{\(\)=>location\.reload\(\)\}>Reload<\/button>/,'the shape this screen copies');
+ const failed=/try\{await import\('\.\/app(?:\.tsx)?'\);\}\s*catch\(error\)\{([^\n]*)\}/.exec(entry)?.[1]??'';
+ for(const part of ["el('div','stock-page',el('main','stock-shell',card))","el('section','stock-card',el('h1','','Shielded could not load'),el('p','stock-muted','Check your connection, then reload this page.'),button)","button=el('button','stock-primary','Reload')","button.type='button'","button.onclick=()=>location.reload()","card.setAttribute('role','alert')",'throw error;'])assert.ok(failed.includes(part),part);
 });
