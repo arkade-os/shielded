@@ -17,6 +17,7 @@ export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:s
  }catch{}
  return typed.trim();
 }
+export const LINK_LINE='Anyone with this link can claim it until it is claimed; you can take it back before then.';
 export type PaymentReview={amount:string;send:string;to:string;name?:string;memo?:string;fee:number;total:number;expiresAt?:number;railId:string};
 /** A snapshot of the quote, kept for the expired, sending and result states after the quote itself is gone. */
 export function paymentReview(quote:Pick<RouteQuote,'railId'|'amount'|'fee'|'total'|'meta'>,o:{to:string;raw?:string;name?:(to:string)=>string|undefined;asset?:string}):PaymentReview{
@@ -42,6 +43,17 @@ export function SendReview({review,expired,busy=false,started=false,sendDisabled
   {expired&&<p className="stock-caution" role="alert">{expired}</p>}
   {expired?<button type="button" className="stock-primary" onClick={onReviewAgain}>Review again</button>
    :<button type="button" className="stock-primary" disabled={sendDisabled||busy} aria-busy={busy||undefined} onClick={onSend}>{busy?<><span className="stock-spinner" aria-hidden="true"/>{started?'Sending…':'Preparing…'}</>:`Send ${review.amount}`}</button>}
+  <button type="button" className="stock-ghost" disabled={busy} onClick={onEdit}>Edit</button></div>;
+}
+
+export function LinkReview({amount,busy=false,disabled=false,onCreate,onEdit}:{amount:string;busy?:boolean;disabled?:boolean;onCreate:()=>void;onEdit:()=>void}){
+ return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Review link</h3><dl>
+  <dt>You send</dt><dd className="stock-review-amount">{amount}</dd>
+  <dt>To</dt><dd>Whoever opens the link first</dd>
+  <dt className="stock-review-line">Fee</dt><dd className="stock-review-line">None</dd>
+  <dt className="stock-review-line">Total</dt><dd className="stock-review-line">{amount}</dd>
+  <dt>Route</dt><dd><b>Claim link</b><small>{LINK_LINE}</small></dd></dl>
+  <button type="button" className="stock-primary" disabled={disabled||busy} onClick={onCreate}>Create link</button>
   <button type="button" className="stock-ghost" disabled={busy} onClick={onEdit}>Edit</button></div>;
 }
 
