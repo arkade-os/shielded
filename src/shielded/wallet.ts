@@ -30,6 +30,7 @@ import type {SentRecord,ShieldedNoteRepository,ShieldedSnapshot} from './reposit
 import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './submit.ts';
 import {PRIVATE_SUBMIT_JITTER_MS,cacheVtxoSync,isPrivatePoolApi,isSealedFetch,markPrivatePoolApi,markPrivatePoolPage,privateInterval,privatePoolPage} from './network-privacy.ts';
 import type {SyncProgressObserver} from './sync-progress.ts';
+import {REFUSED_BODY,REFUSED_CODES} from '../native/mutations.ts';
 export type {ShieldedSyncProgress,SyncProgressObserver} from './sync-progress.ts';
 
 export interface ShieldedPoolConfig {origin:string;status:RollupPoolStatus}
@@ -131,6 +132,8 @@ class ReservationFailure extends Error {
  constructor(error:unknown,readonly release:boolean){super(reasonOf(error),{cause:error});}
 }
 const canRelease=(error:unknown)=>!(error instanceof ReservationFailure)||error.release;
+// The journal's own refusal lists; double-spend is not one, since another pending spend still holds that note.
+const refusedBeforeAdmission=(error:unknown)=>{const e=error as {status?:unknown;code?:unknown;message?:unknown}|undefined;return e?.status===400&&(e.code===undefined?REFUSED_BODY.has(String(e.message)):REFUSED_CODES.has(String(e.code)))||e?.status===429&&e.code==='admission-rate-limit';};
 
 export class ShieldedWallet extends Wallet {
  pool!:ShieldedPoolConfig;
@@ -689,7 +692,7 @@ export class ShieldedWallet extends Wallet {
    const id=path==='/spends'?(body as {id:string}).id:undefined;
    if(id!==undefined){this.assertOpen();unresolved.add(id);}
    // The pool refuses a stale anchor before admitting the spend, so it holds nothing; a fee refusal comes on a unit's last member and drops the whole unit.
-   const result=await this.api<T>(path,body).catch((error:unknown)=>{if(id!==undefined&&rejected(error,'stale-anchor'))unresolved.delete(id);if(id!==undefined&&rejected(error,'fee-missing'))unresolved.clear();throw error;});
+   const result=await this.api<T>(path,body).catch((error:unknown)=>{if(id!==undefined&&(rejected(error,'unavailable')||rejected(error,'too-large')||refusedBeforeAdmission(error)))unresolved.delete(id);if(id!==undefined&&rejected(error,'stale-anchor'))unresolved.delete(id);if(id!==undefined&&rejected(error,'fee-missing'))unresolved.clear();throw error;});
    if(body===undefined&&path.startsWith('/spends/')&&(result as SpendStatus).status==='dropped')unresolved.delete(path.slice('/spends/'.length));
    return result;
   };

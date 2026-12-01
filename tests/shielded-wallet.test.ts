@@ -26,6 +26,7 @@ import {lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
 import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
 import type {SyncProgressObserver} from '../src/shielded/sync-progress.ts';
+import {REFUSED_CODES} from '../src/native/mutations.ts';
 
 const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
 const TOKEN='2df7aa3628161299e03ef35e71916d68952490aa7b37423e358ab32bbe26a7de0000';
@@ -1242,6 +1243,28 @@ test('private action reservations release only after a safe outcome',async()=>{
    assert.equal(action==='pay'?wallet.maxPrivatePayment():action==='withdraw'?wallet.canWithdraw(40n,{asset:TOKEN}):wallet.canWithdraw(400n),action==='pay'?(safe?900n:0n):safe);
   }finally{await wallet.dispose();}
  }
+});
+
+test('every pre-admission refusal releases its notes, and a double-spend refusal keeps them',async()=>{
+ const refused=(message:string,o:{status?:number;code?:string;cause?:unknown})=>Object.assign(new Error(message),o),sealed=(code:string)=>refused('The pool did not answer.',{cause:refused(code,{code})});
+ const refusals=[...[...REFUSED_CODES].filter(code=>code!=='stale-anchor'&&code!=='fee-missing').map(code=>refused(code,{status:400,code})),refused('Malformed epoch slot.',{status:400}),refused('Too many requests from this address; try again in a minute.',{status:429,code:'admission-rate-limit'}),sealed('unavailable'),sealed('too-large')];
+ for(const refusal of [...refusals,refused('The note is already spent or pending.',{status:400,code:'double-spend'})]){
+  const wallet=await open();
+  try{
+   await fundPrivate(wallet,[{amount:500n}]);
+   wallet.api=(async(path:string)=>{if(path==='/spends')throw refusal;throw new Error('nothing was admitted to read');}) as never;
+   await assert.rejects((await wallet.withdraw(POOL_ADDRESS,400n)).settled(),error=>(error as Error).message===refusal.message);await flush();
+   assert.equal(wallet.inFlight.size,(refusal as {code?:string}).code==='double-spend'?1:0,refusal.message);
+  }finally{await wallet.dispose();}
+ }
+ const wallet=await open();let posts=0;
+ try{
+  await fundPrivate(wallet,[{amount:500n}]);
+  const [note]=wallet.account.notes();Object.defineProperty(wallet,'recovering',{get:()=>[note]});wallet.account.recover=async()=>fakeSpend();
+  wallet.api=(async(path:string)=>{if(path==='/spends'){posts++;throw refused('recover-unarchived',{status:400,code:'recover-unarchived'});}throw new Error(path);}) as never;
+  await (wallet as any).recoverNotes();await flush();await (wallet as any).recoverNotes();await flush();
+  assert.equal(posts,2,'a refused recovery is picked again');
+ }finally{await wallet.dispose();}
 });
 
 test('withdrawal availability is total and respects asset and carrier reservations',async()=>{
