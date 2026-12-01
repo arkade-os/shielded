@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {Children,createElement,Fragment,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -191,4 +192,20 @@ test('a wallet that cannot open offers its recovery phrase, and only then',()=>{
  assert.doesNotMatch(render({transport:'tor',setup:true,onShowPhrase,lost:{detail:'gone',onErase:()=>{}}}),/Show recovery phrase/,'lost vault');
  assert.doesNotMatch(render({setup:false,error:'x'}),/Show recovery phrase/,'only where the wallet offers it');
  buttons({setup:false,error:'x',onShowPhrase})['Show recovery phrase']!();assert.equal(shown,1);
+});
+
+test('the passkey step says what the passkey is, asks for Options before the button, and goes Back (G-06)',()=>{
+ const created:number[]=[];const passkey={onCreate:(words:number)=>{created.push(words);},onRestore:()=>{}};
+ const html=flow({passkey},['Use a passkey instead']);
+ assert.match(html,/<h1 id="[^"]+"><span>Create with a passkey<\/span><\/h1>/);
+ const warning=/<p id="([^"]+)" class="wallet-onboarding-description">Your passkey becomes the key to this wallet\. Anyone who can use it, including through the account it syncs with, can spend from this wallet\.<\/p>/.exec(html);
+ assert.ok(warning,'the warning sentence');
+ assert.ok(html.includes('<p class="wallet-onboarding-description">You will be asked for it twice: once to create it, once to check it works.</p>'));
+ assert.match(html,new RegExp(`<button class="wallet-onboarding-primary" type="button" aria-describedby="${warning![1]}">Create with a passkey</button>`));
+ assert.match(html,/<details class="wallet-onboarding-options"><summary>Options<\/summary><label><input type="checkbox"\/>24-word recovery phrase instead of 12<\/label><\/details>/,'collapsed');
+ assert.ok(html.indexOf('<details class="wallet-onboarding-options">')<html.indexOf('>Create with a passkey</button>'),'the option comes first in reading and tab order');
+ assert.match(html,/>Back<\/button>/);assert.doesNotMatch(html,/wallet-onboarding-art|Use a passkey instead/);
+ flow({passkey},['Use a passkey instead','Create with a passkey']);assert.deepEqual(created,[12]);
+ assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('{(restore||choosing)&&<button className="wallet-onboarding-back" type="button" disabled={busy||transportBusy} onClick={()=>{setRestoring(false);setPasskeyStep(false);}}>'),'Back leaves either step for the first screen');
+ assert.match(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),/\.wallet-onboarding-options label \{[^}]*min-height:24px/);
 });

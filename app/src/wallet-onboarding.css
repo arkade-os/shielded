@@ -48,6 +48,11 @@
 .wallet-onboarding-passkey>label {display:flex;align-items:center;gap:9px;color:#c4d0da;font-size:13px;line-height:1.4;cursor:pointer}
 .wallet-onboarding-passkey>label>input {flex:none;width:16px;height:16px;margin:0;accent-color:#d2ae75}
 .wallet-onboarding-passkey>label>input:focus-visible {outline:2px solid #f2d49e;outline-offset:3px}
+.wallet-onboarding-options {color:#c4d0da;font-size:13px}
+.wallet-onboarding-options>summary {display:flex;align-items:center;min-height:44px;cursor:pointer;color:#d6dfe6;font-weight:600}
+.wallet-onboarding-options label {display:flex;align-items:center;gap:9px;min-height:24px;padding:4px 0;line-height:1.4;cursor:pointer}
+.wallet-onboarding-options input {flex:none;width:18px;height:18px;margin:0;accent-color:#d2ae75}
+.wallet-onboarding-options input:focus-visible {outline:2px solid #f2d49e;outline-offset:3px}
 .wallet-onboarding-passkey-entry {display:flex;align-items:center;gap:10px;margin:0}
 .wallet-onboarding-passkey-entry>.wallet-onboarding-text {margin-top:0}
 .wallet-onboarding-beta {padding:1px 7px;border:1px solid #d2ae7573;border-radius:999px;color:#e2c28f;font-size:10px;font-weight:650;letter-spacing:.08em;text-transform:uppercase}
