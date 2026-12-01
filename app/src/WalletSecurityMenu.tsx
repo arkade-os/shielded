@@ -21,8 +21,16 @@ export function WalletSecurityMenu({canReveal,unsaved=false,settled,ready,contac
 /** Clearing an unsaved wallet destroys its only copy of the secret, so it waits for a backup or a look at the words. */
 export const clearNeedsBackup=(secret:string,backedUp:boolean,seen:boolean)=>!!secret&&!backedUp&&!seen;
 
-export function WalletPhrase({phrase}:{phrase:string}){
- return <><ol className="stock-words">{phrase.split(' ').map((word,i)=><li key={i}>{word}</li>)}</ol><CopyButton value={phrase}/></>;
+export function WalletPhrase({phrase,onHide}:{phrase:string;onHide?:()=>void}){
+ return <><ol className="stock-words">{phrase.split(' ').map((word,i)=><li key={i}>{word}</li>)}</ol><CopyButton value={phrase}/>{onHide&&<div className="stock-actions"><button type="button" className="stock-ghost" onClick={onHide}>Hide</button></div>}</>;
+}
+
+/** The words exist in the page only while `reveal` holds, which every hiding path clears. */
+export function WalletPhrasePanel({words,secret,reveal,phrase,error,created,onReveal,onHide}:{words:number;secret:boolean;reveal:boolean;phrase:string;error:string;created:number;onReveal:()=>void;onHide:()=>void}){
+ return <><p className="stock-muted">These {words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds. Keep this browser&apos;s data while Lightning swaps or payouts are pending: the phrase alone does not restore every outstanding swap. A fresh browser recovers your Lightning address on its own; direct swaps also need their stored recovery records.</p>
+  {secret?(reveal?<WalletPhrase phrase={phrase} onHide={onHide}/>:<div className="stock-phrase-cover"><p>Make sure no one can see your screen.</p><button type="button" className="stock-ghost" onClick={onReveal}>Reveal recovery phrase</button></div>):<p className="stock-muted">No recovery phrase is available in this browser.</p>}
+  {error&&<p className="stock-blocked" role="alert">{error}</p>}
+  {secret&&<WalletCreatedNotice created={created}/>}</>;
 }
 
 export function WalletBackupCard({words,onReveal,onSaved}:{words:number;onReveal:()=>void;onSaved:()=>void}){
