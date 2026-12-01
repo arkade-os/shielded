@@ -292,7 +292,7 @@ test('status outages retain the original polling deadline and never imply the sp
  const fetcher=(async()=>{reads++;return new Response('unavailable',{status:503});}) as typeof fetch;
  const pending=outcome(waitForSpend('a',async()=>{},poolApiOf('https://status-deadline.test',fetcher),1000,4500));
  await flush();for(let i=0;i<6;i++){t.mock.timers.tick(1000);await flush();}
- assert.match((await pending).error?.message??'',/did not settle in time; the pool may still include it/);assert.equal(reads,5);
+ assert.match((await pending).error?.message??'',/^The pool has not confirmed this yet\. It may still go through: check Activity before you try again\.$/);assert.equal(reads,5);
 });
 
 test('a spend watched by its nullifier returns on the account, asking the pool for no spend id',async t=>{
