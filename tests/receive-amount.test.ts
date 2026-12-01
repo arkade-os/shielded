@@ -264,3 +264,9 @@ test('an invoice that carries its own amount is neither blocked nor flagged by l
  assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined&&!invoiceCarriesAmount(to))'),'the request ignores the field for such an invoice');
  assert.ok(wallet.includes(`amountError=!amount||(!assetId&&invoiceCarriesAmount(to))?'':`));
 });
+
+test('Sats with an asset that holds only spaces is empty, so it means the dust default rather than an error',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes(`carrier=arkAssetRecipient?withSats.trim():''`),'carrierSats and carrierError read the trimmed text');
+ assert.ok(wallet.includes(`carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:''`));
+});
