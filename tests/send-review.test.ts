@@ -340,3 +340,14 @@ test('an asset send totals the asset, with the sats that leave beside it, and ne
  assert.doesNotMatch(alone,/0 sats/);
  assert.ok(view().includes(line('Total','1,000 sats')),'a sats payment is unchanged');
 });
+
+test('expiry swaps the label of the same button slot, and a mounting review takes focus on its heading',()=>{
+ type El={type:unknown;key:string|null;props:{children?:unknown;tabIndex?:number;ref?:unknown}};
+ const tree=(props:Partial<Parameters<typeof SendReview>[0]>)=>(SendReview({review:paymentReview(quote(),{to:ADDRESS}),onSend:()=>{},onEdit:()=>{},onReviewAgain:()=>{},...props}) as unknown as El).props.children as (El|false|undefined)[];
+ const live=tree({}),expired=tree({expired:'This quote expired. Review again for a new one.'});
+ assert.equal(live.length,expired.length,'the alert slot holds its place when empty, so no sibling shifts');
+ const slot=live.findIndex(child=>child&&child.type==='button');
+ assert.deepEqual([(live[slot] as El).type,(expired[slot] as El).type,(live[slot] as El).key,(expired[slot] as El).key],['button','button',null,null],'same type, same index, no key: React keeps the DOM node, so focus on Send stays on Review again');
+ const heading=live[0] as El;
+ assert.deepEqual([heading.type,heading.props.tabIndex,typeof (heading as {props:{ref?:unknown}}).props.ref],['h3',-1,'function'],'Back to payment that lands on a still-live review focuses its heading as it mounts');
+});
