@@ -1144,11 +1144,23 @@ async function fundPrivate(wallet:ShieldedWallet,notes:{amount:bigint;asset?:big
 }
 const recipient=shieldedKeysOf(hash,'22'.repeat(32));
 
+test('an Arkade payment the pool leaves to the public rail is refused at quote time when the Arkade balance is short',async()=>{
+ const wallet=await open(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();
+ try{
+  await assert.rejects(wallet.router().route({raw:elsewhere,amount:8000}),{message:'No single note in the pool covers this amount, and your Arkade balance holds only 0 sats.'});
+  await fundPrivate(wallet,[{amount:500n}]);
+  await assert.rejects(wallet.router().route({raw:POOL_ADDRESS,amount:500}),{message:'Your Arkade balance holds only 0 sats.'});
+  wallet.getSpendableVtxos=async()=>[{value:300},{value:200}] as never;
+  assert.equal((await wallet.router().route({raw:POOL_ADDRESS,amount:500})).railId,'ark');
+  await assert.rejects(wallet.router().route({raw:POOL_ADDRESS,amount:501}),{message:'No single note in the pool covers this amount, and your Arkade balance holds only 500 sats.'});
+ }finally{await wallet.dispose();}
+});
+
 test('existing and new routers keep the original pool excluded after status loses or changes its address',async()=>{
  const wallet=await open(),router=wallet.router(),decoded=ArkAddress.decode(POOL_ADDRESS);
  const elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();
  try{
-  await fundPrivate(wallet,[{amount:500n}]);
+  await fundPrivate(wallet,[{amount:500n}]);wallet.getSpendableVtxos=async()=>[{value:500}] as never;
   assert.equal(wallet.canWithdraw(500n),true);
   assert.equal((await router.route({raw:POOL_ADDRESS,amount:500})).railId,'ark');
   for(const latest of [{phase:'starting',message:'restart'} as RollupPoolStatus,{...status(1),pool:{...status(1).pool!,address:elsewhere}}]){

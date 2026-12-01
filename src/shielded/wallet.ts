@@ -252,10 +252,16 @@ export class ShieldedWallet extends Wallet {
   return owed>0n?{recipient:parseRollupAddress(fee!.address),amount:owed}:undefined;
  }
  router():PaymentRouter{
-  const feeInfo=walletFeeSource(this);
+  const feeInfo=walletFeeSource(this),ark=arkRail();
+  // Checked at quote, not in `available`: a payment the pool cannot make still routes here, and is refused with the reason.
+  const fundedArk={...ark,quote:async(...args:Parameters<typeof ark.quote>)=>{
+   const quote=await ark.quote(...args),have=(await this.getSpendableVtxos({withRecoverable:false,genericallySpendableOnly:true})).reduce((sum,coin)=>sum+coin.value,0);
+   if(have<quote.total)throw new Error(this.canWithdraw(BigInt(quote.amount))?`Your Arkade balance holds only ${sats(have)} sats.`:`No single note in the pool covers this amount, and your Arkade balance holds only ${sats(have)} sats.`);
+   return quote;
+  }};
   const router=new PaymentRouter({wallet:this,prefs:{priority:SHIELDED_PRIORITY}})
    .use(shieldedRail(this)).use(shieldedWithdrawRail(this))
-   .use(arkRail()).use(unshieldedAssetRail(this)).use(poolFundedExit(this,onchainRail({feeInfo}),feeInfo));
+   .use(fundedArk).use(unshieldedAssetRail(this)).use(poolFundedExit(this,onchainRail({feeInfo}),feeInfo));
   for(const rail of this.swaps?lightningRails(this,this.swaps,this.lnurlFetch):[])router.use(rail);
   return router;
  }
