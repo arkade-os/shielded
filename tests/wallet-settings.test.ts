@@ -94,7 +94,7 @@ test('the backup card on Home never shows the words; Back up now opens Settings 
  assert.match(html,/<button>Back up now<\/button>/);
  assert.doesNotMatch(html,/<ol|<li/);
  const wallet=page();
- assert.match(wallet,/<WalletBackupCard words=\{phraseWords\} onBackup=\{\(\)=>openSettings\('phrase'\)\}\/>/);
+ assert.match(wallet,/<WalletBackupCard words=\{phraseWords\} deviceOnly=\{deviceOnly\} onBackup=\{\(\)=>openSettings\('phrase'\)\}\/>/);
  assert.ok(wallet.includes('menu={<WalletSecurityMenu canReveal={true} unsaved={!backedUp&&!!secret} '),'the phrase row stays reachable before the backup, carrying its badge');
 });
 

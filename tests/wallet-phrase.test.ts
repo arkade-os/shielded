@@ -92,7 +92,7 @@ test('Home\'s backup card has one button, Back up now, and no way to claim a bac
  assert.match(html,/<div class="stock-actions"><button>Back up now<\/button><\/div>/);
  assert.doesNotMatch(html,/I saved it|Show phrase|<ol|<li/);
  const wallet=page();
- assert.ok(wallet.includes('<WalletBackupCard words={phraseWords} onBackup={()=>openSettings(\'phrase\')}/>'));
+ assert.ok(wallet.includes('<WalletBackupCard words={phraseWords} deviceOnly={deviceOnly} onBackup={()=>openSettings(\'phrase\')}/>'));
  assert.ok(wallet.includes("{securityView==='phrase'&&phrasePanel(backedUp?undefined:phraseSaved)}"),'a check only while not backed up, so the words it grades are still held');
  assert.ok(wallet.includes("const phraseSaved=()=>{storage.setItem(BACKED_UP,'1');setBackedUp(true);leaveSecurity();setPhraseChecked(true);};"));
  assert.equal(wallet.match(/setItem\(BACKED_UP/g)?.length,1,'the check is the only way to set the flag');

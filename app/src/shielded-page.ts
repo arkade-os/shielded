@@ -309,6 +309,15 @@ export async function restorePasskeyPageWallet(o:Parameters<typeof restorePageWa
   await restorePageWallet(bytesToHex(seed.master),{...o,passkey:passkeyRecord(seed),refuseExisting:true});
  }finally{seed.master.fill(0);}
 }
+/** WebAuthn authenticator data: flags at byte 32, BE (may sync) is bit 3. Undefined when the data is too short to say. */
+export const backupEligible=(data:Uint8Array)=>data.length<37?undefined:(data[32]!&0x08)!==0;
+/** The browser's own credentials, reporting each created passkey's BE flag; what passes through is untouched. */
+export function flaggingClient(seen:(eligible:boolean|undefined)=>void):WebAuthnClient {
+ return {
+  create:async options=>{const made=await navigator.credentials.create(options),data=(made as {response?:{getAuthenticatorData?:()=>ArrayBuffer}}|null)?.response?.getAuthenticatorData?.();seen(data?backupEligible(new Uint8Array(data)):undefined);return made;},
+  get:options=>navigator.credentials.get(options),
+ };
+}
 /** A passkey restore keeps the passkey record and, having no birthday, no creation date; a create writes both. */
 export const passkeyRestored=(storage:Pick<Storage,'getItem'>)=>!!passkeyRecordOf(storage)&&!storage.getItem(CREATED);
 /** Twelve words cannot be read back from their stretched secret, so they come from the wallet's own passkey again, checked against that secret. */

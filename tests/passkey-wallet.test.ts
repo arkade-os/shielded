@@ -11,7 +11,7 @@ import {PASSKEY_SEED_SALT,type PasskeyFallback,type PasskeyWordCount} from '../p
 import {parseMasterSecret} from '../packages/protocol/src/wallet-keys.ts';
 import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {LOCKED,createLockedPageWallet,lockedRecordOf,unlockPageWallet} from '../app/src/locked-wallet.ts';
-import {BORN,CREATED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,passkeyConfirmable,pageCache,passkeyFailureView,passkeyRestored,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
+import {BORN,CREATED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,backupEligible,flaggingClient,passkeyConfirmable,pageCache,passkeyFailureView,passkeyRestored,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
 import {WalletBackupCard,WalletPhrase} from '../app/src/WalletSecurityMenu.tsx';
 
 const RP='shielded.mutinynet.arkade.sh';
@@ -378,4 +378,36 @@ test('only a wallet restored with a passkey can carry the empty-restore notice (
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes("{restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className=\"stock-warning\" role=\"status\"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>setEmptyDismissed(true)}>Dismiss</button></p></section>}"));
  assert.ok(wallet.includes('[restoredByPasskey]=useState(()=>passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(false)'));
+});
+
+const authData=(flags:number,length=37)=>{const data=new Uint8Array(length);if(length>32)data[32]=flags;return data;};
+test('the backup-eligible flag is bit 3 of the authenticator data flags; short data is unknown (G-02)',()=>{
+ assert.equal(backupEligible(authData(0x05)),false,'UP|UV only: this device');
+ assert.equal(backupEligible(authData(0x1d)),true,'UP|UV|BE|BS: syncs');
+ assert.equal(backupEligible(authData(0x0d)),true,'eligible though not yet backed up');
+ assert.equal(backupEligible(authData(0x1d,32)),undefined);
+});
+
+test('the browser create goes through a client that reads the flag and changes nothing it passes on (G-02)',async t=>{
+ const calls:string[]=[],made={response:{getAuthenticatorData:()=>authData(0x45).buffer}},got={rawId:new Uint8Array(1)};
+ const credentials={create:async function(this:unknown,o:unknown):Promise<unknown>{assert.equal(this,credentials,'called as a method');calls.push('create');assert.equal(o,options);return made;},get:async function(this:unknown,o:unknown){assert.equal(this,credentials);calls.push('get');assert.equal(o,options);return got;}};
+ const options={publicKey:{}} as CredentialCreationOptions;
+ Object.defineProperty(globalThis.navigator,'credentials',{value:credentials,configurable:true});
+ t.after(()=>{Reflect.deleteProperty(globalThis.navigator,'credentials');});
+ const seen:(boolean|undefined)[]=[],client=flaggingClient(flag=>seen.push(flag));
+ assert.equal(await client.create(options),made);assert.equal(await client.get(options),got);
+ assert.deepEqual(calls,['create','get']);assert.deepEqual(seen,[false]);
+ credentials.create=async()=>({response:{}});await client.create(options);
+ assert.deepEqual(seen,[false,undefined],'no getAuthenticatorData: unknown, so no notice');
+});
+
+test('a passkey kept on one device asks for the backup on Home (G-02)',()=>{
+ const html=renderToStaticMarkup(createElement(WalletBackupCard,{words:12,deviceOnly:true,onBackup:()=>{}}));
+ assert.ok(html.includes('This passkey is saved only on this device. It cannot restore your wallet anywhere else, so back up the recovery phrase now.'));
+ assert.match(html,/<button>Back up now<\/button>/);
+ assert.doesNotMatch(renderToStaticMarkup(createElement(WalletBackupCard,{words:12,onBackup:()=>{}})),/saved only on this device/);
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('createPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,wordCount,client:flaggingClient(eligible=>{passkeyEligible.current=eligible;})})'));
+ assert.equal(wallet.match(/setDeviceOnly\(passkeyEligible\.current===false\)/g)?.length,2,'after a create and after a confirm');
+ assert.ok(wallet.includes('<WalletBackupCard words={phraseWords} deviceOnly={deviceOnly} onBackup={()=>openSettings(\'phrase\')}/>'));
 });

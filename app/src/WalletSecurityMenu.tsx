@@ -66,8 +66,8 @@ export function WalletPhrasePanel({words,secret,reveal,phrase,error,created,back
   {secret&&<WalletCreatedNotice created={created}/>}</>;
 }
 
-export function WalletBackupCard({words,onBackup}:{words:number;onBackup:()=>void}){
- return <section className="stock-card stock-recovery"><h2>Save your recovery phrase</h2><p className="stock-muted">{`These ${words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds.`}</p><details className="stock-more"><summary>Before you switch devices</summary><p className="stock-muted">Keep this browser&apos;s data until pending Lightning swaps and their payouts have finished. The phrase alone does not restore every outstanding swap.</p></details><div className="stock-actions"><button onClick={onBackup}>Back up now</button></div></section>;
+export function WalletBackupCard({words,deviceOnly=false,onBackup}:{words:number;deviceOnly?:boolean;onBackup:()=>void}){
+ return <section className="stock-card stock-recovery"><h2>Save your recovery phrase</h2><p className="stock-muted">{deviceOnly?'This passkey is saved only on this device. It cannot restore your wallet anywhere else, so back up the recovery phrase now.':`These ${words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds.`}</p><details className="stock-more"><summary>Before you switch devices</summary><p className="stock-muted">Keep this browser&apos;s data until pending Lightning swaps and their payouts have finished. The phrase alone does not restore every outstanding swap.</p></details><div className="stock-actions"><button onClick={onBackup}>Back up now</button></div></section>;
 }
 
 export function WalletCreatedNotice({created}:{created:number}){
