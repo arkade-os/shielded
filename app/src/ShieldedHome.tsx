@@ -68,7 +68,7 @@ const dial={
  turned:spirograph(120,33,38,1440),
 };
 
-function Rosette(){
+function Rosette({still}:{still:boolean}){
  const art=useRef<HTMLDivElement>(null);
  const layers=useMemo(()=>[
   {name:'rope',from:'teal' as Tincture,to:'purpure' as Tincture,paths:Array.from({length:24},(_,k)=>wave(226,12,18,k*Math.PI/12))},
@@ -77,12 +77,12 @@ function Rosette(){
   {name:'core',from:'vert' as Tincture,to:'teal' as Tincture,paths:Array.from({length:12},(_,k)=>wave(52,7,8,k*Math.PI/6,180))},
  ],[]);
  useEffect(()=>{
-  const node=art.current;if(!node||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  const node=art.current;if(!node||still||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
   let frame=0;const update=()=>{frame=0;node.style.setProperty('--scroll',String(Math.min(window.scrollY,1200)));};
   const onScroll=()=>{if(!frame)frame=requestAnimationFrame(update);};
   update();window.addEventListener('scroll',onScroll,{passive:true});
   return()=>{window.removeEventListener('scroll',onScroll);cancelAnimationFrame(frame);};
- },[]);
+ },[still]);
  let index=0;
  // One SVG per layer so each spins as a composited layer instead of re-rasterizing every frame.
  return <div className="sh-art" ref={art} aria-hidden="true">
@@ -187,6 +187,9 @@ function Plate(){
 }
 
 export const statusLine=(pool:RollupPoolStatus|undefined,error:boolean)=>error?'Pool status is unavailable right now.':pool?.phase==='ready'?'The test pool is open on Mutinynet.':!pool?'Checking the pool…':pool.message?.trim()||'The pool is not open right now.';
+export function MotionToggle({still,onToggle}:{still:boolean;onToggle:()=>void}){
+ return <button type="button" className="sh-motion" aria-pressed={still} onClick={onToggle}>{still?'Play motion':'Pause motion'}</button>;
+}
 export default function ShieldedHome({downloadOnly=false}:{downloadOnly?:boolean}){
  useEffect(()=>{
   const observer=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){entry.target.setAttribute('data-visible','');observer.unobserve(entry.target);}},{rootMargin:'0px 0px -15% 0px'});
@@ -194,12 +197,12 @@ export default function ShieldedHome({downloadOnly=false}:{downloadOnly?:boolean
   document.querySelector('.shielded-home')?.classList.add('sh-ready');
   return()=>observer.disconnect();
  },[]);
- const [pool,setPool]=useState<RollupPoolStatus>(),[error,setError]=useState(false);
+ const [pool,setPool]=useState<RollupPoolStatus>(),[error,setError]=useState(false),[still,setStill]=useState(false);
  useEffect(()=>{if(!downloadOnly)rollupApi<RollupPoolStatus>('/status').then(setPool,()=>setError(true));},[downloadOnly]);
  const phase=pool?.phase,tone=error||phase==='blocked'?'is-blocked':phase==='ready'?'is-open':'';
  const status=statusLine(pool,error);
  const item=(text:string,n:number)=><li key={text} style={{'--n':n} as React.CSSProperties}>{text}</li>;
- return <div className={'shielded-home'+(downloadOnly?' sh-download-page':'')}>
+ return <div className={'shielded-home'+(downloadOnly?' sh-download-page':'')+(still?' sh-still':'')}>
   <header className="sh-header"><a className="sh-wordmark" href="/">Shielded<span>on Arkade</span></a><nav aria-label="Main"><a href={downloadOnly?'/#privacy':'#privacy'}>Privacy</a><a href={downloadOnly?'/#how':'#how'}>How it works</a><a className="sh-download-nav" href="/download#download">Download</a><a className="sh-cta" href="/wallet">Open wallet</a></nav></header>
   <main>
    {downloadOnly?<NativeDownloads heading="h1"/>:<>
@@ -212,7 +215,7 @@ export default function ShieldedHome({downloadOnly=false}:{downloadOnly?:boolean
      <p className="sh-caveat">Unaudited research software on Mutinynet. Test funds only.</p>
      <p className={'sh-status '+tone} role="status"><i aria-hidden="true"/>{status}</p>
     </div>
-    <Rosette/>
+    <Rosette still={still}/>
    </section>
    <Ribbon/>
    <NativeDownloads/>
@@ -251,6 +254,6 @@ export default function ShieldedHome({downloadOnly=false}:{downloadOnly?:boolean
    </section>
    </>}
   </main>
-  <footer className="sh-footer"><Ribbon dark/><div><span>Shielded on Arkade</span><span>An experimental privacy pool for Bitcoin, running on Mutinynet.</span></div></footer>
+  <footer className="sh-footer"><Ribbon dark/><div><span>Shielded on Arkade</span><span>An experimental privacy pool for Bitcoin, running on Mutinynet.</span><MotionToggle still={still} onToggle={()=>setStill(value=>!value)}/></div></footer>
  </div>;
 }

@@ -11,7 +11,7 @@ import {androidUpdateFixture,nativeReleaseFixture} from './fixtures/native-relea
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:/\/app\/src\/AppUpdates\.(?:tsx|js)(?:\?|$)/.test(url)?{format:'module',source:"export const AppUpdateNotice=()=> 'Update available';",shortCircuit:true}:next(url,context)});
 const {NativeDownloadsContent,NativeDownloadQr,detectNativeDownloadPlatform,nativeDownloadPlatforms,loadNativeDownloads,createNativeDownloadsLoader}=await import('../app/src/NativeDownloads.tsx');
-const {default:ShieldedHome}=await import('../app/src/ShieldedHome.tsx');
+const {default:ShieldedHome,MotionToggle}=await import('../app/src/ShieldedHome.tsx');
 const commit='a'.repeat(40),tag=`native-mutinynet-${commit.slice(0,12)}-run123-attempt1`;
 const formats:[NativePlatform,string,'release'|'debug',boolean][]=[
  ['windows-x86_64','.exe','release',false],['linux-x86_64','.deb','release',false],['linux-x86_64','.AppImage','release',false],
@@ -122,7 +122,21 @@ test('focus rings on the paper pages are --or-ink, at 3:1 or more on paper and c
  assert.ok(ratio(token('or'),plate('plate'))>=3,'--or on the plate');
  const rings=[...`${home}\n${downloads}`.matchAll(/([^{}]*:focus-visible[^{}]*)\{([^}]*)\}/g)].map(([,selector,body])=>[selector!.trim(),/outline(?:-color)?:[^;}]*?var\((--[\w-]+)\)/.exec(body!)?.[1]]);
  assert.ok(rings.length>=5);
- for(const [selector,color] of rings)assert.equal(color,/\.sh-plate/.test(selector!)?'--or':'--or-ink',selector);
+ assert.ok(ratio(token('or'),token('navy'))>=3,'--or on the navy footer');
+ for(const [selector,color] of rings)assert.equal(color,/\.sh-plate|\.sh-footer/.test(selector!)?'--or':'--or-ink',selector);
+});
+
+test('the footer pauses every endless animation on the landing, and says which way it will switch',()=>{
+ const html=renderToStaticMarkup(createElement(ShieldedHome)),footer=html.match(/<footer\b[\s\S]*?<\/footer>/)![0];
+ assert.match(html,/^<div class="shielded-home">/);
+ assert.match(footer,/<button type="button" class="sh-motion" aria-pressed="false">Pause motion<\/button>/);
+ assert.match(renderToStaticMarkup(createElement(MotionToggle,{still:true,onToggle:()=>{}})),/aria-pressed="true">Play motion</);
+ let toggles=0;(MotionToggle({still:false,onToggle:()=>{toggles++;}}) as {props:{onClick:()=>void}}).props.onClick();assert.equal(toggles,1);
+ const css=['app/src/shielded-home.css','app/src/guilloche.css'].map(file=>readFileSync(file,'utf8')).join('\n');
+ const endless=[...css.matchAll(/(?:^|[{}])([^{}@]+)\{[^}]*animation:[^;}]*infinite/g)].map(m=>m[1]!.trim());
+ const paused=/([^{}]+)\{animation-play-state:paused\}/.exec(css)?.[1]?.split(',')??[];
+ assert.ok(endless.length>=11);
+ for(const selector of endless)assert.ok(paused.includes(`.sh-still ${selector}`),selector);
 });
 
 test('download metadata uses the same-origin endpoint and the shared validated response reader',async()=>{
