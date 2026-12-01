@@ -22,10 +22,22 @@ test('every private define is declared for TypeScript',()=>{
 
 test('main.tsx imports the app only after the private install has resolved, and nothing of it statically',()=>{
  const main=read('app/src/main.tsx');
- assert.deepEqual(staticGraph('app/src/main.tsx').files.filter(file=>!file.endsWith('.css')),['app/src/main.tsx','app/src/private-boot.ts']);
- assert.match(main,/try\{await bootPrivate\(__NATIVE_BUILD__,install,location\.search,storage\);\}\s*catch\(error\)\{[^\n]*throw error;\}\s*try\{await import\('\.\/app(\.tsx)?'\);\}/,'a rejected install throws before the app import');
+ assert.deepEqual(staticGraph('app/src/main.tsx').files.filter(file=>!file.endsWith('.css')),['app/src/main.tsx','app/src/private-boot.ts','app/src/routes.ts']);
+ assert.match(main,/try\{await bootPrivate\(__NATIVE_BUILD__,install,location\.search,storage\);\}\s*catch\(error\)\{[^\n]*throw error;\}\s*void screen\?\.\(\)\?\.catch\(\(\)=>\{\}\);\s*try\{await import\('\.\/app(\.tsx)?'\);\}/,'a rejected install throws before the screen and the app; the screen is started, not awaited');
+ assert.match(main,/const screen=__NATIVE_BUILD__\?undefined:\(\)=>\{const route=routeScreen\(routePath\(location\.pathname\)\);return route==='wallet'\?import\('\.\/RollupWallet(\.tsx)?'\):route==='disclose'\?import\('\.\/Disclose(\.tsx)?'\):undefined;\};/,'a ternary on the define, so a native build starts nothing early');
+ assert.equal(main.match(/import\('\.\/(RollupWallet|Disclose)(\.tsx)?'\)/g)?.length,2);
+ assert.doesNotMatch(main,/await import\('\.\/(RollupWallet|Disclose)/);
  assert.equal(main.match(/import\('\.\/app(\.tsx)?'\)/g)?.length,1);
  assert.match(main,/const install=__SHIELDED_OHTTP_CONFIG__&&__SHIELDED_NOSTR_GATEWAY__\?\(\)=>import\('\.\/private-install(\.ts)?'\)/,'a ternary on the defines, so an unpinned build folds the transport away');
+});
+
+test('one import-free module decides which screen a path opens, for the entry and the app alike',()=>{
+ assert.doesNotMatch(read('app/src/routes.ts'),/\bimport\b/);
+ for(const file of ['app/src/main.tsx','app/src/app.tsx'])assert.match(read(file),/^import \{routePath,routeScreen\} from '\.\/routes(\.ts)?';$/m,file);
+ const app=read('app/src/app.tsx');
+ assert.match(app,/const path=routePath\(location\.pathname\),route=routeScreen\(path\);/);
+ assert.match(app,/route==='wallet'\?<Suspense fallback=\{walletLoading\}><RollupWallet\/><\/Suspense>:route==='disclose'\?<Suspense fallback=\{loading\}><Disclose\/><\/Suspense>:/);
+ assert.doesNotMatch(app,/path==='\/(wallet|rollup|claim|verify|watch)'/,'no second copy of the route lists');
 });
 
 test('the app reaches the wallet, viewing and native screens only through import()',()=>{

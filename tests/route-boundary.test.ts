@@ -5,6 +5,12 @@ import {createElement,isValidElement,Children,type ReactElement,type ReactNode} 
 import {renderToStaticMarkup} from 'react-dom/server';
 import {AppUpdatesProvider} from '../app/src/AppUpdates.tsx';
 import {RouteBoundary,routeTitle} from '../app/src/RouteBoundary.tsx';
+import {routePath,routeScreen} from '../app/src/routes.ts';
+
+test('a path opens the wallet, the viewing page or neither, whatever its trailing slashes',()=>{
+ for(const [pathname,screen] of [['/wallet','wallet'],['/wallet/','wallet'],['/rollup','wallet'],['/claim//','wallet'],['/verify','disclose'],['/watch/','disclose'],['/','none'],['','none'],['/download','none'],['/elsewhere','none'],['/wallet/extra','none'],['/Wallet','none']] as const)assert.equal(routeScreen(routePath(pathname))??'none',screen,pathname);
+ assert.equal(routePath('///'),'/');assert.equal(routePath('/watch/'),'/watch');
+});
 
 const crashed=()=>{const boundary=new RouteBoundary({children:null});boundary.state=RouteBoundary.getDerivedStateFromError();return boundary.render() as ReactElement;};
 const find=(node:ReactNode,type:string):ReactElement<{onClick?:()=>void;children?:ReactNode}>|undefined=>{

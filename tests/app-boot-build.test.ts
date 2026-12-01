@@ -25,7 +25,8 @@ async function built(env:Record<string,string>){
   const html=text(assets.find(asset=>asset.fileName==='index.html')!.source),worker=assets.find(asset=>asset.fileName==='sw.js');
   const preloads=[...html.matchAll(/<link rel="modulepreload"[^>]*href="\/([^"]+)"/g)].map(match=>match[1]!);
   const carries=(name:string)=>TRANSPORT.test(chunks.find(chunk=>chunk.fileName===name)?.code??'');
-  return {chunks,entry,app,install,html,worker,preloads,graph,carries};
+  const screens=[facade('/app/src/RollupWallet.tsx')!.fileName,facade('/app/src/Disclose.tsx')!.fileName];
+  return {chunks,entry,app,install,screens,html,worker,preloads,graph,carries};
  }finally{for(const [key,value] of saved)if(value===undefined)delete process.env[key];else process.env[key]=value;}
 }
 
@@ -50,7 +51,7 @@ function cached(b:Awaited<ReturnType<typeof built>>){
 test('a pinned build loads the transport only through private-install, never with the entry, the app or its preloads',async()=>{
  const b=await built(PINS),appGraph=common(b);
  assert.ok(b.install,'the install chunk exists');
- assert.deepEqual([...b.entry.dynamicImports].sort(),[b.app!.fileName,b.install!.fileName].sort());
+ assert.deepEqual([...b.entry.dynamicImports].sort(),[b.app!.fileName,b.install!.fileName,...b.screens].sort(),'the route\'s screen starts beside the app');
  assert.ok(b.graph(b.install).some(b.carries),'the transport is in the install graph');
  for(const name of [b.entry.fileName,...appGraph,...b.preloads])assert.ok(!b.carries(name),`${name} carries the transport`);
  cached(b);
@@ -59,7 +60,7 @@ test('a pinned build loads the transport only through private-install, never wit
 test('an unpinned build has no transport or cipher suite in any file',async()=>{
  const b=await built({});common(b);
  assert.equal(b.install,undefined);
- assert.deepEqual(b.entry.dynamicImports,[b.app!.fileName]);
+ assert.deepEqual([...b.entry.dynamicImports].sort(),[b.app!.fileName,...b.screens].sort());
  assert.deepEqual(b.chunks.filter(chunk=>TRANSPORT.test(chunk.code)).map(chunk=>chunk.fileName),[]);
  cached(b);
 });
@@ -67,7 +68,7 @@ test('an unpinned build has no transport or cipher suite in any file',async()=>{
 test('a native build starts in the same two stages, with its wallet behind the app and no browser transport',async()=>{
  const b=await built({SHIELDED_NATIVE:'1'});common(b);
  assert.equal(b.install,undefined);
- assert.deepEqual(b.entry.dynamicImports,[b.app!.fileName]);
+ assert.deepEqual(b.entry.dynamicImports,[b.app!.fileName],'NativeWallet installs the native transport as it evaluates, so nothing starts it early');
  assert.ok(b.chunks.some(chunk=>chunk.facadeModuleId?.replaceAll('\\','/').endsWith('/app/src/NativeWallet.tsx')&&b.app!.dynamicImports.includes(chunk.fileName)),'NativeWallet is imported from the app chunk');
  assert.deepEqual(b.chunks.filter(chunk=>TRANSPORT.test(chunk.code)).map(chunk=>chunk.fileName),[]);
  assert.equal(b.worker,undefined,'a native build has no service worker');
