@@ -1,6 +1,6 @@
 import { hex } from '@scure/base';
 import { randomField, type RollupKeys, type SnapshotEntry, type SnapshotNote, type SpendRequest } from './account.ts';
-import { BTC_ASSET, EPOCH_NULLIFIERS, EPOCH_SLOTS, MAX_EPOCH_LEN, ROLLUP_DOMAIN, SUBTREE_DEPTH, type EpochBatchKind } from './constants.ts';
+import { BTC_ASSET, EPOCH_NULLIFIERS, EPOCH_SLOTS, MAX_EPOCH_LEN, ROLLUP_DOMAIN, ROLLUP_FIELD, SUBTREE_DEPTH, type EpochBatchKind } from './constants.ts';
 import type { EpochAnchorRef } from './epoch.ts';
 import { epochRecoverTransfer, epochTransfer, type EpochBuiltSpend } from './epoch-circuit.ts';
 import type { RollupEpochRecord } from './epoch-record.ts';
@@ -31,7 +31,7 @@ export const RENEWAL_FLOOR = 1 - RENEWAL_TAIL; // past this, renew at once rathe
 
 const BLOCK = 2 ** SUBTREE_DEPTH, CARRIER_SATS = 330n, CONSOLIDATE_ABOVE = 8;
 const noteOut = (n: EpochOwnedNote): SnapshotEpochNote => ({ amount: String(n.amount), asset: String(n.asset), rho: String(n.rho), index: n.index, nullifier: String(n.nullifier), epoch: n.epoch });
-const noteIn = (n: SnapshotEpochNote): EpochOwnedNote => ({ amount: BigInt(n.amount), asset: BigInt(n.asset), rho: BigInt(n.rho), index: n.index, nullifier: BigInt(n.nullifier), epoch: n.epoch });
+const noteIn = (n: SnapshotEpochNote): EpochOwnedNote => ({ amount: BigInt(n.amount), asset: BigInt(n.asset) % ROLLUP_FIELD, rho: BigInt(n.rho) % ROLLUP_FIELD, index: n.index, nullifier: BigInt(n.nullifier), epoch: n.epoch });
 const byAmount = (a: EpochOwnedNote, b: EpochOwnedNote) => (a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0);
 const uniform = () => crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32;
 // trap: every epoch record carries noteBlockRoot, so its presence (the classic test) would read every full batch as chain-only.
@@ -205,7 +205,7 @@ export class EpochAccount {
   for (const f of s.frozen) account.frozen.set(f.epoch, { noteFinal: BigInt(f.noteFinal), paths: new Map(f.paths.map(([index, path]) => [index, path.map(BigInt)])) });
   for (const note of s.owned.map(noteIn)) account.owned.set(note.nullifier, note);
   for (const txid of s.txids) account.txids.add(txid);
-  for (const e of s.history) account.history.push({ kind: e.kind, batch: e.batch, epoch: e.epoch, ...(e.txid ? { txid: e.txid } : {}), ...(e.at !== undefined ? { at: e.at } : {}), amounts: e.amounts.map(([asset, amount]) => ({ asset: BigInt(asset), amount: BigInt(amount) })), spent: e.spent.map(BigInt), created: e.created.map(noteIn), ...(e.destination !== undefined ? { destination: BigInt(e.destination) } : {}), slots: e.slots });
+  for (const e of s.history) account.history.push({ kind: e.kind, batch: e.batch, epoch: e.epoch, ...(e.txid ? { txid: e.txid } : {}), ...(e.at !== undefined ? { at: e.at } : {}), amounts: e.amounts.map(([asset, amount]) => ({ asset: BigInt(asset) % ROLLUP_FIELD, amount: BigInt(amount) })), spent: e.spent.map(BigInt), created: e.created.map(noteIn), ...(e.destination !== undefined ? { destination: BigInt(e.destination) } : {}), slots: e.slots });
   return account;
  }
  /** Starts with no notes on the current epoch's checkpoint; at `blocks` 0, on the empty tree of an epoch whose rotating batch has yet to land. */
