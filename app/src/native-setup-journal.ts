@@ -52,3 +52,8 @@ export function reconcileNativeSetup(base:Storage,secret:string|null,locked:bool
  if(pending.created!==undefined){base.setItem(BORN,'new');base.setItem(CREATED,String(pending.created));}
  base.setItem('shielded-native-wallet','1');base.removeItem(NATIVE_SETUP);
 }
+/** `lost` only for an empty vault under a wallet marker: nothing on the device holds a key, so restore and erase are safe to offer. A vault that still holds a secret throws, since it may be the only copy. */
+export function nativeVaultState(base:Storage,secret:string|null,locked:boolean):{pending?:Setup;lost?:string}{
+ const pending=reconcileNativeSetup(base,secret,locked);
+ return secret===null&&base.getItem('shielded-native-wallet')==='1'?{pending,lost:'The native wallet secret is unavailable. Keep the app data and restore access to its vault.'}:{pending};
+}

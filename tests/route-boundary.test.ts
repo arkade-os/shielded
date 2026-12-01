@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import {createElement,isValidElement,Children,type ReactElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {AppUpdatesProvider} from '../app/src/AppUpdates.tsx';
+import {RouteBoundary,routeTitle} from '../app/src/RouteBoundary.tsx';
+
+const crashed=()=>{const boundary=new RouteBoundary({children:null});boundary.state=RouteBoundary.getDerivedStateFromError();return boundary.render() as ReactElement;};
+const find=(node:ReactNode,type:string):ReactElement<{onClick?:()=>void;children?:ReactNode}>|undefined=>{
+ for(const child of Children.toArray(node)){if(!isValidElement<{children?:ReactNode}>(child))continue;if(child.type===type)return child as never;const nested=find(child.props.children,type);if(nested)return nested;}
+};
+
+test('a render crash shows a styled panel with Reload and no update offer when none is known',t=>{
+ const html=renderToStaticMarkup(createElement(AppUpdatesProvider,null,crashed()));
+ assert.match(html,/class="stock-page"/);assert.match(html,/Something went wrong/);assert.match(html,/<button[^>]*>Reload<\/button>/);
+ assert.doesNotMatch(html,/Update available/);
+ let reloads=0;const previous=Object.getOwnPropertyDescriptor(globalThis,'location');
+ Object.defineProperty(globalThis,'location',{configurable:true,value:{reload:()=>{reloads++;}}});
+ t.after(()=>{if(previous)Object.defineProperty(globalThis,'location',previous);else Reflect.deleteProperty(globalThis,'location');});
+ find(crashed(),'button')!.props.onClick!();assert.equal(reloads,1);
+});
+
+test('a healthy route renders its children unchanged',()=>{
+ assert.equal(renderToStaticMarkup(createElement(RouteBoundary,null,createElement('p',null,'wallet'))),'<p>wallet</p>');
+});
+
+test('each route names itself in the document title, and the landing keeps its own',()=>{
+ const landing='Shielded · Bitcoin notes on Arkade';
+ for(const [path,title] of [['/wallet','Shielded · Wallet'],['/rollup','Shielded · Wallet'],['/claim','Shielded · Wallet'],['/download','Shielded · Download'],['/verify','Shielded · Verify a payment'],['/watch','Shielded · Viewing access'],['/',landing],['/elsewhere',landing]] as const)assert.equal(routeTitle(path,landing),title,path);
+ const main=readFileSync(new URL('../app/src/main.tsx',import.meta.url),'utf8');
+ assert.match(main,/import \{RouteBoundary,routeTitle\} from '\.\/RouteBoundary\.tsx';/);assert.match(main,/if\(!__NATIVE_BUILD__\)document\.title=routeTitle\(path,document\.title\);/);
+ assert.doesNotMatch(main,/class RouteBoundary|NativeUpdateLink/);
+});

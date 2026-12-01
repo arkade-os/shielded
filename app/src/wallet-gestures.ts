@@ -327,3 +327,11 @@ export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<v
   doc.removeEventListener('visibilitychange',hidden);doc.defaultView?.removeEventListener('blur',cancel);
  };
 }
+/** Marks a scroller with has-more while content sits below its bottom edge, so CSS can fade that edge. */
+export function bindScrollHint(scroller:HTMLElement,content:readonly Element[]=[]):()=>void {
+ const update=()=>scroller.classList.toggle('has-more',scroller.scrollTop+scroller.clientHeight<scroller.scrollHeight-1);
+ const observer=typeof ResizeObserver==='function'?new ResizeObserver(update):undefined;
+ for(const element of [scroller,...content])observer?.observe(element);
+ update();scroller.addEventListener('scroll',update,{passive:true});
+ return()=>{scroller.removeEventListener('scroll',update);observer?.disconnect();};
+}

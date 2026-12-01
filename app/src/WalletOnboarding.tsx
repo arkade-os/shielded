@@ -1,9 +1,10 @@
-import {Fragment,useCallback,useEffect,useId,useMemo,useReducer,useState,type ReactNode} from 'react';
+import {Fragment,useCallback,useEffect,useId,useMemo,useReducer,useRef,useState,type ReactNode} from 'react';
 import {spirograph,wave} from './guilloche.tsx';
 import NativeTorHealth from './NativeTorHealth.tsx';
 import {AppUpdateNotice} from './AppUpdates.tsx';
 import type {NativeTorHealthState} from './native-tor-monitor.ts';
 import {preloadWalletPoseidon} from './wallet-crypto.ts';
+import {bindScrollHint} from './wallet-gestures.ts';
 import type {PasskeyWordCount} from '../../packages/protocol/src/passkey.ts';
 import './wallet-onboarding.css';
 
@@ -27,6 +28,7 @@ export interface WalletOnboardingProps {
  passkeyUnavailable?:string;
  pendingSetup?:boolean;
  unlock?:{label:string;gone?:boolean;onUnlock():void;onUsePhrase():void};
+ lost?:{detail:string;onErase():void};
  children?:ReactNode;
 }
 
@@ -68,39 +70,43 @@ export function EngravedShield(){
  </svg></div>;
 }
 
-export default function WalletOnboarding({transport,setup,busy,opening=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,children}:WalletOnboardingProps){
- const [restoring,setRestoring]=useState(false),[confirming,setConfirming]=useState(false),[privacyPanel,changePrivacyPanel]=useReducer(walletPrivacyPanel,null),id=useId();
+export default function WalletOnboarding({transport,setup,busy,opening=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,children}:WalletOnboardingProps){
+ const [restoring,setRestoring]=useState(false),[confirming,setConfirming]=useState(false),[erasing,setErasing]=useState(false),[privacyPanel,changePrivacyPanel]=useReducer(walletPrivacyPanel,null),id=useId();
  const [passkeyWords,setPasskeyWords]=useState<PasskeyWordCount>(12),[passkeyAction,setPasskeyAction]=useState<'create'|'restore'>();
  const onTorOpenChange=useCallback((open:boolean)=>changePrivacyPanel({panel:'tor',open}),[]);
- const native=transport==='tor',direct=native&&(torHealth?.status.mode??'tor')==='direct',tor=native&&!direct,passkeys=passkey;
- const titleId=`${id}-title`,phraseId=`${id}-phrase`,warningId=`${id}-warning`,privacyId=`${id}-privacy`,passkeyId=`${id}-passkey`;
+ const native=transport==='tor',mode=native&&torHealth?torHealth.status.mode??'tor':undefined,direct=mode==='direct',tor=mode==='tor',passkeys=passkey;
+ const titleId=`${id}-title`,phraseId=`${id}-phrase`,warningId=`${id}-warning`,errorId=`${id}-error`,privacyId=`${id}-privacy`,passkeyId=`${id}-passkey`;
  const restore=setup&&restoring;
  const waiting=setup&&native&&torHealth?.status.phase!=='ready',disabled=busy||transportBusy||waiting;
  useEffect(()=>{preloadWalletPoseidon();},[]);
+ const stage=useRef<HTMLElement>(null);
+ useEffect(()=>{const el=stage.current;return el?bindScrollHint(el,[...el.children]):undefined;},[]);
  return <div className={`wallet-onboarding${restore?' wallet-onboarding-restoring':''}${!setup?' wallet-onboarding-connecting':''}${opening?' wallet-onboarding-opening':''}`}>
   <header className="wallet-onboarding-header">
    <div className="wallet-onboarding-brand"><ShieldMark/><span>Shielded</span></div>
    <span className="wallet-onboarding-network">Mutinynet</span>
   </header>
-  <main className="wallet-onboarding-stage">
+  <main ref={stage} className="wallet-onboarding-stage">
    {!restore&&<EngravedShield/>}
    <section className="wallet-onboarding-content" aria-labelledby={titleId}>
     {restore&&<button className="wallet-onboarding-back" type="button" disabled={busy||transportBusy} onClick={()=>setRestoring(false)}><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m11.5 5-5 5 5 5M7 10h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>Back</button>}
-    <h1 id={titleId}>{opening?<><span>Opening your</span><span>private wallet.</span></>:restore?<><span>Welcome</span><span>back.</span></>:setup&&unlock?<><span>Unlock your</span><span>wallet.</span></>:setup?<><span>Your bitcoin.</span><span>Your business.</span></>:busy?(tor?<><span>Taking the</span><span>private route.</span></>:<><span>Opening your</span><span>wallet.</span></>):<><span>Let’s reconnect.</span>{tor&&<span>Privately.</span>}</>}</h1>
-    <p className="wallet-onboarding-description">{opening?'Shielded is preparing this device and catching up with the private pool. Your keys stay here.':restore?'Your recovery phrase brings your wallet back to this device.':setup&&unlock?(native?`Use ${unlock.label} to open this wallet.`:`Use the passkey “${unlock.label}” to open this wallet.`):setup?(native?'Private Bitcoin payments on Arkade. Your keys stay with you.':'Private Bitcoin payments on Arkade. Your keys stay in this browser.'):(tor?'Your wallet connects through Tor before any wallet traffic leaves this device.':direct?'Your wallet connects directly while Tor is off. Your IP address and DNS lookups are exposed.':'Your browser connects to the wallet services using its own network connection.')}</p>
+    <h1 id={titleId}>{opening?<><span>Opening your</span><span>private wallet.</span></>:restore?<><span>Welcome</span><span>back.</span></>:setup&&lost?<><span>Restore your</span><span>wallet.</span></>:setup&&unlock?<><span>Unlock your</span><span>wallet.</span></>:setup?<><span>Your bitcoin.</span><span>Your business.</span></>:busy?(tor?<><span>Taking the</span><span>private route.</span></>:native&&!direct?<><span>Opening</span><span>Shielded.</span></>:<><span>Opening your</span><span>wallet.</span></>):<><span>Let’s reconnect.</span>{tor&&<span>Privately.</span>}</>}</h1>
+    <p className="wallet-onboarding-description">{opening?'Shielded is preparing this device and catching up with the private pool. Your keys stay here.':restore?'Your recovery phrase brings your wallet back to this device.':setup&&lost?'This device no longer holds your wallet’s key. Try again, or restore the wallet with your recovery phrase.':setup&&unlock?(native?`Use ${unlock.label} to open this wallet.`:`Use the passkey “${unlock.label}” to open this wallet.`):setup?(native?'Private Bitcoin payments on Arkade. Your keys stay with you.':'Private Bitcoin payments on Arkade. Your keys stay in this browser.'):(tor?'Your wallet connects through Tor before any wallet traffic leaves this device.':direct?'Your wallet connects directly while Tor is off. Your IP address and DNS lookups are exposed.':native?'Your keys stay on this device.':'Your browser connects to the wallet services using its own network connection.')}</p>
     {opening?<p className="wallet-onboarding-phase wallet-onboarding-opening-phase" role="status" aria-live="polite"><span className="wallet-onboarding-spinner" aria-hidden="true"/><span>{phase||'Preparing your private wallet'}</span></p>
-     :(!setup||waiting)&&<p className="wallet-onboarding-phase" role="status">{(busy||waiting)&&<span className="wallet-onboarding-spinner" aria-hidden="true"/>}{phase||(native?(direct?'Connecting directly':'Connecting to Tor'):'Opening your wallet')}</p>}
-    {error&&<p className="wallet-onboarding-error" role="alert">{error}</p>}
+     :(!setup||waiting)&&<p className="wallet-onboarding-phase" role="status">{(busy||waiting)&&<span className="wallet-onboarding-spinner" aria-hidden="true"/>}{phase||(native?(direct?'Connecting directly':tor?'Connecting to Tor':'Opening Shielded'):'Opening your wallet')}</p>}
+    {error&&<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>}
     {opening&&error&&<div className="wallet-onboarding-actions"><button className="wallet-onboarding-primary" type="button" disabled={busy} onClick={onReconnect}>{busy?'Please wait…':'Reload wallet'}</button></div>}
     {!opening&&(restore?<form className="wallet-onboarding-restore-form" onSubmit={event=>{event.preventDefault();if(!disabled&&phrase.trim())onRestore();}}>
      <label htmlFor={phraseId}>Recovery phrase</label>
-     <textarea id={phraseId} value={phrase} onChange={event=>onPhraseChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={disabled} autoFocus rows={4} placeholder="Enter your recovery phrase" aria-describedby={warningId}/>
+     <textarea id={phraseId} value={phrase} onChange={event=>onPhraseChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={disabled} autoFocus rows={4} placeholder="Enter your recovery phrase" aria-invalid={!!error||undefined} aria-describedby={error?`${errorId} ${warningId}`:warningId}/>
      <p id={warningId} className="wallet-onboarding-restore-warning">Keep the original app data for outstanding Lightning swaps. The phrase alone cannot recover every pending swap.</p>
      <button className="wallet-onboarding-primary" type="submit" disabled={disabled||!phrase.trim()}>{busy?'Restoring wallet…':'Restore wallet'}</button>
     </form>:<div className="wallet-onboarding-actions">
      {/* Keyed, so the confirmation replaces the focused button instead of relabelling it for a second Enter. */}
-     {setup&&unlock?(confirming?<Fragment key="confirm"><p className="wallet-onboarding-description">This replaces the locked wallet on this device. Your funds are safe if this is its recovery phrase.</p><button className="wallet-onboarding-primary" type="button" disabled={disabled} onClick={()=>{if(!disabled){setConfirming(false);setRestoring(true);unlock.onUsePhrase();}}}>Enter recovery phrase</button><button className="wallet-onboarding-secondary" type="button" disabled={disabled} onClick={()=>setConfirming(false)}>Back</button></Fragment>
-      :<Fragment key="unlock"><button className="wallet-onboarding-primary" type="button" disabled={disabled} onClick={()=>{if(!disabled)unlock.onUnlock();}}>{busy?'Unlocking…':native?'Unlock':'Unlock with passkey'}</button><button className="wallet-onboarding-secondary" type="button" autoFocus={unlock.gone} disabled={disabled} onClick={()=>{if(!disabled)setConfirming(true);}}>Use recovery phrase instead</button></Fragment>)
+     {setup&&(unlock||lost)?(confirming?<Fragment key="confirm"><p className="wallet-onboarding-description">{`This replaces the ${unlock?'locked':'missing'} wallet on this device. Your funds are safe if this is its recovery phrase.`}</p><button className="wallet-onboarding-primary" type="button" disabled={disabled} onClick={()=>{if(!disabled){setConfirming(false);setRestoring(true);unlock?.onUsePhrase();}}}>Enter recovery phrase</button><button className="wallet-onboarding-secondary" type="button" disabled={disabled} onClick={()=>setConfirming(false)}>Back</button></Fragment>
+      :unlock?<Fragment key="unlock"><button className="wallet-onboarding-primary" type="button" disabled={disabled} onClick={()=>{if(!disabled)unlock.onUnlock();}}>{busy?'Unlocking…':native?'Unlock':'Unlock with passkey'}</button><button className="wallet-onboarding-secondary" type="button" autoFocus={unlock.gone} disabled={disabled} onClick={()=>{if(!disabled)setConfirming(true);}}>Use recovery phrase instead</button></Fragment>
+      :erasing?<Fragment key="erase"><p className="wallet-onboarding-description">Erase this device’s wallet data? Without the recovery phrase this wallet cannot be recovered, and pending Lightning swaps kept only on this device are lost.</p><button className="wallet-onboarding-primary" type="button" autoFocus onClick={()=>setErasing(false)}>Keep wallet data</button><button className="wallet-onboarding-secondary" type="button" disabled={busy||transportBusy} onClick={()=>{if(!busy&&!transportBusy){setErasing(false);lost!.onErase();}}}>Erase wallet data</button></Fragment>
+      :<Fragment key="lost"><button className="wallet-onboarding-primary" type="button" disabled={busy||transportBusy} onClick={()=>{if(!busy&&!transportBusy)onReconnect();}}>{busy?'Please wait…':'Try again'}</button><button className="wallet-onboarding-secondary" type="button" disabled={disabled} onClick={()=>{if(!disabled)setConfirming(true);}}>Restore with recovery phrase</button><button className="wallet-onboarding-secondary" type="button" disabled={busy||transportBusy} onClick={()=>{if(!busy&&!transportBusy)setErasing(true);}}>Erase this device’s wallet data</button><small>{lost!.detail}</small></Fragment>)
      :setup?<>{!pendingSetup&&<button className="wallet-onboarding-primary" type="button" disabled={disabled} onClick={()=>{if(!disabled){setPasskeyAction(undefined);onCreate();}}}>{busy&&!passkeyAction?'Creating wallet…':'Create wallet'}</button>}<button className="wallet-onboarding-secondary" type="button" disabled={disabled} onClick={()=>{if(!disabled)setRestoring(true);}}>{pendingSetup?'Finish with recovery phrase':'Restore a wallet'}</button>
       {pendingSetup&&<p className="wallet-onboarding-description">A wallet setup is pending. Finish it with the same passkey or recovery phrase to confirm its vault storage.</p>}
       {passkeys&&<div className="wallet-onboarding-passkey" role="group" aria-labelledby={passkeyId}>
@@ -115,8 +121,8 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,pha
    </section>
   </main>
   <footer className="wallet-onboarding-footer">
-   <div className="app-header-status">{native?<NativeTorHealth health={torHealth} tone="dark" onToggleTor={onToggleTor} transportBusy={transportBusy} open={privacyPanel==='tor'} onOpenChange={onTorOpenChange}/>:<span className="wallet-onboarding-connection">Browser connection</span>}<AppUpdateNotice tone="dark"/></div>
-   <details className="wallet-onboarding-privacy" open={privacyPanel==='privacy'} onToggle={event=>changePrivacyPanel({panel:'privacy',open:event.currentTarget.open})} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();changePrivacyPanel({panel:'privacy',open:false});event.currentTarget.querySelector('summary')?.focus();}}}><summary aria-controls={privacyId} aria-expanded={privacyPanel==='privacy'} onClick={event=>{event.preventDefault();changePrivacyPanel({panel:'privacy',open:privacyPanel!=='privacy'});}}>About your privacy<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m5 6 3 3 3-3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg></summary><div className="wallet-onboarding-privacy-menu" id={privacyId} aria-label="About your privacy" role="region" tabIndex={0}><p>{tor?'Wallet traffic uses Tor. Repeated identifiers and timing can still reveal links.':direct?'Tor is off. Your IP address and DNS lookups are exposed. Direct connections have no Tor circuit isolation.':'This wallet uses your browser’s network connection. It does not start Tor. Your browser and network determine your network privacy.'} Deposits into and withdrawals from the private pool are public.</p></div></details>
+   <div className="app-header-status">{native&&!torHealth?<span className="wallet-onboarding-connection">Starting connection</span>:native?<NativeTorHealth health={torHealth} tone="dark" onToggleTor={onToggleTor} transportBusy={transportBusy} open={privacyPanel==='tor'} onOpenChange={onTorOpenChange}/>:<span className="wallet-onboarding-connection">Browser connection</span>}<AppUpdateNotice tone="dark"/></div>
+   <details className="wallet-onboarding-privacy" open={privacyPanel==='privacy'} onToggle={event=>changePrivacyPanel({panel:'privacy',open:event.currentTarget.open})} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();changePrivacyPanel({panel:'privacy',open:false});event.currentTarget.querySelector('summary')?.focus();}}}><summary aria-controls={privacyId} aria-expanded={privacyPanel==='privacy'} onClick={event=>{event.preventDefault();changePrivacyPanel({panel:'privacy',open:privacyPanel!=='privacy'});}}>About your privacy<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m5 6 3 3 3-3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg></summary><div className="wallet-onboarding-privacy-menu" id={privacyId} aria-label="About your privacy" role="region" tabIndex={0}><p>{tor?'Wallet traffic uses Tor. Repeated identifiers and timing can still reveal links.':direct?'Tor is off. Your IP address and DNS lookups are exposed. Direct connections have no Tor circuit isolation.':native?'Your connection is still starting.':'This wallet uses your browser’s network connection. It does not start Tor. Your browser and network determine your network privacy.'} Deposits into and withdrawals from the private pool are public.</p></div></details>
   </footer>
   {children}
  </div>;
