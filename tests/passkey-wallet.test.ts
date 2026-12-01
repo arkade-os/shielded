@@ -64,7 +64,7 @@ test('a passkey wallet stores today’s secret beside its passkey record, and sh
    if(wordCount===12)assert.ok(!value.includes(hex(prf.subarray(0,16))),'no PRF output or entropy at rest');
   }
   if(wordCount===24)assert.equal(made.secret,hex(prf),'a 24-word secret is its PRF output, as every 24-word secret is its words');
-  const card=renderToStaticMarkup(createElement(WalletBackupCard,{words:passkeyRecordOf(storage)!.words,onReveal:()=>{},onSaved:()=>{}}));
+  const card=renderToStaticMarkup(createElement(WalletBackupCard,{words:passkeyRecordOf(storage)!.words,onBackup:()=>{}}));
   assert.match(card,new RegExp(`These ${wordCount} words restore your pool notes`));
   assert.equal([...renderToStaticMarkup(createElement(WalletPhrase,{phrase:made.words})).matchAll(/<li>/g)].length,wordCount);
  }

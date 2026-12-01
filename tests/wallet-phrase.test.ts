@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {Children,createElement,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {WalletPhrase,WalletPhrasePanel} from '../app/src/WalletSecurityMenu.tsx';
+import {WalletBackupCard,WalletPhrase,WalletPhraseCheck,WalletPhrasePanel,WalletSecurityMenu,checkPositions,wrongAnswers} from '../app/src/WalletSecurityMenu.tsx';
 
 const PHRASE='abandon ability able about above absent absorb abstract absurd abuse access accident';
 const panel=(props:Partial<Parameters<typeof WalletPhrasePanel>[0]>={})=>renderToStaticMarkup(createElement(WalletPhrasePanel,{words:12,secret:true,reveal:false,phrase:PHRASE,error:'',created:0,onReveal:()=>{},onHide:()=>{},...props}));
@@ -47,6 +47,64 @@ test('copying is a second, explicit choice that states the clipboard risk',()=>{
  assert.doesNotMatch(asking,/>Copy instead</);
  const back=flow(WalletPhrase,{phrase:PHRASE,onHide:()=>{}},['Copy instead','Cancel']);
  assert.doesNotMatch(back,/Copy recovery phrase|Other apps/);assert.match(back,/>Copy instead</);
+});
+
+test('the check picks three distinct positions from the random source, shown in ascending order',()=>{
+ assert.deepEqual(checkPositions(12,()=>0),[1,2,3]);
+ const draws=[.99,.5,0];assert.deepEqual(checkPositions(24,()=>draws.shift()!),[3,13,24]);
+ for(let run=0;run<200;run++){
+  const picked=checkPositions(24);
+  assert.equal(new Set(picked).size,3);assert.deepEqual(picked,[...picked].sort((a,b)=>a-b));
+  assert.ok(picked.every(p=>Number.isInteger(p)&&p>=1&&p<=24),String(picked));
+ }
+});
+
+test('answers are trimmed and lowercased, and the wrong ones are named by field',()=>{
+ assert.deepEqual(wrongAnswers(PHRASE,[1,5,12],[' Abandon ','above','ACCIDENT']),[]);
+ assert.deepEqual(wrongAnswers(PHRASE,[1,5,12],['abandon','absent','']),[1,2]);
+});
+
+test('the check never shows the words beside its answer fields, and its inputs keep words out of keyboards',()=>{
+ const html=flow(WalletPhrase,{phrase:PHRASE,onHide:()=>{},onSaved:()=>{}},['I\'ve written it down']);
+ assert.doesNotMatch(html,/<ol|<li|abandon|accident/);
+ const inputs=html.match(/<input[^>]*>/g)??[];
+ assert.equal(inputs.length,3);
+ for(const input of inputs)for(const attr of ['autoComplete="off"','autoCapitalize="none"','spellCheck="false"'])assert.ok(input.toLowerCase().includes(attr.toLowerCase()),`${attr} in ${input}`);
+ const labels=[...html.matchAll(/Word (?:<!-- -->)?(\d+)/g)].map(m=>Number(m[1]));
+ assert.equal(labels.length,3);assert.deepEqual(labels,[...labels].sort((a,b)=>a-b));
+ assert.doesNotMatch(html,/Show the phrase again|role="alert"/,'nothing is wrong yet');
+ assert.doesNotMatch(flow(WalletPhrase,{phrase:PHRASE,onHide:()=>{}},[]),/written it down/,'a saved wallet is not asked again');
+});
+
+test('a wrong word names its field, marks only that input, and offers the phrase again',()=>{
+ const html=renderToStaticMarkup(createElement(WalletPhraseCheck,{positions:[4,11,19],wrong:[1],onCheck:()=>{},onShowAgain:()=>{}}));
+ assert.match(html,/role="alert">Word 11 does not match\.<\/p>/);
+ assert.equal(html.match(/aria-invalid="true"/g)?.length,1);
+ assert.match(html,/Word (?:<!-- -->)?11<input[^>]*aria-invalid="true"/);
+ assert.match(html,/>Show the phrase again<\/button>/);
+ assert.match(renderToStaticMarkup(createElement(WalletPhraseCheck,{positions:[4,11,19],wrong:[0,2],onCheck:()=>{},onShowAgain:()=>{}})),/role="alert">Word 4 and word 19 do not match\.<\/p>/);
+});
+
+test('Home\'s backup card has one button, Back up now, and no way to claim a backup',()=>{
+ let opened=0;
+ const html=renderToStaticMarkup(createElement(WalletBackupCard,{words:12,onBackup:()=>{opened++;}}));
+ assert.match(html,/<div class="stock-actions"><button>Back up now<\/button><\/div>/);
+ assert.doesNotMatch(html,/I saved it|Show phrase|<ol|<li/);
+ const wallet=page();
+ assert.ok(wallet.includes('<WalletBackupCard words={phraseWords} onBackup={()=>openSettings(\'phrase\')}/>'));
+ assert.ok(wallet.includes('onSaved={backedUp?undefined:phraseSaved}'),'a check only while not backed up, so the words it grades are still held');
+ assert.ok(wallet.includes("const phraseSaved=()=>{storage.setItem(BACKED_UP,'1');setBackedUp(true);leaveSecurity();setPhraseChecked(true);};"));
+ assert.equal(wallet.match(/setItem\(BACKED_UP/g)?.length,1,'the check is the only way to set the flag');
+ assert.equal(opened,0);
+});
+
+test('a passed check returns to the Settings list with a confirmation line',()=>{
+ const base={canReveal:true,settled:true,ready:true,contacts:0,native:false,canClear:false,onOpen:()=>{},onAbout:()=>{}};
+ assert.match(renderToStaticMarkup(createElement(WalletSecurityMenu,{...base,saved:true})),/^<p class="stock-message" role="status">Your recovery phrase is backed up\.<\/p><div class="stock-security-menu">/);
+ assert.doesNotMatch(renderToStaticMarkup(createElement(WalletSecurityMenu,base)),/backed up\./);
+ const wallet=page();
+ assert.ok(wallet.includes('saved={phraseChecked}'));
+ assert.ok(wallet.includes('useEffect(()=>{if(!settingsOpen||securityView)setPhraseChecked(false);},[settingsOpen,securityView]);'));
 });
 
 test('a browser with no secret says so and offers nothing to reveal',()=>{
