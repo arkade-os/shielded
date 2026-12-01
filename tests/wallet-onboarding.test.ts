@@ -14,7 +14,7 @@ const render=(props:Partial<WalletOnboardingProps>={})=>renderToStaticMarkup(cre
 test('browser onboarding offers explicit wallet setup without advertising embedded Tor',()=>{
  const html=render();
  assert.match(html,/>Create wallet<\/button>/);
- assert.match(html,/>Restore a wallet<\/button>/);
+ assert.match(html,/>I already have a wallet<\/button>/);
  assert.match(html,/Your keys stay in this browser/);
  assert.match(html,/Browser connection/);
  assert.match(html,/It does not start Tor/);
@@ -129,7 +129,7 @@ test('a native wallet whose vault lost its key offers Try again, restore and era
  const html=render(props);
  assert.ok(html.includes('This device no longer holds your wallet’s key. Try again, or restore the wallet with your recovery phrase.'));assert.ok(html.includes(lost.detail));
  assert.match(html,/>Try again<\/button><button[^>]*>Restore with recovery phrase<\/button><button[^>]*>Erase this device’s wallet data<\/button>/);
- assert.doesNotMatch(html,/Create wallet|Create with a passkey|Restore a wallet|<textarea/);
+ assert.doesNotMatch(html,/Create wallet|Use a passkey instead|Create with a passkey|I already have a wallet|<textarea/);
  buttons(props)['Try again']!();assert.equal(retried,1);
  const restoring=flow(props,['Restore with recovery phrase']);
  assert.ok(restoring.includes('This replaces the missing wallet on this device. Your funds are safe if this is its recovery phrase.'));assert.doesNotMatch(restoring,/<textarea/);
@@ -148,27 +148,24 @@ test('a vault that still holds a secret beside an unsettled setup record keeps i
  for(const error of ['The vault secret does not match the pending setup. Keep the app data.','The native setup record is invalid. Keep the app data.','Invalid native wallet secret.']){
   const html=render({transport:'tor',setup:false,busy:false,error,torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'}});
   assert.ok(html.includes(`role="alert">${error}</p>`),error);assert.match(html,/>Unlock and reconnect<\/button>/);
-  assert.doesNotMatch(html,/Restore with recovery phrase|Erase|Restore a wallet|Create wallet|<textarea|no longer holds your wallet/,error);
+  assert.doesNotMatch(html,/Restore with recovery phrase|Erase|I already have a wallet|Create wallet|<textarea|no longer holds your wallet/,error);
  }
 });
 
-test('browser onboarding offers passkeys as a beta beside the phrase actions, at 12 words unless asked for 24',()=>{
- const created:number[]=[];let restored=0;
- const passkey={onCreate:(words:number)=>{created.push(words);},onRestore:()=>{restored++;}};
- const html=render({passkey});
- assert.match(html,/>Create wallet<\/button><button[^>]*>Restore a wallet<\/button>\s*<div class="wallet-onboarding-passkey" role="group" aria-labelledby="([^"]+)"><p id="\1">Passkey <span>Beta<\/span><\/p>/);
- assert.match(html,/>Create with a passkey<\/button><label><input type="checkbox"\/>24-word recovery phrase instead of 12<\/label><button[^>]*>Restore with a passkey<\/button>/);
- assert.match(html,/Anyone who can use this passkey, including through the account it syncs with, can spend from this wallet\./);
- assert.doesNotMatch(render(),/passkey/i,'no passkey controls where the browser cannot use them');
- assert.equal([...render({passkey,busy:true}).matchAll(/<(?:button|input)[^>]*disabled=""/g)].length,5);
- const click=buttons({passkey});
- click['Create with a passkey']!();click['Restore with a passkey']!();
- assert.deepEqual(created,[12]);assert.equal(restored,1);
+test('the first screen asks one thing: create, or I already have a wallet, with passkeys one text button away',()=>{
+ const passkey={onCreate:()=>{},onRestore:()=>{}};
+ const actions=/<div class="wallet-onboarding-actions">([\s\S]*?)<\/div><\/section>/.exec(render({passkey}))?.[1]??'';
+ assert.deepEqual([...actions.matchAll(/<button class="([^"]+)"[^>]*>([^<]+)/g)].map(m=>[m[1],m[2]]),[['wallet-onboarding-primary','Create wallet'],['wallet-onboarding-secondary','I already have a wallet'],['wallet-onboarding-text','Use a passkey instead']]);
+ assert.match(actions,/>Use a passkey instead<\/button><span class="wallet-onboarding-beta">Beta<\/span>/);
+ assert.doesNotMatch(actions,/<input|<label|Create with a passkey|Restore with a passkey|Anyone who can use/,'nothing else on the first screen');
+ assert.doesNotMatch(render(),/passkey|Beta/i,'no passkey controls where the browser cannot use them');
+ assert.equal([...render({passkey,busy:true}).matchAll(/<button[^>]*disabled=""/g)].length,3);
+ assert.match(flow({passkey},['Use a passkey instead']),/>Create with a passkey<\/button>/);
 });
 
 test('native onboarding offers its supported native passkeys',()=>{
  const html=render({transport:'tor',torHealth:{status:{phase:'ready',generation:1},check:'ok'},passkey:{onCreate:()=>{},onRestore:()=>{}}});
- assert.match(html,/>Create with a passkey<\/button>/);assert.match(html,/>Restore with a passkey<\/button>/);
+ assert.match(html,/>Use a passkey instead<\/button>/);
  assert.match(render({transport:'tor',passkeyUnavailable:'Apple signing and associated domain are required.'}),/Apple signing and associated domain are required/);
 });
 

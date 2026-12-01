@@ -48,6 +48,9 @@
 .wallet-onboarding-passkey>label {display:flex;align-items:center;gap:9px;color:#c4d0da;font-size:13px;line-height:1.4;cursor:pointer}
 .wallet-onboarding-passkey>label>input {flex:none;width:16px;height:16px;margin:0;accent-color:#d2ae75}
 .wallet-onboarding-passkey>label>input:focus-visible {outline:2px solid #f2d49e;outline-offset:3px}
+.wallet-onboarding-passkey-entry {display:flex;align-items:center;gap:10px;margin:0}
+.wallet-onboarding-passkey-entry>.wallet-onboarding-text {margin-top:0}
+.wallet-onboarding-beta {padding:1px 7px;border:1px solid #d2ae7573;border-radius:999px;color:#e2c28f;font-size:10px;font-weight:650;letter-spacing:.08em;text-transform:uppercase}
 .wallet-onboarding-passkey>small {color:#acbdca;font-size:12px;line-height:1.6}
 .wallet-onboarding-footer {position:relative;z-index:1;width:100%;max-width:1120px;margin:6px auto 0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px 16px;color:#a0b0bf;font-size:11px;line-height:1.5}
 .wallet-onboarding-connection {display:flex;align-items:center;min-height:30px;color:#bdc9d4}
