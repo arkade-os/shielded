@@ -70,3 +70,12 @@ test('a pool turning ready under an open phrase dialog opens the wallet and take
  assert.ok(wallet.includes("{settingsOpen&&securityView==='phrase'&&viewActive&&!suspended&&!hidden&&<div className=\"stock-page stock-phrase-host\">"),'the dialog does not depend on the link, which goes once the pool is ready');
  assert.ok(wallet.includes('if(phraseEarly.current){phraseEarly.current=false;closeSettings();}setWallet(created);'),'the same batch as the wallet, as on the error path');
 });
+
+test('an abort raised while handling a not-ready answer ends it at once, with no wait and no further read',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const controller=new AbortController(),src=reads([{phase:'starting'},{phase:'ready'}]);let settled=false;
+ const done=readUntilReady(src.read,controller.signal,{onAnswer:()=>controller.abort()}).then(v=>{settled=true;return v;});
+ await flush();
+ assert.equal(settled,true,'returned without the clock moving');
+ assert.equal(await done,undefined);assert.equal(src.count(),1);
+});

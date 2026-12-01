@@ -11,12 +11,14 @@ import type {ArkCoin} from '../../src/shielded/pool.ts';
 import {isShieldedHandle,watchHandle,type StepState} from '../../src/shielded/handle.ts';
 import {pausedErrorText,satsText} from './rollup-client.ts';
 import {restoreNativeStorage} from './native-storage.ts';
+import {BACKED_UP} from './native-setup-journal.ts';
 import {passkeyRecord,savePasskey,passkeyRecordOf,type PasskeyRecord} from './passkey-record.ts';
 export {PASSKEY,passkeyRecord,passkeyRecordOf,type PasskeyRecord} from './passkey-record.ts';
 import {ASSET_METADATA_KEY,assetText} from './wallet-assets.ts';
 import {LOCKED,lockedRecordOf} from './locked-wallet.ts';
 
-export const BACKED_UP='shielded-rollup-wallet-backed-up-v1',DEVICE_ONLY='shielded-passkey-device-only-v1',EMPTY_RESTORE_DISMISSED='shielded-empty-restore-dismissed-v1',SECRET='shielded-rollup-wallet-secret-v1',SENT='shielded-rollup-sent-v1',BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1';
+export {BACKED_UP};
+export const DEVICE_ONLY='shielded-passkey-device-only-v1',EMPTY_RESTORE_DISMISSED='shielded-empty-restore-dismissed-v1',SECRET='shielded-rollup-wallet-secret-v1',SENT='shielded-rollup-sent-v1',BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1';
 export type PageStorage=Pick<Storage,'getItem'|'setItem'|'removeItem'|'key'|'length'>;
 function fetchErrorText(error:unknown){
  if(!(error instanceof FetchError))return;
@@ -279,6 +281,7 @@ export async function readUntilReady<T extends {phase?:string}>(read:()=>Promise
   if(!status||signal.aborted||o.stopped?.())return;
   o.onAnswer(status);
   if(status.phase==='ready')return status;
+  if(signal.aborted||o.stopped?.())return;
   await new Promise<void>(resolve=>{const timer=setTimeout(done,POOL_WAIT_MS);function done(){clearTimeout(timer);signal.removeEventListener('abort',done);resolve();}signal.addEventListener('abort',done);});
   if(signal.aborted||o.stopped?.())return;
  }

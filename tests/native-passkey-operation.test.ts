@@ -142,3 +142,8 @@ test('a typed native restore marks the phrase saved only once committed; any oth
  assert.equal(BACKED_UP,'shielded-rollup-wallet-backed-up-v1');
  assert.ok(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8').includes('typed:restore&&!withPasskey&&!offer'));
 });
+
+test('the native journal and the wallet page name the saved mark with one key',async()=>{
+ const page=await import('../app/src/shielded-page.ts');
+ assert.equal(page.BACKED_UP,BACKED_UP);
+});
