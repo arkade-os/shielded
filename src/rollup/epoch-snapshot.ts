@@ -66,7 +66,7 @@ export function readEpochSnapshot(path:string,hash:Hash,pin:StockReleasePin,batc
  return decodeEpochSnapshot(bytes,hash,pin,batches);
 }
 
-let dirUnsynced=false;
+const unsyncedDirs=new Set<string>();
 /** Replaces the file whole: a crash leaves the previous snapshot or this one, never a mix. */
 export function writeSnapshot(path:string,bytes:Uint8Array,tmp=path+'.tmp'):void {
  const fd=openSync(tmp,'w');
@@ -75,7 +75,7 @@ export function writeSnapshot(path:string,bytes:Uint8Array,tmp=path+'.tmp'):void
  // A rename is durable on Linux only once its directory is synced. That is an added guarantee, never a precondition: some filesystems refuse it (Windows always, so silently).
  let dir:number|undefined;
  try{dir=openSync(dirname(path),'r');fsyncSync(dir);}
- catch(error){if(process.platform!=='win32'&&!dirUnsynced){dirUnsynced=true;console.warn(`[rollup] Cannot fsync the directory ${dirname(path)} (${(error as NodeJS.ErrnoException).code??(error as Error).message}); a write just before a power loss may not survive it.`);}}
+ catch(error){if(process.platform!=='win32'&&!unsyncedDirs.has(dirname(path))){unsyncedDirs.add(dirname(path));console.warn(`[rollup] Cannot fsync the directory ${dirname(path)} (${(error as NodeJS.ErrnoException).code??(error as Error).message}); a write just before a power loss may not survive it.`);}}
  finally{if(dir!==undefined)try{closeSync(dir);}catch{}}
 }
 
