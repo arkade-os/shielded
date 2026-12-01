@@ -115,7 +115,7 @@ test('a browser with no secret says so and offers nothing to reveal',()=>{
 });
 
 test('the Settings phrase view is the panel, wired to the reveal state every hiding path clears',()=>{
- assert.ok(page().includes("const phrasePanel=(onSaved?:()=>void)=><WalletPhrasePanel words={wordBackup?24:phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={()=>setReveal(false)}"));
+ assert.ok(page().includes("const phrasePanel=(onSaved?:()=>void)=><WalletPhrasePanel words={wordBackup?24:phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={hidePhrase}"));
 });
 
 const BACKUP_LINE='These 24 words are another way of writing this same wallet. They restore it without the passkey.';
@@ -158,4 +158,13 @@ test('the early dialog goes, words and all, when the app backgrounds or the wall
  assert.ok(wallet.includes('useEffect(()=>{if(phraseEarly.current&&!securityView){phraseEarly.current=false;closeSettings();}},[securityView,closeSettings]);'),'a background clears the view, so the dialog closes');
  assert.ok(wallet.includes('if(phraseEarly.current){phraseEarly.current=false;closeSettings();}setWallet(created);'),'closed in the same batch the wallet arrives, so the wallet Settings never renders the words');
  assert.match(readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8'),/\.stock-page\.stock-phrase-host\{display:contents\}/);
+});
+
+test('Hide forgets the words it showed, so the next Reveal asks the passkey again',()=>{
+ const wallet=page();
+ assert.ok(wallet.includes("const hidePhrase=()=>{setReveal(false);setPasskeyPhrase('');setWordBackup(false);};"),'the 12-word words and the 24-word choice go with the screen');
+ assert.ok(wallet.includes('onHide={hidePhrase}'));
+ assert.ok(wallet.includes('const phrase=wordBackup&&secret?recoveryPhraseOf(secret):phraseWords===12?passkeyPhrase:'),'with both cleared a 12-word passkey wallet has no phrase in memory');
+ assert.match(wallet,/const showPhrase=\(\)=>\{[\s\S]*?if\(phrase\)\{setReveal\(true\);return;\}[\s\S]*?passkeyWords\(storage,/,'so Reveal takes the prompt path');
+ assert.ok(wallet.includes('createdHere.current=true;setPasskeyPhrase(made.words);setSecret(made.secret);'),'a wallet made this session still opens its words once without a prompt');
 });
