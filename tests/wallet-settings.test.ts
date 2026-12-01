@@ -199,3 +199,11 @@ test('hiding the balance replaces the remembered resume snapshot even before the
  const wallet=page();
  assert.ok(wallet.includes('if(!onResumeSnapshot||!balanceHidden&&(!synced||!ready)||!pageVisible||!viewActive||suspended||hidden)return;'),'hidden: sent whatever synced and ready say; shown: as before');
 });
+
+test('the web About link hands its click to the wallet, which replaces the Settings entry instead of stacking on it',()=>{
+ const seen:unknown[]=[],event={button:0};
+ const find=(node:unknown):{props:Record<string,unknown>}|undefined=>{if(!node||typeof node!=='object')return;const el=node as {props?:Record<string,unknown>};if(el.props?.['data-settings-row']==='about')return el as {props:Record<string,unknown>};const kids=el.props?.children??(Array.isArray(node)?node:undefined);for(const kid of [kids].flat(Infinity)){const hit=find(kid);if(hit)return hit;}};
+ const about=find(WalletSecurityMenu({canReveal:true,settled:true,ready:true,contacts:0,native:false,canClear:false,onOpen:()=>{},onAbout:()=>{},onAboutLink:e=>seen.push(e)}))!;
+ assert.equal(about.props.href,'/');(about.props.onClick as (e:unknown)=>void)(event);assert.deepEqual(seen,[event]);
+ assert.ok(page().includes("onAboutLink={e=>{if(e.button!==0||e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!history.state?.shieldedSettings)return;e.preventDefault();location.replace('/');}}"));
+});

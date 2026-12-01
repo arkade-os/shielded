@@ -1,8 +1,9 @@
+import type {MouseEvent} from 'react';
 import {CopyButton,Icon} from './components.tsx';
 
 export type WalletSecurityView='phrase'|'contacts'|'viewing'|'network'|'details'|'clear';
 
-export function WalletSecurityMenu({canReveal,unsaved=false,settled,ready,contacts,balanceHidden=false,onBalanceHidden,native,canClear,onOpen,onAbout}:{canReveal:boolean;unsaved?:boolean;settled:boolean;ready:boolean;contacts:number;balanceHidden?:boolean;onBalanceHidden?:()=>void;native:boolean;canClear:boolean;onOpen:(view:WalletSecurityView)=>void;onAbout:()=>void}){
+export function WalletSecurityMenu({canReveal,unsaved=false,settled,ready,contacts,balanceHidden=false,onBalanceHidden,native,canClear,onOpen,onAbout,onAboutLink}:{canReveal:boolean;unsaved?:boolean;settled:boolean;ready:boolean;contacts:number;balanceHidden?:boolean;onBalanceHidden?:()=>void;native:boolean;canClear:boolean;onOpen:(view:WalletSecurityView)=>void;onAbout:()=>void;onAboutLink?:(event:MouseEvent<HTMLAnchorElement>)=>void}){
  const row=(view:WalletSecurityView,icon:string,title:string,line:string,badge?:string,danger=false)=><button type="button" className={'stock-security-choice'+(danger?' stock-security-danger':'')} data-settings-row={view} onClick={()=>onOpen(view)}><Icon name={icon}/><strong>{title}{badge&&<em className="stock-settings-badge">{badge}</em>}</strong><small>{line}</small><span aria-hidden="true">›</span></button>;
  const about=<><Icon name="info"/><strong>About Shielded</strong><small>How it works, source and build</small><span aria-hidden="true">›</span></>;
  return <div className="stock-security-menu">
@@ -12,7 +13,7 @@ export function WalletSecurityMenu({canReveal,unsaved=false,settled,ready,contac
   <button type="button" role="switch" aria-checked={balanceHidden} className="stock-security-choice" data-settings-row="hide" onClick={onBalanceHidden}><Icon name="eye-off"/><strong>Hide balance</strong><span className="stock-settings-switch" aria-hidden="true"/></button>
   {row('network','test','Network','Mutinynet · test funds only')}
   {ready&&row('details','layers','Wallet details','Notes and pool activity')}
-  {native?<button type="button" className="stock-security-choice" data-settings-row="about" aria-haspopup="dialog" onClick={onAbout}>{about}</button>:<a className="stock-security-choice" data-settings-row="about" href="/">{about}</a>}
+  {native?<button type="button" className="stock-security-choice" data-settings-row="about" aria-haspopup="dialog" onClick={onAbout}>{about}</button>:<a className="stock-security-choice" data-settings-row="about" href="/" onClick={onAboutLink}>{about}</a>}
   {canClear&&row('clear','trash','Clear wallet','Remove this wallet from this device',undefined,true)}
  </div>;
 }
