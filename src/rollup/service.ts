@@ -545,7 +545,9 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const outs=(await indexer.getVtxos({outpoints:[{txid,vout:0},{txid,vout:1}]})).vtxos,created=outs.find(v=>v.vout===0)?.createdAt;
    const reserveAmount=moved?String(outs.find(v=>v.vout===1)?.assets?.find(a=>a.assetId===moved)?.amount??0):undefined;
    if(spender?.txid!==txid)spender={txid,at:Date.now()};
-   const followed={tx,checkpoints:checkpoints as Transaction[],at:created instanceof Date?created.getTime():spender.at,...(reserveAmount!==undefined?{reserveAmount}:{})};
+   // The SDK turns an empty or garbled time into the epoch or an Invalid Date, and a transaction cannot land after this process saw it spend the head.
+   const landedAt=created instanceof Date&&Number.isFinite(created.getTime())&&created.getTime()>0?Math.min(created.getTime(),spender.at):spender.at;
+   const followed={tx,checkpoints:checkpoints as Transaction[],at:landedAt,...(reserveAmount!==undefined?{reserveAmount}:{})};
    const result=await follow(()=>operator.follow({...followed,slots}));if(spender?.txid===txid)spender=undefined;included(result.batch,result.txid);return result;
   },
   submit:async(spend:Omit<RollupEpochSpend,'receivedAt'>,coin?:CoinRef)=>{

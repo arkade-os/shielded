@@ -284,12 +284,13 @@ test('/external waits for the batch in flight, then follows the winner though th
  service.close();
 });
 
-test('/external of the pool\'s own batch is refused while young and followed once the grace runs out, though the indexer gives no landing time',async t=>{
- const net=offline(),service=await ready(net,scratch('rollup-epoch-undated-'),keySet('epoch'),'64'),{submit,lookup}=net.transport;
+/** The pool's own batch landed, its answer was lost and lookup never confirms; ticks are frozen and `first` is when /external will first see it. `dated` is the indexer's createdAt for its output 0, if any. */
+async function ownBatchLost(t:TestContext,dated?:(first:number)=>Date){
+ const net=offline(),service=await ready(net,scratch('rollup-epoch-undated-'),keySet('epoch'),'64'),{submit,lookup}=net.transport,{getVtxos}=net.indexer;
  let landed=false;
  net.transport.submit=async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await submit(request,first);throw new Error('proxy timeout');};
  net.transport.lookup=async()=>undefined;
- t.after(()=>{net.transport.submit=submit;net.transport.lookup=lookup;});
+ t.after(()=>{net.transport.submit=submit;net.transport.lookup=lookup;net.indexer.getVtxos=getVtxos;});
  await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
  const spend=epochSpend(deposit(anchors(service),0n)) as {id:string};
  await service.submit(spend as never);
@@ -298,12 +299,35 @@ test('/external of the pool\'s own batch is refused while young and followed onc
  await freezeTicks(t,['setTimeout','Date']);
  t.mock.method(console,'warn',()=>{});
  const first=Date.now();
- await assert.rejects(service.external(txid),/own batch 0/);
- t.mock.timers.setTime(first+20*60_000);
- await assert.rejects(service.external(txid),/own batch 0/,'the grace runs from the first sight of the transaction, not from each call');
- t.mock.timers.setTime(first+OWN_FOLLOW_GRACE_MS+60_000);
- assert.deepEqual(await service.external(txid),{batch:0,txid});
- assert.deepEqual([service.spend(spend.id),chainOnly(batchesOf(service,0,1)[0]!)],[{status:'included',batch:0,txid},false]);
+ if(dated)net.indexer.getVtxos=async q=>{const {vtxos}=await getVtxos(q);return {vtxos:vtxos.map(v=>v.txid===txid&&v.vout===0?{...v,createdAt:dated(first)}:v)};};
+ return {service,spend,txid,first};
+}
+/** Refused at each offset from first sight in `refused`, followed at `followed`. */
+const graceFrom=async(t:TestContext,o:{service:RollupService;txid:string;first:number},refused:number[],followed:number)=>{
+ for(const at of refused){t.mock.timers.setTime(o.first+at);await assert.rejects(o.service.external(o.txid),/own batch 0/,`refused ${at/60_000} min after first sight`);}
+ t.mock.timers.setTime(o.first+followed);assert.deepEqual(await o.service.external(o.txid),{batch:0,txid:o.txid},`followed ${followed/60_000} min after first sight`);
+};
+
+test('/external of the pool\'s own batch is refused while young and followed once the grace runs out, though the indexer gives no landing time',async t=>{
+ const lost=await ownBatchLost(t);
+ await graceFrom(t,lost,[0,20*60_000],OWN_FOLLOW_GRACE_MS+60_000);
+ assert.deepEqual([lost.service.spend(lost.spend.id),chainOnly(batchesOf(lost.service,0,1)[0]!)],[{status:'included',batch:0,txid:lost.txid},false]);
+});
+
+test('an indexer landing time that is an Invalid Date keeps the own-batch grace running from first sight',async t=>{
+ await graceFrom(t,await ownBatchLost(t,()=>new Date(NaN)),[0,20*60_000],OWN_FOLLOW_GRACE_MS+60_000);
+});
+
+test('an indexer landing time at the epoch (1970) keeps the own-batch grace running from first sight',async t=>{
+ await graceFrom(t,await ownBatchLost(t,()=>new Date(0)),[0,20*60_000],OWN_FOLLOW_GRACE_MS+60_000);
+});
+
+test('a valid indexer landing time before first sight still wins: the grace runs from it',async t=>{
+ await graceFrom(t,await ownBatchLost(t,first=>new Date(first-25*60_000)),[0],6*60_000);
+});
+
+test('an indexer landing time after first sight cannot stretch the grace: it runs from first sight',async t=>{
+ await graceFrom(t,await ownBatchLost(t,first=>new Date(first+365*86400_000)),[0,20*60_000],OWN_FOLLOW_GRACE_MS+60_000);
 });
 
 /** Runs the one tick waiting on the frozen loop's mocked clock, then lets it finish. */
