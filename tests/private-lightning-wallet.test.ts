@@ -1120,6 +1120,31 @@ test('a shown Lightning quote nobody accepts is ended once it expires',async t=>
  }finally{await service[Symbol.asyncDispose]();}
 });
 
+test('a journal write that fails while ending an expired quote still closes its session and finishes the pass',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey()),update=journal.updateArtifact.bind(journal),errors:Error[]=[];
+ let failNext=false,scans=0;journal.updateArtifact=async(...args)=>{if(failNext){failNext=false;throw new Error('disk full');}return update(...args);};
+ f.base.getVtxos=async()=>{scans++;return [];};
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.quote({to:'invoice'});const before=scans;failNext=true;
+  t.mock.timers.tick(620_000);await flushTasks();
+  assert.deepEqual([f.live.size,scans>before,errors.map(e=>e.message)],[0,true,['disk full']]);
+  t.mock.timers.tick(20_000);await flushTasks();
+  assert.deepEqual((await journal.artifacts(ownerKey,pool)).map(a=>a.state),['ended'],'the next pass ends it from the journal');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a journal write that fails while ending a stale quote at startup is reported, and startup goes on',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey()),update=journal.updateArtifact.bind(journal),errors:Error[]=[];
+ const artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(ownerKey,pool,'send'));
+ await journal.updateArtifact(ownerKey,pool,{...artifact,state:'quoted',quoteId:'q',expiresAt:Math.floor(Date.now()/1000)-1});
+ let failNext=true;journal.updateArtifact=async(...args)=>{if(failNext){failNext=false;throw new Error('disk full');}return update(...args);};
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{assert.deepEqual([errors.map(e=>e.message).includes('disk full'),f.live.size],[true,0]);}
+ finally{await service[Symbol.asyncDispose]();}
+});
+
 for(const disposeDuringRepair of [false,true])test(`live terminal receipt repair uses atomic IndexedDB persistence ${disposeDuringRepair?'while disposal waits':'and enriches payer history'}`,async()=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),poolName=`live-receipt-${crypto.randomUUID()}`,errors:Error[]=[];
  Object.assign(f.wallet.pool.status.pool!,{token:poolName});
