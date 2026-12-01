@@ -1,4 +1,5 @@
 import {closeSync,fsyncSync,openSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {dirname} from 'node:path';
 import {Extension,Transaction} from '@arkade-os/sdk';
 import {hex} from '@scure/base';
 import {ARCHIVE_DEPTH,EPOCH_NULLIFIER_DEPTH,NOTE_DEPTH,RECOVERED_DEPTH,ROLLUP_FIELD,SUBTREE_DEPTH,WINDOW_DEPTH} from '../../packages/protocol/src/rollup/constants.ts';
@@ -70,6 +71,9 @@ export function writeSnapshot(path:string,bytes:Uint8Array,tmp=path+'.tmp'):void
  const fd=openSync(tmp,'w');
  try{writeFileSync(fd,bytes);fsyncSync(fd);}finally{closeSync(fd);}
  renameSync(tmp,path);
+ // A rename is durable on Linux only once its directory is synced; Windows refuses to fsync a directory, so only there is that refusal ignored.
+ let dir:number|undefined;
+ try{dir=openSync(dirname(path),'r');fsyncSync(dir);}catch(error){if(process.platform!=='win32')throw error;}finally{if(dir!==undefined)closeSync(dir);}
 }
 
 /** The state commitment in a pool head's state packet, or undefined when the transaction carries no readable one. */

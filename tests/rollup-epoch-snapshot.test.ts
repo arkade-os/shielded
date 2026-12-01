@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import fs,{existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
@@ -215,4 +216,23 @@ test('following a recovery with its record needs the origin\'s archive file, and
  assert.deepEqual([follower.state.commitment(),follower.status().archive.batches],unmoved,'the refused follow advanced nothing');
  assert.deepEqual(await follower.follow({...landedTx(w,5),at:1}),{batch:5,txid:landedTx(w,5).tx.id});
  assert.equal(follower.state.commitment(),op.state.commitment());
+});
+
+test('writeSnapshot fsyncs the directory after the rename, ignores a refusal only on Windows, and otherwise throws it',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'rollup-snapshot-dir-')),path=join(dir,'x.bin'),events:string[]=[],named=new Map<number,string>(),{openSync,fsyncSync,renameSync}=fs;
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ t.mock.method(fs,'openSync',(...args:Parameters<typeof fs.openSync>)=>{const fd=openSync(...args);named.set(fd,String(args[0]));events.push(`open ${args[0]}`);return fd;});
+ t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{events.push(`rename ${to}`);renameSync(from,to);});
+ let refuse=false;
+ t.mock.method(fs,'fsyncSync',(fd:number)=>{events.push(`fsync ${named.get(fd)}`);if(refuse&&named.get(fd)===dir)throw Object.assign(new Error('EIO: i/o error, fsync'),{code:'EIO'});try{fsyncSync(fd);}catch(error){if(named.get(fd)!==dir)throw error;}});
+ syncBuiltinESMExports();
+ const platform=Object.getOwnPropertyDescriptor(process,'platform')!;
+ try{
+  writeSnapshot(path,Uint8Array.of(1,2,3));
+  assert.deepEqual(events,[`open ${path}.tmp`,`fsync ${path}.tmp`,`rename ${path}`,`open ${dir}`,`fsync ${dir}`]);
+  refuse=true;
+  Object.defineProperty(process,'platform',{value:'win32'});writeSnapshot(path,Uint8Array.of(4));
+  Object.defineProperty(process,'platform',{value:'linux'});assert.throws(()=>writeSnapshot(path,Uint8Array.of(5)),/EIO/);
+ }finally{Object.defineProperty(process,'platform',platform);t.mock.restoreAll();syncBuiltinESMExports();}
+ assert.deepEqual([...readFileSync(path)],[5],'the rename itself had landed before the directory fsync failed');
 });
