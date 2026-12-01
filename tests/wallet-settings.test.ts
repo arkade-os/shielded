@@ -211,3 +211,8 @@ test('the web About link hands its click to the wallet, which replaces the Setti
 test('a row with no description centres its title on the row',()=>{
  assert.match(css(),/\.stock-page \.stock-security-choice>strong:not\(:has\(\+small\)\)\{grid-row:1\/3\}/);
 });
+
+test('no stylesheet keeps rules for stock-advanced, which no markup uses since its blocks moved into Settings',()=>{
+ for(const file of ['wallet-glass.css','stock-wallet.css'])assert.doesNotMatch(readFileSync(new URL(`../app/src/${file}`,import.meta.url),'utf8'),/stock-advanced/,file);
+ assert.doesNotMatch(page(),/stock-advanced/);
+});

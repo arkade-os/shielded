@@ -164,8 +164,6 @@
 .stock-page .stock-words{border:1px solid var(--rule);border-radius:15px;background:#fffaf1}
 .stock-page .stock-words li{color:var(--navy)}
 .stock-page .stock-more summary{color:var(--or-ink);font-weight:560}
-.stock-page .stock-advanced>summary{font-family:'Geist',system-ui,sans-serif;font-size:15px;font-weight:600}
-.stock-page .stock-advanced>summary::after{display:none}
 .stock-page .stock-security-menu{display:grid;gap:0}
 .stock-page .stock-security-menu :is(button,a).stock-security-choice{display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;gap:2px 14px;justify-self:stretch;width:100%;min-height:64px;padding:12px 3px;border:0;border-top:1px solid var(--rule);border-radius:0;background:none;color:var(--navy);box-shadow:none;text-align:left;text-decoration:none}
 .stock-page .stock-security-menu>.stock-security-choice:first-child{border-top:0}
