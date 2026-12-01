@@ -842,3 +842,12 @@ test('an action replayed while the wallet is still being created is watched as s
  sheet.release();assert.equal(states.at(-1).title,'Merging two notes');
  bg.finish(new Error('merge refused'));await bg.handle.settled().catch(()=>{});await flush();assert.equal(states.at(-1).error,'merge refused');
 });
+
+test('the confirm guard runs on a monotonic clock, so a wall clock stepped backwards does not hold it shut',async t=>{
+ const wall=Date.now(),clock=t.mock.method(Date,'now',()=>wall);
+ const quotes=pageQuotes(()=>{}),context={wallet:{},revision:1,key:'recipient:500'};
+ quotes.load(context,async()=>quoteOf('shielded'));await flush();
+ clock.mock.mockImplementation(()=>wall-3_600_000);
+ await new Promise(resolve=>setTimeout(resolve,page.QUOTE_SETTLE_MS+20));
+ assert.equal(quotes.confirmable(context),true);
+});

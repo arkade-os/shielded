@@ -404,7 +404,7 @@ export function pageQuoteFunds(read:()=>QuoteFunds,invalidate:()=>void){
 type QuoteContext={wallet:object;revision:number;key:string};
 // ponytail: a timing guard until Send gets a separate review step
 export const QUOTE_SETTLE_MS=500;
-export function pageQuotes(render:()=>void,now:()=>number=Date.now){
+export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now()){
  let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number}|undefined;
  const matches=(a:QuoteContext,b:QuoteContext)=>a.wallet===b.wallet&&a.revision===b.revision&&a.key===b.key;
  const clear=()=>{generation++;selected=undefined;};
