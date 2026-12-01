@@ -38,7 +38,8 @@ test('all five install guides remain available while public downloads are unavai
  assert.equal([...html.matchAll(/<ol>/g)].length,5);
  assert.match(html,/build from source/);
  assert.match(html,/Mutinynet test coins only/);
- assert.match(html,/keep your recovery phrase in the device vault/);
+ assert.ok(html.includes('keep your wallet’s key in the device vault.')&&html.includes('macOS Keychain holds the wallet’s key on this device.'));
+ assert.doesNotMatch(html,/recovery (phrase|secret) in the device vault|holds the wallet’s recovery/,'the vault holds the key the phrase encodes');
  assert.doesNotMatch(html,/href=""|github\.com\/[^" ]*\/actions\/|releases\/latest|releases\/download\/latest/);
  assert.equal([...html.matchAll(/class="nd-download"/g)].length,0);
 });
