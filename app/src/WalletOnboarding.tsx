@@ -1,9 +1,10 @@
-import {Fragment,useCallback,useEffect,useId,useMemo,useReducer,useState,type ReactNode} from 'react';
+import {Fragment,useCallback,useEffect,useId,useMemo,useReducer,useRef,useState,type ReactNode} from 'react';
 import {spirograph,wave} from './guilloche.tsx';
 import NativeTorHealth from './NativeTorHealth.tsx';
 import {AppUpdateNotice} from './AppUpdates.tsx';
 import type {NativeTorHealthState} from './native-tor-monitor.ts';
 import {preloadWalletPoseidon} from './wallet-crypto.ts';
+import {bindScrollHint} from './wallet-gestures.ts';
 import type {PasskeyWordCount} from '../../packages/protocol/src/passkey.ts';
 import './wallet-onboarding.css';
 
@@ -77,12 +78,14 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,pha
  const restore=setup&&restoring;
  const waiting=setup&&native&&torHealth?.status.phase!=='ready',disabled=busy||transportBusy||waiting;
  useEffect(()=>{preloadWalletPoseidon();},[]);
+ const stage=useRef<HTMLElement>(null);
+ useEffect(()=>{const el=stage.current;return el?bindScrollHint(el,[...el.children]):undefined;},[]);
  return <div className={`wallet-onboarding${restore?' wallet-onboarding-restoring':''}${!setup?' wallet-onboarding-connecting':''}${opening?' wallet-onboarding-opening':''}`}>
   <header className="wallet-onboarding-header">
    <div className="wallet-onboarding-brand"><ShieldMark/><span>Shielded</span></div>
    <span className="wallet-onboarding-network">Mutinynet</span>
   </header>
-  <main className="wallet-onboarding-stage">
+  <main ref={stage} className="wallet-onboarding-stage">
    {!restore&&<EngravedShield/>}
    <section className="wallet-onboarding-content" aria-labelledby={titleId}>
     {restore&&<button className="wallet-onboarding-back" type="button" disabled={busy||transportBusy} onClick={()=>setRestoring(false)}><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m11.5 5-5 5 5 5M7 10h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>Back</button>}
