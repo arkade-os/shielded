@@ -44,6 +44,9 @@
 .stock-page .stock-card input,.stock-page .stock-card select,.stock-page .stock-card textarea{border:1px solid rgba(16,53,84,.22);border-radius:13px;background:#fffdf8;color:var(--navy)}
 .stock-page .stock-card input::placeholder,.stock-page .stock-card textarea::placeholder{color:#7c8587}
 .stock-page .stock-card input:focus,.stock-page .stock-card textarea:focus{border-color:var(--or);box-shadow:0 0 0 3px rgba(184,134,43,.15)}
+.stock-page .stock-card label:has(>input[type=checkbox]){display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+.stock-page .stock-card input[type=checkbox]{flex:none;width:20px;height:20px;min-height:0;margin:0;padding:0;border-radius:4px;box-shadow:none;accent-color:var(--navy);cursor:pointer}
+.stock-page .stock-card input[type=checkbox]:focus-visible{outline:2px solid var(--or-ink);outline-offset:2px}
 .stock-page .stock-card button,.stock-page .stock-warning button{border-radius:13px;box-shadow:none;transition:background .2s,border-color .2s,transform .2s,box-shadow .2s}
 .stock-page .stock-card button::after{display:none}
 .stock-page .stock-card button:not(:disabled):active,.stock-page .stock-dock button:not(:disabled):active{transform:scale(.97)}

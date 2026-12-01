@@ -54,3 +54,11 @@ test('an open sheet is a readable surface whose veil and blur are one knob each'
  assert.match(sheet,/background:linear-gradient\(150deg,rgba\(249,253,255,calc\(\.9\*var\(--sheet-veil\)\)\),rgba\(246,249,248,calc\(\.84\*var\(--sheet-veil\)\)\) 65%,rgba\(247,241,230,calc\(\.88\*var\(--sheet-veil\)\)\)\)/);
  assert.doesNotMatch(css,/\.stock-panel\.has-liquid-refraction\{[^}]*blur\(4px\)/,'the refraction path keeps the same blur');
 });
+test('wallet checkboxes stay a 20px box on their label row instead of a full-width field',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.match(stock,/\.stock-card input:not\(:where\(\[type=checkbox\],\[type=radio\]\)\),\.stock-card select\{width:100%;min-height:44px;/,'specificity-neutral, so no other input rule changes');
+ assert.match(glass,/\.stock-page \.stock-card label:has\(>input\[type=checkbox\]\)\{display:flex;align-items:center;[^}]*min-height:44px/);
+ assert.match(glass,/\.stock-page \.stock-card input\[type=checkbox\]\{[^}]*width:20px;height:20px;min-height:0;[^}]*accent-color:var\(--navy\)/);
+ assert.match(glass,/\.stock-page \.stock-card input\[type=checkbox\]:focus-visible\{outline:2px solid/);
+});
