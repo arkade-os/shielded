@@ -181,3 +181,13 @@ test('the desktop section switcher is an honest navigation of buttons with aria-
  assert.match(nav,/aria-label="Wallet sections"/);assert.match(nav,/aria-current=\{tab===name\?'page':undefined\}/);
  assert.doesNotMatch(nav,/role=|aria-selected|aria-controls/);
 });
+
+test('Send To and the restore phrase field are tied to the errors about them',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),onboarding=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes(`spellCheck={false} aria-invalid={!!(codeError||recipientError)||undefined} aria-describedby={[codeError&&'stock-to-error',recipientError&&'stock-recipient-error'].filter(Boolean).join(' ')||undefined}/>`));
+ assert.ok(wallet.includes('{codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}'));
+ assert.ok(wallet.includes('{recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}'));
+ assert.ok(onboarding.includes('{error&&<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>}'));
+ assert.ok(onboarding.includes('aria-invalid={!!error||undefined} aria-describedby={error?`${errorId} ${warningId}`:warningId}'));
+});
