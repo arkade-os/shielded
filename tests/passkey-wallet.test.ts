@@ -377,7 +377,8 @@ test('only a wallet restored with a passkey can carry the empty-restore notice (
  assert.deepEqual([made,restored,phrase].map(passkeyRestored),[false,true,false]);
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes("{restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className=\"stock-warning\" role=\"status\"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>setEmptyDismissed(true)}>Dismiss</button></p></section>}"));
- assert.ok(wallet.includes('[restoredByPasskey]=useState(()=>passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(false)'));
+ assert.ok(wallet.includes('[restoredByPasskey]=useState(()=>!nativeHost&&passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(false)'),'browser only: a native Finish passkey setup of a fresh create also writes no creation date');
+ assert.match(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),/metadata=\{passkey:passkeyRecord\(seed\),\.\.\.restore\?\{\}:\{created:Date\.now\(\)\}\}/,'why: the native finish runs as a restore');
 });
 
 const authData=(flags:number,length=37)=>{const data=new Uint8Array(length);if(length>32)data[32]=flags;return data;};

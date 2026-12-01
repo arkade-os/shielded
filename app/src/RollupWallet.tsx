@@ -153,7 +153,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const [,setQuoteRevision]=useState(0);
  const [assetRevision,setAssetRevision]=useState(0);
  const [contactsRevision,setContactsRevision]=useState(0),[offer,setOffer]=useState(''),[balanceHidden,setBalanceHidden]=useState(()=>storage.getItem(HIDE_BALANCE)==='1');
- const [restoredByPasskey]=useState(()=>passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(false);
+ const [restoredByPasskey]=useState(()=>!nativeHost&&passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(false);
  useEffect(()=>{const onStorage=(e:StorageEvent)=>{if(e.key===null||e.key===CONTACTS_KEY||e.key===RECENTS_KEY||e.key===RECENTS_ON_KEY)setContactsRevision(n=>n+1);if(e.key===null||e.key===HIDE_BALANCE)setBalanceHidden(storage.getItem(HIDE_BALANCE)==='1');};window.addEventListener('storage',onStorage);return()=>window.removeEventListener('storage',onStorage);},[storage]);
  const toggleBalance=()=>{const next=!balanceHidden;try{if(next)storage.setItem(HIDE_BALANCE,'1');else storage.removeItem(HIDE_BALANCE);}catch{}setBalanceHidden(next);};
  const contacts=useMemo(()=>readContacts(storage),[storage,contactsRevision]),recents=useMemo(()=>readRecents(storage),[storage,contactsRevision]),recentsEnabled=useMemo(()=>recentsOn(storage),[storage,contactsRevision]),names=useMemo(()=>contactNames(contacts),[contacts]);
