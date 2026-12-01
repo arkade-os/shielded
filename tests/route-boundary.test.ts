@@ -43,6 +43,6 @@ test('each route names itself in the document title, the landing keeps its own, 
 test('an app that fails to load shows the crash screen\'s shape, built without React, with a Reload button',()=>{
  const entry=readFileSync(new URL('../app/src/main.tsx',import.meta.url),'utf8'),boundary=readFileSync(new URL('../app/src/RouteBoundary.tsx',import.meta.url),'utf8');
  assert.match(boundary,/<div className="stock-page"><main className="stock-shell"><section className="stock-card" role="alert"><h1>[^<]*<\/h1><p className="stock-muted">[^<]*<\/p><button type="button" className="stock-primary" onClick=\{\(\)=>location\.reload\(\)\}>Reload<\/button>/,'the shape this screen copies');
- const failed=/try\{await import\('\.\/app(?:\.tsx)?'\);\}\s*catch\(error\)\{([^\n]*)\}/.exec(entry)?.[1]??'';
- for(const part of ["el('div','stock-page',el('main','stock-shell',card))","el('section','stock-card',el('h1','','Shielded could not load'),el('p','stock-muted','Check your connection, then reload this page.'),button)","button=el('button','stock-primary','Reload')","button.type='button'","button.onclick=()=>location.reload()","card.setAttribute('role','alert')",'throw error;'])assert.ok(failed.includes(part),part);
+ const failed=/^ crashed:\(\)=>\{([^\n]*)\},?\r?$/m.exec(entry)?.[1]??'';
+ for(const part of ["el('div','stock-page',el('main','stock-shell',card))","el('section','stock-card',el('h1','','Shielded could not load'),el('p','stock-muted','Check your connection, then reload this page.'),button)","button=el('button','stock-primary','Reload')","button.type='button'","button.onclick=()=>location.reload()","card.setAttribute('role','alert')"])assert.ok(failed.includes(part),part);
 });

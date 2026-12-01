@@ -4,7 +4,7 @@ import {NOSTR_RELAYS} from '../packages/protocol/src/nostr-carrier.ts';
 import {generateOhttpKey} from '../src/rollup/ohttp-keys.ts';
 import {isPrivateFetch} from '../src/shielded/network-privacy.ts';
 import {privateTransport,type PrivateTransport} from '../src/shielded/private-transport.ts';
-import {PRIVATE_FLAG,bootPrivate,privateFlag} from '../app/src/private-boot.ts';
+import {PRIVATE_FLAG,bootInOrder,bootPrivate,privateFlag} from '../app/src/private-boot.ts';
 import {bootPrivateTransport} from '../app/src/private-install.ts';
 
 const PAGE='http://127.0.0.1:5173',POOL='https://shielded.mutinynet.arkade.sh';
@@ -83,4 +83,41 @@ test('a pinned build with the flag on installs the transport, with the six defau
  const named=boot('wss://a.example, wss://b.example');
  try{assert.deepEqual(['wss://a.example','wss://b.example',...NOSTR_RELAYS].filter(named.permits),['wss://a.example','wss://b.example']);}
  finally{named.transport.close();}
+});
+
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return {promise,resolve};};
+const steps=(screen:()=>Promise<unknown>|undefined=()=>new Promise(()=>{}),app:()=>Promise<unknown>=()=>Promise.resolve())=>{
+ const log:string[]=[];
+ return {log,closed:(error:unknown)=>{log.push(`closed ${String(error)}`);},crashed:(error:unknown)=>{log.push(`crashed ${String(error)}`);},screen:()=>{log.push('screen');return screen();},app:()=>{log.push('app');return app();}};
+};
+
+test('the screen and the app load only once the gate has resolved, the screen unawaited',async()=>{
+ const gate=deferred(),s=steps(),booted=bootInOrder(()=>gate.promise,s);
+ await tick();await tick();assert.deepEqual(s.log,[],'nothing loads while the install is pending');
+ gate.resolve();await booted;
+ assert.deepEqual(s.log,['screen','app'],'a screen that never settles does not hold the app');
+});
+
+test('a gate that throws or rejects shows the closed message and loads neither the screen nor the app',async()=>{
+ for(const gate of [()=>{throw new Error('no gateway');},()=>Promise.reject(new Error('no gateway'))]){
+  const s=steps();
+  await assert.rejects(bootInOrder(gate,s),/^Error: no gateway$/);
+  assert.deepEqual(s.log,['closed Error: no gateway']);
+ }
+});
+
+test('a screen that fails to load is swallowed at the start, and the app still loads',async()=>{
+ let unhandled=0;const count=()=>{unhandled++;};process.on('unhandledRejection',count);
+ try{
+  const s=steps(()=>Promise.reject(new Error('screen chunk failed')));
+  await bootInOrder(()=>undefined,s);await tick();await tick();
+  assert.deepEqual(s.log,['screen','app']);assert.equal(unhandled,0);
+ }finally{process.off('unhandledRejection',count);}
+});
+
+test('an app that fails to load reports the crash and rethrows',async()=>{
+ const s=steps(undefined,()=>Promise.reject(new Error('app chunk failed')));
+ await assert.rejects(bootInOrder(()=>undefined,s),/^Error: app chunk failed$/);
+ assert.deepEqual(s.log,['screen','app','crashed Error: app chunk failed']);
 });

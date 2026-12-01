@@ -2,8 +2,27 @@ import assert from 'node:assert/strict';
 import {existsSync,readFileSync,statSync} from 'node:fs';
 import {dirname,relative,resolve} from 'node:path';
 import {test} from 'node:test';
+import {parseAst} from 'vite';
 
 const read=(path:string)=>readFileSync(path,'utf8');
+type Node={type:string;start:number;end:number;name?:string;[key:string]:unknown};
+const children=(node:Node)=>Object.entries(node).flatMap(([key,value])=>key==='parent'?[]:(Array.isArray(value)?value:[value]).filter((child):child is Node=>typeof (child as Node|null)?.type==='string'));
+// An import() may run only in the app or screen function handed to bootInOrder, or in the install closure; the gate runs before the install resolves, so it may not import.
+function earlyImports(source:string):string[]{
+ const nodes:{node:Node;parents:Node[]}[]=[],walk=(node:Node,parents:Node[])=>{nodes.push({node,parents});for(const child of children(node))walk(child,[...parents,node]);};
+ walk(parseAst(source,{lang:'tsx'}) as unknown as Node,[]);
+ const boots=nodes.filter(({node})=>node.type==='CallExpression'&&(node.callee as Node).name==='bootInOrder');
+ if(boots.length!==1)return [`${boots.length} bootInOrder calls`];
+ const boot=boots[0]!.node,allowed=new Set<Node>(),names=new Set(['install']),fn=(node:Node|undefined)=>node&&/Function/.test(node.type)?node:undefined;
+ for(const property of (((boot.arguments as Node[])[1]?.properties)??[]) as Node[])if(['app','screen'].includes((property.key as Node).name!)){const value=property.value as Node;if(value.type==='Identifier')names.add(value.name!);else if(fn(value))allowed.add(value);}
+ for(const {node} of nodes)if(node.type==='VariableDeclarator'&&names.has((node.id as Node).name!)){const init=node.init as Node;for(const value of init?.type==='ConditionalExpression'?[init.consequent as Node,init.alternate as Node]:[init])if(fn(value))allowed.add(value);}
+ const found:string[]=[];
+ for(const {node,parents} of nodes){
+  if(node.type==='Identifier'&&names.has(node.name!)&&parents.at(-1)?.type!=='VariableDeclarator'&&(node.start<boot.start||node.end>boot.end))found.push(`${node.name} used outside bootInOrder at ${node.start}`);
+  if(node.type==='ImportExpression'&&!allowed.has(parents.findLast(parent=>fn(parent))!))found.push(`import() at ${node.start}: ${source.slice(node.start,node.end)}`);
+ }
+ return found;
+}
 const FLAGS=['SHIELDED_OHTTP_CONFIG','SHIELDED_NOSTR_GATEWAY','SHIELDED_NOSTR_RELAYS','SHIELDED_PUBLIC_ORIGIN'];
 
 test('every private build flag is declared as an app-build ARG',()=>{
@@ -23,12 +42,20 @@ test('every private define is declared for TypeScript',()=>{
 test('main.tsx imports the app only after the private install has resolved, and nothing of it statically',()=>{
  const main=read('app/src/main.tsx');
  assert.deepEqual(staticGraph('app/src/main.tsx').files.filter(file=>!file.endsWith('.css')),['app/src/main.tsx','app/src/private-boot.ts','app/src/routes.ts']);
- assert.match(main,/try\{await bootPrivate\(__NATIVE_BUILD__,install,location\.search,storage\);\}\s*catch\(error\)\{[^\n]*throw error;\}\s*void screen\?\.\(\)\?\.catch\(\(\)=>\{\}\);\s*try\{await import\('\.\/app(\.tsx)?'\);\}/,'a rejected install throws before the screen and the app; the screen is started, not awaited');
+ assert.match(main,/void bootInOrder\(\(\)=>bootPrivate\(__NATIVE_BUILD__,install,location\.search,storage\),\{/,'bootInOrder runs the gate before the screen and the app');
+ assert.deepEqual(earlyImports(main),[]);
  assert.match(main,/const screen=__NATIVE_BUILD__\?undefined:\(\)=>\{const route=routeScreen\(routePath\(location\.pathname\)\);return route==='wallet'\?import\('\.\/RollupWallet(\.tsx)?'\):route==='disclose'\?import\('\.\/Disclose(\.tsx)?'\):undefined;\};/,'a ternary on the define, so a native build starts nothing early');
  assert.equal(main.match(/import\('\.\/(RollupWallet|Disclose)(\.tsx)?'\)/g)?.length,2);
  assert.doesNotMatch(main,/await import\('\.\/(RollupWallet|Disclose)/);
  assert.equal(main.match(/import\('\.\/app(\.tsx)?'\)/g)?.length,1);
  assert.match(main,/const install=__SHIELDED_OHTTP_CONFIG__&&__SHIELDED_NOSTR_GATEWAY__\?\(\)=>import\('\.\/private-install(\.ts)?'\)/,'a ternary on the defines, so an unpinned build folds the transport away');
+});
+
+test('an early import() of the app is caught in any spelling, not only the one main.tsx uses',()=>{
+ const main=read('app/src/main.tsx'),before=main.indexOf('void bootInOrder(');
+ assert.ok(before>0);
+ for(const early of ['const early=import(`./app`);\n','void import("./app");\n','const warm=()=>import(\'./ap\'+\'p\');warm();\n','screen?.();\n'])assert.notDeepEqual(earlyImports(main.slice(0,before)+early+main.slice(before)),[],early);
+ assert.notDeepEqual(earlyImports(main.replace('void bootInOrder(()=>bootPrivate(','void bootInOrder(()=>(import(\'./app\'),bootPrivate(').replace('location.search,storage),{','location.search,storage)),{')),[],'an import inside the gate runs before the install');
 });
 
 test('one import-free module decides which screen a path opens, for the entry and the app alike',()=>{
