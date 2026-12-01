@@ -555,7 +555,7 @@ test('unknown POST and polling outcomes keep deposit reservations, but pre-POST 
   }) as never;
   try{
    const handle=(await wallet.shield([input]))!;
-   await assert.rejects(handle.settled(),new RegExp(outcome));await flush();
+   if(outcome==='included-sync')await handle.settled();else await assert.rejects(handle.settled(),new RegExp(outcome));await flush();
    assert.equal(!!wallet.planFor([input],false),outcome==='proof'||outcome==='dropped',outcome);
   }finally{await wallet.dispose();}
  }
@@ -1239,7 +1239,7 @@ test('private action reservations release only after a safe outcome',async()=>{
     throw new Error('included-sync');
    }) as never;
    const handle=await (action==='pay'?wallet.pay(recipient.address,800n):action==='withdraw'?wallet.withdraw(POOL_ADDRESS,40n,{asset:TOKEN,sats:400n}):wallet.withdraw(POOL_ADDRESS,400n));
-   await assert.rejects(handle.settled(),outcome==='signing'?/no deposit coin/:new RegExp(outcome));await flush();
+   if(outcome==='included-sync')await handle.settled();else await assert.rejects(handle.settled(),outcome==='signing'?/no deposit coin/:new RegExp(outcome));await flush();
    const safe=outcome==='proof'||outcome==='dropped';
    assert.equal(wallet.inFlight.size,safe?0:action==='withdraw-btc'?1:2,`${action}: ${outcome}`);
    assert.equal(action==='pay'?wallet.maxPrivatePayment():action==='withdraw'?wallet.canWithdraw(40n,{asset:TOKEN}):wallet.canWithdraw(400n),action==='pay'?(safe?900n:0n):safe);
@@ -1332,6 +1332,23 @@ test('a spend POST the pool never saw reads as pending for the grace, then as no
   await until(()=>handle.status!=='pending',30*60_000);await flush();
   assert.doesNotMatch((await done)!.message,/never received/);assert.equal(wallet.inFlight.size,1);
  }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+test('a landed spend whose sync fails is reported sent and its notes stay held until a sync shows them spent',async()=>{
+ const wallet=await open();let down=true;
+ try{
+  const pool=await fundPrivate(wallet,[{amount:500n}]),[note]=wallet.account.notes();
+  wallet.api=(async(path:string,body?:EpochSpendBody)=>{
+   if(path==='/spends'){pool.land('spend',[fromBody(body!)]);return {};}
+   if(path.startsWith('/spends/'))return {status:'included',txid:pool.records.at(-1)!.txid};
+   if(down)throw new Error('The pool did not answer.');
+   return pool.api(path);
+  }) as never;
+  assert.equal((await (await wallet.withdraw(POOL_ADDRESS,400n)).settled()).txid,pool.records.at(-1)!.txid);await flush();
+  assert.deepEqual([wallet.inFlight.has(note!.nullifier),wallet.canWithdraw(400n)],[true,false]);
+  down=false;await wallet.sync();await flush();
+  assert.deepEqual([wallet.account.notes().some(n=>n.nullifier===note!.nullifier),wallet.shieldedHistory().at(-1)!.kind],[false,'withdraw']);
+ }finally{await wallet.dispose();}
 });
 
 test('a lost answer to an admitted deposit still signs and lands',async t=>{

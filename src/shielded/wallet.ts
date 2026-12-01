@@ -723,12 +723,13 @@ export class ShieldedWallet extends Wallet {
  private async finish(final:SpendStatus){
   if(final.status==='dropped')throw new Error(final.reason??'The pool dropped this spend.');
   // A sealed landedBy has just synced; an id poll (a deposit, a verdict) reads no status, so a matching count can predate the spend's batch.
-  if(!(this.sealedTransport&&this.pool.status.pool?.batches===this.account.batchCount&&(final.batch??Infinity)<this.account.batchCount))await this.sync();
+  if(!(this.sealedTransport&&this.pool.status.pool?.batches===this.account.batchCount&&(final.batch??Infinity)<this.account.batchCount))await this.sync().catch(()=>{});
   return {...(final.txid?{txid:final.txid}:{})};
  }
  private hold(nullifiers:readonly bigint[],handle:{settled():Promise<unknown>},onFail?:()=>void){
-  const release=()=>{this.notes.release(nullifiers);this.changed();};
-  void handle.settled().then(release,error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
+  const release=(free=nullifiers)=>{this.notes.release(free);this.changed();};
+  // A landed spend whose sync failed still lists its notes: they stay held until a later sync spends them, which leaves them inert.
+  void handle.settled().then(()=>release(nullifiers.filter(n=>!this.account.owns(n))),error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
  }
  private assertOpen(){if(this.stopped)throw new Error('The wallet was closed.');}
  assertBatchSwaps(){if(this.batchSwaps===false)throw new Error('Renewal and on-chain exits need Arkade\'s live batch stream, which this private transport cannot carry.');}

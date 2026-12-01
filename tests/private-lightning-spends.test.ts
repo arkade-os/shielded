@@ -123,6 +123,16 @@ test('failed durable writes submit nothing, and ambiguous polls never release or
  }finally{await wallet.dispose();}
 });
 
+test('a landed Lightning funding whose sync fails is reported funded, and its note stays held',async()=>{
+ const store=new Store(),wallet=await open(store);
+ try{
+  await fund(wallet);const api=includedApi();
+  wallet.api=(async(path:string,body?:unknown)=>{if(path.startsWith('/batches'))throw new Error('The pool did not answer.');return api(path,body);}) as PoolApi;
+  assert.equal(await wallet.fundLightning('sync-down',PAYMENT,destination,700n,store),TXID);
+  const saved=store.rows.get('sync-down')!;assert.deepEqual([saved.state,wallet.inFlight.has(BigInt(saved.nullifiers[0]!))],['included',true]);
+ }finally{await wallet.dispose();}
+});
+
 test('only an explicit dropped status releases a Lightning reservation; retry needs a new artifact',async()=>{
  const store=new Store(),wallet=await open(store);
  try{

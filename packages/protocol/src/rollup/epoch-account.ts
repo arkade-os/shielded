@@ -182,6 +182,7 @@ export class EpochAccount {
  }
 
  notes(asset = BTC_ASSET): EpochOwnedNote[] { return [...this.owned.values()].filter(n => n.asset === asset).sort((a, b) => a.epoch - b.epoch || a.index - b.index); }
+ owns(nullifier: bigint): boolean { return this.owned.has(nullifier); }
  balance(asset = BTC_ASSET): bigint { return this.notes(asset).reduce((sum, n) => sum + n.amount, 0n); }
 
  snapshot(): EpochAccountSnapshot {
