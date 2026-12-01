@@ -254,3 +254,9 @@ test('dismissing the status row removes only what it shows: the failure, never a
  sheet.begin('Shielding').update(s=>({...s,current:1}));
  assert.equal((seen.at(-1) as {title:string}).title,'Shielding','a later action shows as before');
 });
+
+test('Max is 13px/600 on the label line with a touch target of at least 38 by 44 px',()=>{
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.ok(glass.includes('.stock-page .stock-card button.stock-max{position:absolute;top:0;right:0;color:var(--or-ink);font-size:13px;font-weight:600}'));
+ assert.ok(glass.includes(".stock-page .stock-card button.stock-max::after{content:'';position:absolute;inset:-14px -8px -5px -14px}"));
+});
