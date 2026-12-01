@@ -1431,6 +1431,43 @@ test('a spend rebuilt after a stale anchor onto fewer notes releases the note it
  }finally{await wallet.dispose();}
 });
 
+test('notes held after a landed spend whose sync failed are freed by the next sync that succeeds, the unused one spendable again',async()=>{
+ const wallet=await open();let builds=0,posts=0,down=false;
+ try{
+  const pool=await fundPrivate(wallet,[{amount:400n},{amount:500n}]),reserved=wallet.account.notes().map(n=>n.nullifier),pay=wallet.account.pay.bind(wallet.account);
+  wallet.prover={...prover,joinReady:()=>true};
+  wallet.account.pay=((to,amount,...rest)=>pay(to,++builds===1?amount:300n,...rest)) as typeof wallet.account.pay;
+  wallet.api=(async(path:string,body?:EpochSpendBody)=>{
+   if(path==='/spends'){if(++posts===1)throw Object.assign(new Error('stale anchor'),{status:400,code:'stale-anchor'});pool.land('spend',[fromBody(body!)]);down=true;return {};}
+   if(path.startsWith('/spends/'))return {status:'included',txid:pool.records.at(-1)!.txid};
+   if(down)throw new Error('The pool did not answer.');
+   return pool.api(path);
+  }) as never;
+  await (await wallet.pay(recipient.address,800n)).settled();await flush();
+  assert.deepEqual([builds,wallet.inFlight.size],[2,2]);
+  down=false;await wallet.sync();await flush();
+  const unused=reserved.filter(nf=>wallet.account.owns(nf));
+  assert.deepEqual([unused.length,wallet.inFlight.size,wallet.account.spendableNotes(BTC_ASSET,wallet.inFlight).some(n=>n.nullifier===unused[0])],[1,0,true]);
+ }finally{await wallet.dispose();}
+});
+
+test("a later sync that fails leaves a landed spend's notes held, and the next one that succeeds frees them",async()=>{
+ const wallet=await open();let down=false;
+ try{
+  const pool=await fundPrivate(wallet,[{amount:500n}]),[note]=wallet.account.notes();
+  wallet.api=(async(path:string,body?:EpochSpendBody)=>{
+   if(path==='/spends'){pool.land('spend',[fromBody(body!)]);down=true;return {};}
+   if(path.startsWith('/spends/'))return {status:'included',txid:pool.records.at(-1)!.txid};
+   if(down)throw new Error('The pool did not answer.');
+   return pool.api(path);
+  }) as never;
+  await (await wallet.withdraw(POOL_ADDRESS,400n)).settled();await flush();
+  await assert.rejects(wallet.sync(),/did not answer/);await flush();assert.equal(wallet.inFlight.size,1);
+  down=false;await wallet.sync();await flush();
+  assert.deepEqual([wallet.inFlight.size,wallet.account.owns(note!.nullifier)],[0,false]);
+ }finally{await wallet.dispose();}
+});
+
 test('a landed spend whose sync fails is reported sent and its notes stay held until a sync shows them spent',async()=>{
  const wallet=await open();let down=true;
  try{
