@@ -61,6 +61,10 @@
 .stock-page .receive-portal .receive-controls button{border:0;border-radius:0;box-shadow:none}
 .stock-page .receive-portal .receive-controls button+button{border-left:1px solid rgba(184,134,43,.45)}
 .stock-page .receive-portal .receive-controls button:first-child{background:var(--receive-ink);border-color:var(--receive-ink);color:var(--receive-pearl)}
+.stock-page .receive-portal .receive-controls button:first-child{border-top-left-radius:999px;border-bottom-left-radius:999px}
+.stock-page .receive-portal .receive-controls button:last-child{border-top-right-radius:999px;border-bottom-right-radius:999px}
+.stock-page .receive-portal .receive-controls button:focus-visible{outline-offset:-4px}
+.stock-page .receive-portal .receive-controls button:first-child:focus-visible{outline-color:var(--receive-gold-fill)}
 .stock-page .receive-portal .receive-action button{justify-self:center}
 .stock-page .receive-portal .receive-action button.stock-ghost{border:1px solid rgba(184,134,43,.6);border-radius:999px;background:var(--receive-gold-fill);color:var(--receive-ink);box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 9px 19px -12px rgba(16,53,84,.35)}
 .stock-page .receive-portal .receive-action button.stock-ghost:hover{background:#f0d78f}

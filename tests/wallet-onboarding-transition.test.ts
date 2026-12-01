@@ -77,3 +77,9 @@ test('privacy describes its separate named popover without replacing the connect
  assert.match(html,/Wallet traffic uses Tor|It does not start Tor/);
  assert.match(html,/Browser connection/);
 });
+
+test('the restore phrase field draws its whole focus ring inside the horizontally clipped stage',()=>{
+ const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ assert.match(css,/\.wallet-onboarding-stage \{[^}]*overflow-x:hidden/);
+ assert.match(css,/\.wallet-onboarding-restore-form>textarea:focus-visible \{outline-offset:-2px\}/);
+});
