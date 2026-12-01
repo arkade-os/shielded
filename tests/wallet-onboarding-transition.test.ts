@@ -92,3 +92,9 @@ test('with passkeys, a narrow onboarding scales its shield and gaps by height, a
  assert.match(css,/\.wallet-onboarding-stage\.has-more \{-webkit-mask-image:linear-gradient\(#000 calc\(100% - 48px\),transparent\);mask-image:linear-gradient\(#000 calc\(100% - 48px\),transparent\)\}/);
  assert.match(view,/<main ref=\{stage\} className="wallet-onboarding-stage">/);assert.match(view,/bindScrollHint\(/);
 });
+
+test('a disabled brass primary keeps its fill and only fades',()=>{
+ const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ assert.match(css,/\.wallet-onboarding \.wallet-onboarding-primary:disabled \{opacity:\.42\}/);
+ assert.doesNotMatch(css,/wallet-onboarding-primary:disabled \{[^}]*(background|color|filter|border)/);
+});
