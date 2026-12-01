@@ -1392,6 +1392,18 @@ test('a lost copy, then busy, then the admission limit is resolved by its id',as
  }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
+test('a stale anchor or a fee refusal after a lost copy is polled, never rebuilt, and keeps the notes at the deadline',async t=>{
+ for(const lost of [()=>undefined,()=>new Response('<html>502 Bad Gateway</html>',{status:503,headers:{'content-type':'text/html'}})])for(const refusal of [staleAnchor,()=>Response.json({error:'Pay the fee.',code:'fee-missing'},{status:400})]){
+  const {wallet,seen,until}=await directPool(t,attempt=>attempt===1?lost():refusal(),()=>Response.json({status:'pending'}));
+  try{
+   const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+   await until(()=>handle.status!=='pending',31*60_000);await flush();
+   assert.match((await done)!.message,/has not confirmed this yet/);
+   assert.deepEqual([seen.posts,seen.ids.size,wallet.inFlight.size],[2,1,1]);
+  }finally{t.mock.timers.reset();await wallet.dispose();}
+ }
+});
+
 test('in native and sealed modes a lost POST answer and a 404 on its id still fail at once, and stay held',async t=>{
  for(const mode of ['native','sealed'] as const)for(const [post,error] of [[()=>undefined,'Failed to fetch'],[()=>Response.json({status:'pending'},{status:202}),'Unknown spend; it may have expired or the server restarted.'],[poolBusy,'The pool did not answer (503).']] as const){
   const {wallet,seen,until}=await directPool(t,post,unknownSpend,mode);
