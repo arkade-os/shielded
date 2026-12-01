@@ -186,7 +186,7 @@ test('the result shows only while Send stays open on this payment, and every way
  const wallet=page();
  assert.ok(wallet.includes('catch(error){owner.fail(error);failed?.(error);return false;}'),'the same failure the sheet shows');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
- assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&sendShown.current){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}).then(ok=>{if(!ok)return;if(review&&sendShown.current){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
+ assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&sendShown.current&&payment.current===review){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}).then(ok=>{if(!ok)return;if(review&&sendShown.current&&payment.current===review){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
  assert.match(wallet,/let started=false;const dest=to\.trim\(\);void run\(/);
  assert.match(wallet,/const handle=await quotes\.send\([^;]*\);started=true;/,'started from the moment quotes.send returned');
  assert.ok(wallet.includes('sendShown.current=sendVisible;useEffect(()=>{if(!sendVisible)setSent(undefined);},[sendVisible]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);'));
@@ -281,4 +281,13 @@ test('the review says Preparing… until the payment exists and Sending… after
  const wallet=page();
  assert.ok(wallet.includes('started=true;if(mounted.current)setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;'));
  assert.ok(wallet.includes('<SendReview review={shownReview} started={!!sent?.started} '));
+});
+
+test('a scan, paste or payment link clears a shown result, and a payment it replaced cannot show its result later',()=>{
+ const wallet=page(),fill=wallet.slice(wallet.indexOf('const fill=(code:string,replace=false)=>{'),wallet.indexOf('const paste='));
+ assert.ok(fill.startsWith('const fill=(code:string,replace=false)=>{\n  payment.current=undefined;setSent(undefined);'.replace('\n',wallet.includes('\r\n')?'\r\n':'\n')),'before any field is written, on every path through fill');
+ for(const caller of ['fill(await readWalletClipboard())','fill(pendingLink.code,pendingLink.replace)','fill(paymentRequest.uri,true)','setScanning(false);fill(code);'])assert.ok(wallet.includes(caller),caller);
+ assert.equal(wallet.match(/[^.\w]fill\(/g)?.length,4,'those four callers and no other');
+ assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});payment.current=review;'));
+ assert.equal(wallet.match(/if\(review&&sendShown\.current&&payment\.current===review\)\{setSent\(/g)?.length,2,'both setters check the payment is still the one on screen');
 });

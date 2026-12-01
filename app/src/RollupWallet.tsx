@@ -150,7 +150,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const [claim,setClaim]=useState(()=>location.pathname.replace(/\/+$/,'')==='/claim'?location.hash.slice(1):''),[claimView,setClaimView]=useState<ClaimView>(),[claimRead,setClaimRead]=useState(0),[minted,setMinted]=useState('');
  const lnurlRef=useRef<ReturnType<typeof createLnurlReceive>|undefined>(undefined),unifiedAddressRef=useRef(''),payoutWatchRevision=useRef(0),lnLimits=useRef<unknown>(undefined),lnLimitsRead=useRef(0),startingRef=useRef<Promise<unknown>|undefined>(undefined);
  const invoiceTried=useRef<bigint|undefined>(undefined),[invoiceBusy,setInvoiceBusy]=useState(false),[invoiceError,setInvoiceError]=useState(''),[privateNotice,setPrivateNotice]=useState('');
- const [,setQuoteRevision]=useState(0),[sent,setSent]=useState<{review:PaymentReview;started?:boolean;result?:{error?:string;unknown?:boolean}}>(),sendShown=useRef(false);
+ const [,setQuoteRevision]=useState(0),[sent,setSent]=useState<{review:PaymentReview;started?:boolean;result?:{error?:string;unknown?:boolean}}>(),sendShown=useRef(false),payment=useRef<PaymentReview|undefined>(undefined);
  const [assetRevision,setAssetRevision]=useState(0);
  const [contactsRevision,setContactsRevision]=useState(0),[offer,setOffer]=useState(''),[balanceHidden,setBalanceHidden]=useState(()=>storage.getItem(HIDE_BALANCE)==='1');
  const [restoredByPasskey]=useState(()=>!nativeHost&&passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(()=>storage.getItem(EMPTY_RESTORE_DISMISSED)==='1');
@@ -764,18 +764,19 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    :<button type="button" className="stock-ghost stock-mini" onClick={()=>setRevealed(r=>({...r,[item.id]:link}))}>Create a reveal link</button>}</dd></>;
  };
 
- const submit=()=>{if(quote){if(!quotes.confirmable(quoteContext))return;let started=false;const dest=to.trim();void run(async()=>{setSent(review&&{review});
+ const submit=()=>{if(quote){if(!quotes.confirmable(quoteContext))return;let started=false;const dest=to.trim();void run(async()=>{setSent(review&&{review});payment.current=review;
   // The sheet and its spinning button stay until the payment exists; until then nothing else shows it started.
   const funds=fundsRef.current;if(!funds||funds.wallet!==wallet)throw new Error('The wallet changed. Review its route again.');
   const currentCoins=await wallet!.coins();
   if(!mounted.current||restoring.current||fundsRef.current!==funds)throw new Error('The wallet changed. Review its route again.');
   const handle=await quotes.send({...quoteContext,revision:funds.watch.update(currentCoins)},quote);started=true;if(mounted.current)setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;
- },routeCopy(quote.railId).title,error=>{if(review&&sendShown.current){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}).then(ok=>{if(!ok)return;if(review&&sendShown.current){setSent({review,result:{}});sheetOwner.clear();}recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);});}};
+ },routeCopy(quote.railId).title,error=>{if(review&&sendShown.current&&payment.current===review){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}).then(ok=>{if(!ok)return;if(review&&sendShown.current&&payment.current===review){setSent({review,result:{}});sheetOwner.clear();}recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);});}};
  const shownQuote=quote??expiredQuote,review=shownQuote&&paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),asset:assetId?assetText(units!,assetId,sendMeta):undefined}),maxText=sendMax({synced,maxSend,asset:sendAsset,decimals,to});
  const editPayment=()=>{flushSync(()=>{quotes.clear();setQuoteRevision(v=>v+1);});amountNode.current?.focus();};
  const sendVisible=tab==='send'&&(!docked||sheetOpen),shownReview=review??(busy?sent?.review:undefined);sendShown.current=sendVisible;useEffect(()=>{if(!sendVisible)setSent(undefined);},[sendVisible]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);
 
  const fill=(code:string,replace=false)=>{
+  payment.current=undefined;setSent(undefined);
   let target:ReturnType<typeof payTarget>,linked:ReturnType<typeof assetLinkFill>;
   const stop=(message:string)=>{setCodeError(message);if(replace){setTo('');setAmount('');setAssetId('');setWithSats('');}};
   try{target=payTarget(code);linked=target.asset&&assetLinkFill(target.asset,holdingsKnown?held:undefined,metadata?.get(target.asset.assetId));}catch(error){setPendingLink(undefined);stop(errorText(error));return;}
