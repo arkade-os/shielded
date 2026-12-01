@@ -42,7 +42,7 @@ export const errorText=(error:unknown)=>pausedErrorText(error)??fetchErrorText(e
 const inChain=(error:unknown,found:(e:{release?:unknown})=>boolean)=>{for(let e=error,depth=0;typeof e==='object'&&e!==null&&depth<16;e=(e as {cause?:unknown}).cause,depth++)if(found(e as {release?:unknown}))return true;return false;};
 /** May still land unless proven otherwise once the payment exists (`started`): only the wallet's released verdict (ReservationFailure.release) proves nothing went in, and an unreleased one anywhere means it may have. */
 export const outcomeUnknown=(error:unknown,started:boolean)=>rejected(error,'outcome-unknown')||error instanceof FetchError&&!['GET','HEAD'].includes((error.method??'GET').toUpperCase())||inChain(error,e=>e.release===false)||started&&!inChain(error,e=>e.release===true);
-export const failedSend=(error:unknown,started:boolean)=>{const unknown=outcomeUnknown(error,started);return {unknown,error:unknown&&rejected(error,'outcome-unknown')?'':errorText(error)};};
+export const failedSend=(error:unknown,started:boolean)=>{const unknown=outcomeUnknown(error,started);return {unknown,error:errorText(error),...(unknown&&rejected(error,'outcome-unknown')?{own:true}:{})};};
 export const OFFLINE_TEXT='Can’t reach the wallet’s servers. Check your connection.';
 /** Reads only: a write that failed this way may still have landed, so it keeps errorText's words. */
 export const readErrorText=(error:unknown)=>error instanceof Error&&!(error instanceof FetchError)&&(error as {status?:unknown}).status===undefined&&/^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/.test(error.message)?OFFLINE_TEXT:errorText(error);

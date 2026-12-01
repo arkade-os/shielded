@@ -168,8 +168,9 @@ test('a failed payment says Not sent with its message; one that may still land s
  const failed=result(false),pending=result(true);
  assert.ok(failed.includes('<h3 tabindex="-1">Not sent</h3><p class="stock-blocked" role="alert">The payment changed. Review its route again.</p>'));
  assert.deepEqual(buttons(failed),['Back to payment']);
- assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">This payment may still go through. Check Activity before you try again.</p><p class="stock-muted">The payment changed. Review its route again.</p>'),'one fixed sentence, then the reason');
- assert.ok(renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),error:'',unknown:true,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}})).includes('before you try again.</p><button'),'no reason line when none is given');
+ assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">The wallet could not confirm what happened to this payment. Check Activity before you try again.</p><p class="stock-muted">The payment changed. Review its route again.</p>'),'claims only what the wallet knows, then the error, always');
+ const own=renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),error:'The request went out and no answer came back, so it may have run.',unknown:true,own:true,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
+ assert.ok(own.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">The request went out and no answer came back, so it may have run.</p><button'),'the wallet\'s own may-still-go-through message is the caution itself, with no second line');
  assert.deepEqual(buttons(pending),['Open Activity','Back to payment'],'the safe action is the default when a retry could pay twice');
  assert.match(pending,/class="stock-primary">Open Activity<\/button><button type="button" class="stock-ghost">Back to payment/);
  assert.match(failed,/class="stock-primary">Back to payment<\/button>/);
@@ -188,7 +189,7 @@ test('Not sent needs proof: after the handle only a released verdict says nothin
  assert.equal(outcomeUnknown(new Error('settle timeout'),true),true,'rule 4: the SDK settle timeout once the payment exists');
  assert.equal(outcomeUnknown(new Error('The spend did not settle in time; the pool may still include it.'),true),true);
  assert.equal(outcomeUnknown(new Error('The payment changed. Review its route again.'),false),false,'before the handle a plain failure is not sent');
- assert.deepEqual(failedSend(new Error('lost',{cause:Object.assign(new Error('x'),{code:'outcome-unknown'})}),true),{unknown:true,error:''},'the wallet\'s own may-still-go-through text is not repeated');
+ assert.deepEqual(failedSend(new Error('lost',{cause:Object.assign(new Error('x'),{code:'outcome-unknown'})}),true),{unknown:true,error:'lost',own:true},'the wallet\'s own may-still-go-through message, marked as such');
  assert.deepEqual(failedSend(new Error('settle timeout'),true),{unknown:true,error:'settle timeout'});
  assert.deepEqual(failedSend(new Error('The payment changed. Review its route again.'),false),{unknown:false,error:'The payment changed. Review its route again.'});
 });
