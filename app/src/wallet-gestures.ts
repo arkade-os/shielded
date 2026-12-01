@@ -219,6 +219,8 @@ export function bindSheetGestures(sheet:HTMLElement,body:HTMLElement,onAction:(a
 export function bindSheetBack(view:Pick<Window,'history'|'addEventListener'|'removeEventListener'>,close:()=>void,key='shieldedSheet'):()=>void {
  let released=false,unbind=()=>{};
  const bind=()=>{
+  // A reload keeps the entry's state, so one already carrying this key is stale and Back would land on it without closing.
+  if(view.history.state?.[key])view.history.replaceState(null,'');
   view.history.pushState({[key]:true},'');
   const back=(event:PopStateEvent)=>{if(!event.state?.[key])close();};
   view.addEventListener('popstate',back);
