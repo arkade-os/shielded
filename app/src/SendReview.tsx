@@ -3,7 +3,7 @@ import {invoiceDescription} from '../../src/shielded/lightning-receipt.ts';
 import {invoiceCarriesAmount,isInvoice,routeCopy} from './rollup-client.ts';
 import {formatAssetAmount,type HeldAsset} from './wallet-assets.ts';
 
-const sats=(value:bigint|number)=>Number(value).toLocaleString('en-US');
+const sats=(value:bigint|number)=>Number(value).toLocaleString('en-US'),shortTo=(to:string)=>to.length>13?`${to.slice(0,8)}…${to.slice(-4)}`:to;
 const focusOnMount=(el:HTMLElement|null)=>{el?.focus();};
 
 export type PaymentReview={amount:string;send:string;to:string;name?:string;memo?:string;fee:number;total:number;expiresAt?:number;railId:string};
@@ -32,4 +32,11 @@ export function SendReview({review,expired,busy=false,sendDisabled=false,onSend,
   {expired?<button type="button" className="stock-primary" onClick={onReviewAgain}>Review again</button>
    :<button type="button" className="stock-primary" disabled={sendDisabled||busy} aria-busy={busy||undefined} onClick={onSend}>{busy?<><span className="stock-spinner" aria-hidden="true"/>Preparing…</>:`Send ${review.amount}`}</button>}
   <button type="button" className="stock-ghost" disabled={busy} onClick={onEdit}>Edit</button></div>;
+}
+
+export function SendResult({review,error,unknown,onDone,onAnother,onBack,onActivity}:{review:PaymentReview;error?:string;unknown?:boolean;onDone:()=>void;onAnother:()=>void;onBack:()=>void;onActivity:()=>void}){
+ if(error===undefined)return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Sent</h3><p>{review.amount} to {review.name??shortTo(review.to)}</p><p className="stock-muted">{routeCopy(review.railId).title}</p>
+  <button type="button" className="stock-primary" onClick={onDone}>Done</button><button type="button" className="stock-ghost" onClick={onAnother}>Send another</button></div>;
+ return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>{unknown?'Not confirmed yet':'Not sent'}</h3><p className="stock-blocked" role="alert">{error}</p>
+  <button type="button" className="stock-primary" onClick={onBack}>Back to payment</button>{unknown&&<button type="button" className="stock-ghost" onClick={onActivity}>Open Activity</button>}</div>;
 }

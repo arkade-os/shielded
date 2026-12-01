@@ -5,9 +5,11 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {bech32} from '@scure/base';
 import {registerHooks} from 'node:module';
-import {SendReview,paymentReview,sendMax} from '../app/src/SendReview.tsx';
+import {FetchError} from '@arkade-os/sdk';
+import {SendResult,SendReview,paymentReview,sendMax} from '../app/src/SendReview.tsx';
+import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount} from '../app/src/wallet-assets.ts';
-import {pageQuotes} from '../app/src/shielded-page.ts';
+import {outcomeUnknown,pageQuotes} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {sendAmount}=await import('../app/src/wallet-receive.tsx');
@@ -132,4 +134,40 @@ test('an expired quote stays readable as expired, while read, confirm and send b
  assert.deepEqual([read.quote,read.error,read.expired],[undefined,'This quote expired. Get a new one.',expiring]);
  clock=10_000;assert.equal(quotes.confirmable(context),false);
  await assert.rejects(quotes.send(context,expiring),/The payment changed/);
+});
+
+test('a sent payment says what went where, then offers Done and Send another',()=>{
+ const html=renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS,name:'Alice'}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
+ assert.ok(html.includes('<h3 tabindex="-1">Sent</h3><p>1,000 sats to Alice</p><p class="stock-muted">Withdraw from the pool</p>'));
+ assert.deepEqual([...html.matchAll(/<button type="button"[^>]*>([^<]+)/g)].map(m=>m[1]),['Done','Send another']);
+ assert.ok(renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}})).includes('<p>1,000 sats to tark1qqe…qj6x</p>'),'the shortened recipient without a name');
+});
+
+test('a failed payment says Not sent with its message; one that may still land says Not confirmed yet and opens Activity',()=>{
+ const result=(unknown:boolean)=>renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),error:'The payment changed. Review its route again.',unknown,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
+ const buttons=(html:string)=>[...html.matchAll(/<button type="button"[^>]*>([^<]+)/g)].map(m=>m[1]);
+ const failed=result(false),pending=result(true);
+ assert.ok(failed.includes('<h3 tabindex="-1">Not sent</h3><p class="stock-blocked" role="alert">The payment changed. Review its route again.</p>'));
+ assert.deepEqual(buttons(failed),['Back to payment']);
+ assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3>'));
+ assert.deepEqual(buttons(pending),['Back to payment','Open Activity']);
+});
+
+test('only an error the code already marks as possibly delivered counts as not confirmed',()=>{
+ assert.equal(outcomeUnknown(new Error('pool',{cause:new SealedFetchError('outcome-unknown','The request went out and no answer came back, so it may have run.')})),true);
+ assert.equal(outcomeUnknown(new SealedFetchError('unavailable','no answer')),false);
+ assert.equal(outcomeUnknown(new FetchError('down',{method:'POST'})),true);
+ assert.equal(outcomeUnknown(new FetchError('down',{method:'GET'})),false);
+ assert.equal(outcomeUnknown(new Error('The spend did not settle in time; the pool may still include it.')),false,'no string is parsed');
+});
+
+test('the result shows only while Send stays open on this payment, and every way out leaves it',()=>{
+ const wallet=page();
+ assert.ok(wallet.includes('catch(error){owner.fail(error);failed?.(error);return false;}'),'the same failure the sheet shows');
+ assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
+ assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&sendShown.current)setSent({review,result:{error:errorText(error),unknown:outcomeUnknown(error)}});}).then(ok=>{if(!ok)return;if(review&&sendShown.current)setSent({review,result:{}});'));
+ assert.ok(wallet.includes('sendShown.current=sendVisible;useEffect(()=>{if(!sendVisible)setSent(undefined);},[sendVisible]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);'));
+ assert.ok(wallet.includes("sendVisible=tab==='send'&&(!docked||sheetOpen)"));
+ assert.ok(wallet.includes('shownReview=review??(busy?sent?.review:undefined)'),'the sending state keeps the reviewed rows after the quote is spent');
+ assert.ok(wallet.includes(":<>{sent?.result?<SendResult review={sent.review} {...sent.result} onDone={()=>{setSent(undefined);if(docked)setSheetOpen(false);else selectTab('home');}} onAnother={()=>{flushSync(()=>{setSent(undefined);setTo('');setAmount('');setAssetId('');setWithSats('');});recipientNode.current?.focus();}} onBack={()=>{flushSync(()=>setSent(undefined));amountNode.current?.focus();}} onActivity={()=>{setSent(undefined);if(docked)openPanel('activity');else selectTab('activity');}}/>:shownReview?<SendReview review={shownReview} "));
 });
