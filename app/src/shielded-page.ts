@@ -271,6 +271,8 @@ export async function importLegacySent(wallet:Pick<ShieldedWallet,'account'|'rec
 }
 
 export const WALLET_EXISTS='A wallet already exists in this browser. Reload to open it.';
+/** A stored wallet that cannot open: a startup error, or a pool that answered but is not ready (the page reads /status once and never opens then). */
+export const earlyPhraseOffered=(o:{secret:string;restoring:boolean;error:string;phase?:string})=>!!o.secret&&!o.restoring&&(!!o.error||(o.phase!==undefined&&o.phase!=='ready'));
 export const passkeyUserName=(at:number)=>`Shielded wallet · ${new Date(at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}`;
 /** A browser that reports no PRF returns no PRF result at create, which the SDK calls 'unknown', not 'unsupported': no fallback, only an orphan passkey. */
 export const offersPasskeys=(prf:'yes'|'no'|'unknown'|undefined)=>prf!==undefined&&prf!=='no';
