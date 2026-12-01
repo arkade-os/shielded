@@ -1741,3 +1741,15 @@ test('once a payment exists, only the wallet\'s own released verdict reads as no
  const quotes=pageQuotes(()=>{}),before=await quotes.send({wallet:{},revision:0,key:'k'},{} as never).then(()=>undefined,(error:unknown)=>error);
  assert.equal(outcomeUnknown(before,false),false,'nothing exists before the handle: not sent');
 });
+
+test('a settle timeout on a pending spend carries no verdict, so only the payment having started makes it may be in',async()=>{
+ const wallet=await open();await fundPrivate(wallet,[{amount:500n}]);clearTimeout((wallet as any).timer);
+ let stopped=false;
+ wallet.api=(async(path:string)=>{if(stopped)throw new Error('test over');return path==='/spends'?{}:{status:'pending'};}) as never;
+ try{
+  const handle=await wallet.pay(recipient.address,100n),error=await handle.settled({timeoutMs:50}).then(()=>undefined,(e:unknown)=>e);
+  assert.match((error as Error).message,/settle timeout/,'the SDK\'s own timeout, not a ReservationFailure');
+  assert.equal((error as {release?:unknown}).release,undefined);
+  assert.deepEqual([outcomeUnknown(error,true),outcomeUnknown(error,false)],[true,false]);
+ }finally{stopped=true;await wallet.dispose();}
+});
