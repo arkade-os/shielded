@@ -14,7 +14,7 @@ import {destinationFieldOf} from '../packages/protocol/src/rollup/notes.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {IndexedDbLightningRepository,InMemoryLightningRepository,type LightningRepository} from '../src/shielded/lightning-repository.ts';
 import {LightningSessionBusy,artifactWallet,createPrivateLightning,lightningOwner,lightningSigner,materializeLightningArtifact,sealedContractReads,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
-import {SHIELD_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
+import {PAYOUT_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
 import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shielded/lightning-exit-witness.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
@@ -593,14 +593,28 @@ test('a Lightning payout inside the shield floor is not shielded, and reads as e
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],now=Date.now();
  const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
  try{
-  await service.receive({via:'lightning',amount:1000n});const contract=f.contracts[0]!,coin={...payoutCoin(contract.script),expiresAt:new Date(now+SHIELD_FLOOR_MS+1)};
+  await service.receive({via:'lightning',amount:1000n});const contract=f.contracts[0]!,coin={...payoutCoin(contract.script),expiresAt:new Date(now+PAYOUT_FLOOR_MS+1)};
   contract.vtxos=[coin];f.base.getVtxos=async()=>[coin] as never;
   const outcome=async()=>(await service.getActivityHistory())[0]!.intent?.outcome,scan=async()=>{for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:contract.script});await flushTasks();};
   assert.equal(await outcome(),'received');
-  coin.expiresAt=new Date(now+SHIELD_FLOOR_MS);await scan();
+  coin.expiresAt=new Date(now+PAYOUT_FLOOR_MS);await scan();
   assert.deepEqual([f.shielded.length,errors,await outcome()],[0,[],'expiring'],'the pool would drop it, so no proof is made or posted, and no error repeats');
   await journal.create(shieldingRecord('saved',coin));await scan();
   assert.deepEqual([f.shielded.length,await outcome()],[1,'shielding'],'a prepared attempt still goes on');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a Lightning payout still shields in its last hour before the pool\'s 24-hour floor, since it cannot be renewed',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),now=Date.now(),hour=3600_000;
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await service.receive({via:'lightning',amount:1000n});const contract=f.contracts[0]!,base=payoutCoin(contract.script);
+  const late={...base,vout:1,expiresAt:new Date(now+24*hour+5*60_000)},last={...base,vout:0,expiresAt:new Date(now+24*hour+30*60_000)};
+  contract.vtxos=[last,late];f.base.getVtxos=async()=>[last,late] as never;
+  for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:contract.script});await flushTasks();
+  assert.deepEqual(f.shielded.map(args=>args[0].vout),[0]);
+  assert.equal((await service.getActivityHistory()).find(row=>(row.intent?.metadata as {outpoint:string}).outpoint.endsWith(':1'))!.intent?.outcome,'expiring');
  }finally{await service[Symbol.asyncDispose]();}
 });
 

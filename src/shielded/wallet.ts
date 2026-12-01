@@ -102,6 +102,8 @@ export async function loadAccount(hash:Hash,keys:{ask:bigint;nk:bigint;viewSecre
 }
 
 export const SHIELD_FLOOR_MS=25*3600_000,RETRY_MS=60_000,MERGE_WAIT_MS=10*60_000;
+/** The pool's DEPOSIT_FLOOR_MS (src/rollup/service.ts) plus time to prove and wait for a batch: a payout cannot be renewed, so it keeps the hour SHIELD_FLOOR_MS leaves for renewal. */
+export const PAYOUT_FLOOR_MS=24*3600_000+10*60_000;
 export const shieldedSteps={
  shield:['Prepare the deposit coin','Prove the deposit on this device','Submit to the pool','Wait for the next batch','Sign your deposit','Included'],
  send:['Pick notes','Prove the payment on this device','Submit to the pool','Wait for the next batch','Included'],

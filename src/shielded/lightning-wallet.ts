@@ -8,7 +8,7 @@ import {DUST} from './pool.ts';
 import {PRIVATE_PAYOUT_WINDOW,cacheVtxoSync,isSealedFetch} from './network-privacy.ts';
 import type {LightningArtifact,LightningPayout,LightningRepository} from './lightning-repository.ts';
 import {feeRefused} from './lightning-spend.ts';
-import {SHIELD_FLOOR_MS,needsRenewal,type ShieldedWallet} from './wallet.ts';
+import {PAYOUT_FLOOR_MS,needsRenewal,type ShieldedWallet} from './wallet.ts';
 import {createLightningRecovery,recoveryLock,type LightningRecovery} from './lightning-recovery.ts';
 import {LightningSwapRepository,ReceiptStoreCompatibilityError,invoiceDescription,repairLightningReceipt} from './lightning-receipt.ts';
 
@@ -90,7 +90,7 @@ export async function artifactWallet(companion:Wallet,artifact:LightningArtifact
 export const exitReservation=(owner:string,script:string)=>`shielded-exit-${owner}-payout-${script}`;
 const STALE_ALLOCATION_MS=10*60_000;
 /** Within the floor the pool drops the deposit, so a new shield attempt would only be proved, posted and dropped again. */
-const tooLate=(coin:{txid:string;vout:number;value:number;expiresAt?:Date},now:number)=>coin.expiresAt instanceof Date&&needsRenewal([{txid:coin.txid,vout:coin.vout,value:coin.value,expiresAt:coin.expiresAt.getTime()}],now,SHIELD_FLOOR_MS);
+const tooLate=(coin:{txid:string;vout:number;value:number;expiresAt?:Date},now:number)=>coin.expiresAt instanceof Date&&needsRenewal([{txid:coin.txid,vout:coin.vout,value:coin.value,expiresAt:coin.expiresAt.getTime()}],now,PAYOUT_FLOOR_MS);
 const terminal=new Set(['paid','claimed','refunded','lapsed','failed','cancelled','filled']);
 const artifactEnded=(artifact:LightningArtifact)=>artifact.state==='ended';
 const biggestNote=(wallet:ShieldedWallet)=>{try{return Number(wallet.account.spendableNotes(BTC_ASSET,wallet.inFlight).reduce((max,n)=>n.amount>max?n.amount:max,0n));}catch{return 0;}};
