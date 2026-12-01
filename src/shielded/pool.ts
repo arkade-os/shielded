@@ -127,7 +127,7 @@ export async function signDeposit(identity:Identity,request:SpendStatus){
 export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Promise<void>,api:PoolApi=poolApiOf(''),pollMs=1000,deadlineMs=Infinity,landed?:()=>Promise<SpendStatus|undefined>,paced=!!landed):Promise<SpendStatus>{
  let signed='',interval=pollMs;
  for(let round=0,end=Date.now()+deadlineMs;;round++){
-  if(Date.now()>end)throw new Error('The pool has not confirmed this yet. It may still go through: check Activity before you try again.');
+  if(Date.now()>end)throw Object.assign(new Error('The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),{code:'outcome-unknown'});
   // A watched spend asks nothing just after the POST it would link to; a drop never shows in the batches, so its id is still read.
   if(landed&&round>0){const found=await landed();if(found)return found;}
   if(!landed||round>0&&round%PRIVATE_VERDICT_EVERY===0){

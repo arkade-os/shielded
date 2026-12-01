@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
 import {test,type TestContext} from 'node:test';
 import {readFileSync} from 'node:fs';
-import {POOL_NOT_ADMITTING,poolApiOf,rollupApi,waitForSpend,type SpendStatus} from '../src/shielded/pool.ts';
+import {POOL_NOT_ADMITTING,poolApiOf,rejected,rollupApi,waitForSpend,type SpendStatus} from '../src/shielded/pool.ts';
 import {PRIVATE_SPEND_POLL_MS,PRIVATE_VERDICT_EVERY,markPrivateFetch,markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 
@@ -293,7 +293,8 @@ test('status outages retain the original polling deadline and never imply the sp
  const fetcher=(async()=>{reads++;return new Response('unavailable',{status:503});}) as typeof fetch;
  const pending=outcome(waitForSpend('a',async()=>{},poolApiOf('https://status-deadline.test',fetcher),1000,4500));
  await flush();for(let i=0;i<6;i++){t.mock.timers.tick(1000);await flush();}
- assert.match((await pending).error?.message??'',/^The pool has not confirmed this yet\. It may still go through: check Activity before you try again\.$/);assert.equal(reads,5);
+ const {error}=await pending;
+ assert.match(error?.message??'',/^The pool has not confirmed this yet\. It may still go through: check Activity before you try again\.$/);assert.equal(reads,5);assert.equal(rejected(error,'outcome-unknown'),true);
 });
 
 test('a spend watched by its nullifier returns on the account, asking the pool for no spend id',async t=>{

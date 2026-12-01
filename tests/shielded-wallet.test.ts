@@ -20,7 +20,7 @@ import {WATCHDOG_MS,epochCatchUp} from '../src/shielded/epoch-sync.ts';
 import {epochFreshAccount,epochMatchesPool} from '../src/shielded/epoch-checkpoint.ts';
 import {epochTransferBody,type EpochSpendBody} from '../src/shielded/epoch-pool.ts';
 import type {SubmitMember} from '../src/shielded/submit.ts';
-import {poolApiOf,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
+import {poolApiOf,rejected,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
 import {historyDirection,pageActivityHistory,pageActivityNotice,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
@@ -1437,6 +1437,16 @@ test('a lost copy, then busy, then the admission limit is resolved by its id',as
   assert.deepEqual([seen.posts,handle.status,wallet.inFlight.size],[5,'pending',1]);
   landed=true;await until(()=>handle.status!=='pending');
   assert.equal(await done,undefined);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+test('a spend still unconfirmed at its deadline reaches the caller as an outcome-unknown error and keeps its notes',async t=>{
+ const {wallet,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),()=>Response.json({status:'pending'}));
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>handle.status!=='pending',31*60_000);await flush();
+  const error=await done;
+  assert.deepEqual([error?.message,rejected(error,'outcome-unknown'),wallet.inFlight.size],['The pool has not confirmed this yet. It may still go through: check Activity before you try again.',true,1]);
  }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
