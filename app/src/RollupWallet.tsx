@@ -167,6 +167,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  if(!cacheRef.current)cacheRef.current=pageCache(new IndexedDBShieldedNoteRepository());
  if(!sheetRef.current)sheetRef.current=pageSheet(setSheet);
  const sheetOwner=sheetRef.current;
+ useEffect(()=>{if(!busy)sheetOwner.release();},[busy]);
  const reportStartupStage=useCallback((stage:string)=>{if(mounted.current)setStartupStage(stage);onStartupStage?.(stage);},[onStartupStage]);
 
   const closeTransient=useCallback((mode?:TransientWalletDismissal)=>dismissTransientWalletViews({

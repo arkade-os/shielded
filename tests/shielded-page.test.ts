@@ -810,3 +810,35 @@ test('an action the wallet announces while a user payment owns the sheet leaves 
  assert.equal(states.at(-1).title,'Sending 500 sats');assert.equal(states.at(-1).error,'The payment changed. Review its route again.');
  sheet.announce(fake(),'Merging two notes',false);assert.equal(states.at(-1).title,'Merging two notes','with no user action running, a wallet action still shows');
 });
+
+const background=(title:string)=>{const gate=deferred<Error|undefined>();const handle=shieldedHandle({title,steps:['Prepare','Included'],railId:'shielded-deposit'},async()=>{const error=await gate.promise;if(error)throw error;return {};});return {handle,finish:(error?:Error)=>gate.resolve(error)};};
+const userPayment=async(sheet:ReturnType<typeof pageSheet>,outcome:'ok'|'fail')=>{
+ const gate=deferred(),own=shieldedHandle({title:'Sending 500 sats',steps:['Prove','Sent'],railId:'shielded'},async()=>{await gate.promise;if(outcome==='fail')throw new Error('The payment changed. Review its route again.');return {};});
+ sheet.begin('Private payment');sheet.announce(own,'Sending 500 sats',true);const owner=sheet.watch(own,'Private payment');
+ return {own,owner,end:async()=>{gate.resolve();await own.settled().catch(error=>owner.fail(error));await flush();}};
+};
+test('a background action deferred behind a user payment and still running takes the sheet once the payment\'s outcome is dismissed',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),pay=await userPayment(sheet,'ok'),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',true);await pay.end();sheet.release();
+ assert.equal(states.at(-1).title,'Sending 500 sats');assert.equal(states.at(-1).done,true,'the payment\'s own outcome shows first');
+ sheet.clear();assert.equal(states.at(-1).title,'Shielding 330 sats');
+ bg.finish(new Error('The pool dropped this spend.'));await bg.handle.settled().catch(()=>{});await flush();
+ assert.equal(states.at(-1).error,'The pool dropped this spend.');
+});
+test('a background action that failed while deferred shows its failure after the payment\'s failure is dismissed',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),pay=await userPayment(sheet,'fail'),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',true);bg.finish(new Error('The pool dropped this spend.'));await bg.handle.settled().catch(()=>{});
+ await pay.end();sheet.release();assert.equal(states.at(-1).error,'The payment changed. Review its route again.');
+ sheet.clear();assert.equal(states.at(-1).title,'Shielding 330 sats');assert.equal(states.at(-1).error,'The pool dropped this spend.');
+});
+test('a background action that succeeded while deferred shows nothing more',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),pay=await userPayment(sheet,'ok'),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',true);bg.finish();await bg.handle.settled();await pay.end();sheet.release();sheet.clear();await flush();
+ assert.equal(states.at(-1),undefined);assert.ok(!states.some(s=>s?.title==='Shielding 330 sats'));
+});
+test('an action replayed while the wallet is still being created is watched as soon as ownership ends',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Merging two notes');
+ sheet.announce(bg.handle,'Merging two notes',true);assert.equal(states.length,0);
+ sheet.release();assert.equal(states.at(-1).title,'Merging two notes');
+ bg.finish(new Error('merge refused'));await bg.handle.settled().catch(()=>{});await flush();assert.equal(states.at(-1).error,'merge refused');
+});

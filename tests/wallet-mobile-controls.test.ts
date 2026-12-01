@@ -204,3 +204,10 @@ test('copy buttons keep a polite live region and a denied clipboard is caught, n
  renderToStaticMarkup(createElement(Capture));assert.ok(click);
  await assert.doesNotReject(click());assert.equal(calls,1);
 });
+
+test('every end of a user action releases the sheet, including the busy flag cleared after a created wallet opens',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('useEffect(()=>{if(!busy)sheetOwner.release();},[busy]);'));
+ assert.equal(wallet.match(/busyRef\.current=false;/g)?.length,wallet.match(/busyRef\.current=false;setBusy\(false\);/g)?.length,'busy mirrors busyRef wherever it clears');
+});

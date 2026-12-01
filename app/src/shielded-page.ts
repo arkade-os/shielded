@@ -340,8 +340,10 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
 
 export function pageSheet(render:(state:StepState|undefined)=>void){
  type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
- let generation=0,active:Owner|undefined,state:StepState|undefined;
+ let generation=0,active:Owner|undefined,state:StepState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
  const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
+ // The newest deferred handle only: one that succeeded meanwhile has nothing left to say, a running or failed one is watched.
+ function flush(){const last=deferred.at(-1);deferred=[];if(last&&!last.done)api.watch(last.handle,last.title);}
  function begin(title:string):Owner{
   let off=()=>{},dismissed=false;active?.attach(()=>{});const mine=++generation;
   const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=next;render(next);};
@@ -352,17 +354,25 @@ export function pageSheet(render:(state:StepState|undefined)=>void){
   };
   state=undefined;
   const owner:Owner={current:()=>mine===generation,update,fail:(error:unknown)=>update(s=>({...s,error:errorText(error)})),
-   dismiss(){if(mine!==generation)return;dismissed=true;state=undefined;render(undefined);},
+   dismiss(){if(mine!==generation)return;dismissed=true;state=undefined;render(undefined);if(!owned)flush();},
    attach(next){off();off=next;}};
   active=owner;
   return owner;
  }
- return {
+ const api={
   begin,
-  /** While a user action owns the sheet, a wallet-announced handle only keeps its title, for the watch() that run() makes if the handle is its own. */
-  announce(next:PaymentHandle,title:string,owned:boolean){if(owned)announced.set(next,title);else this.watch(next,title);},
+  /** While a user action owns the sheet, a wallet-announced handle waits: run() watches it if it is its own, release() otherwise. */
+  announce(next:PaymentHandle,title:string,userOwned:boolean){
+   if(!userOwned){api.watch(next,title);return;}
+   owned=true;announced.set(next,title);
+   const entry={handle:next,title,done:false};deferred.push(entry);
+   void Promise.resolve().then(()=>next.settled()).then(()=>{entry.done=true;},()=>{});
+  },
+  /** The user action that owned the sheet has ended: a deferred handle shows once nothing else is on the sheet. */
+  release(){owned=false;if(state===undefined)flush();},
   watch(next:PaymentHandle,title:string){
    const previous=watched.get(next);if(previous)return previous;
+   deferred=deferred.filter(entry=>entry.handle!==next);
    title=announced.get(next)??title;
    const selected=begin(title);watched.set(next,selected);
    selected.attach(watchHandle(next,title,s=>selected.update(()=>s)));
@@ -371,8 +381,9 @@ export function pageSheet(render:(state:StepState|undefined)=>void){
    return selected;
   },
   clear(){active?.dismiss();},
-  stop(){generation++;active?.attach(()=>{});active=undefined;state=undefined;},
+  stop(){generation++;active?.attach(()=>{});active=undefined;state=undefined;deferred=[];},
  };
+ return api;
 }
 
 type QuoteFunds={token?:string;notes:readonly {nullifier:bigint;asset:bigint;amount:bigint}[];inFlight:ReadonlySet<bigint>};
