@@ -306,6 +306,49 @@ test('/external of the pool\'s own batch is refused while young and followed onc
  assert.deepEqual([service.spend(spend.id),chainOnly(batchesOf(service,0,1)[0]!)],[{status:'included',batch:0,txid},false]);
 });
 
+/** Runs the one tick waiting on the frozen loop's mocked clock, then lets it finish. */
+const oneTick=async(t:TestContext,wait:typeof setTimeout)=>{t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,500));};
+const keptPlan=(directory:string,txid:string)=>join(directory,'operator','abandoned',`${txid}.json`);
+
+test('a spend that rode the pool\'s own batch, given up past the grace and followed with the plan\'s own slots, reads included after the follow and after the next tick',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-given-up-'),service=await ready(net,directory,keySet('epoch'),'64'),{submit,lookup}=net.transport,wait=setTimeout;
+ let landed=false;
+ net.transport.submit=async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await submit(request,first);throw new Error('proxy timeout');};
+ net.transport.lookup=async()=>undefined;
+ t.after(()=>{net.transport.submit=submit;net.transport.lookup=lookup;});
+ await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
+ const spend=epochSpend(deposit(anchors(service),0n)) as {id:string};
+ await service.submit(spend as never);
+ await until('the batch landed and its lost answer blocks the pool',()=>net.landed.length===1&&net.logs.some(line=>line.includes('proxy timeout')),net);
+ const txid=net.landed[0]!.id,read={status:'included',batch:0,txid};
+ await freezeTicks(t,['setTimeout','Date']);
+ t.mock.method(console,'warn',()=>{});
+ const first=Date.now();
+ await assert.rejects(service.external(txid),/own batch 0/);
+ t.mock.timers.setTime(first+OWN_FOLLOW_GRACE_MS+60_000);
+ assert.deepEqual(await service.external(txid),{batch:0,txid});
+ assert.deepEqual([service.spend(spend.id),chainOnly(batchesOf(service,0,1)[0]!),existsSync(keptPlan(directory,txid))],[read,false,true],'after the follow');
+ await oneTick(t,wait);
+ assert.deepEqual([service.spend(spend.id),existsSync(keptPlan(directory,txid))],[read,false],'after the next tick, which ran: it removed the kept plan');
+});
+
+test('a deposit whose kept plan is corrupt, given up past the grace and followed chain-only, reads included after the follow and after the next tick',async t=>{
+ const {net,id,publish,copy}=await abandonedThatLanded(),receipt=await publish(),directory=copy('rollup-epoch-given-up-kept-'),wait=setTimeout,read={status:'included',batch:0,txid:receipt.txid};
+ const path=keptPlan(directory,receipt.txid),plan=JSON.parse(readFileSync(path,'utf8'));
+ plan.record.slots[0].ctDigest='7';writeFileSync(path,JSON.stringify(plan));
+ const service=await reopen(net,directory);
+ await freezeTicks(t,['setTimeout','Date']);
+ const warn=t.mock.method(console,'warn',()=>{}),first=Date.now();
+ try{
+  await assert.rejects(service.external(receipt.txid),/abandoned batch 0/);
+  t.mock.timers.setTime(first+OWN_FOLLOW_GRACE_MS+60_000);
+  assert.deepEqual(await service.external(receipt.txid),{batch:0,txid:receipt.txid});
+  assert.deepEqual([service.spend(id),chainOnly(batchesOf(service,0,1)[0]!),warn.mock.calls.some(c=>/do not verify/.test(String(c.arguments[0])))],[read,true,true],'after the follow');
+  await oneTick(t,wait);
+  assert.deepEqual([service.spend(id),existsSync(path)],[read,false],'after the next tick, which ran: it removed the kept plan');
+ }finally{service.close();}
+});
+
 test('/external of the pool\'s own batch whose answer was lost settles it from its plan, and its spend reads included',async t=>{
  const net=offline(),service=await ready(net,scratch('rollup-epoch-own-'),keySet('epoch'),'64'),found=new Map<string,StockNativeReceipt>(),{submit,lookup}=net.transport;
  let indexed=false,looked=0;
