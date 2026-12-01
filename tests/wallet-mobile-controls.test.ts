@@ -159,3 +159,10 @@ test('a wallet-announced action takes the sheet only when no user action owns it
  assert.ok(wallet.includes('created.onAction(handle=>{if(current()){actions.current!.track(handle);funds.update();quotes.clear();sheetOwner.announce(handle,handle.title,busyRef.current);}})'));
  assert.doesNotMatch(wallet,/sheetOwner\.watch\(handle,handle\.title\)/);
 });
+
+test('the wallet view has exactly one, visually hidden, h1',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.equal(wallet.match(/<h1\b/g)?.length,1);assert.ok(wallet.includes('<header className="stock-header"><h1 className="visually-hidden">Shielded wallet</h1>'));
+ assert.match(glass,/^\.visually-hidden\{position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/m);
+});

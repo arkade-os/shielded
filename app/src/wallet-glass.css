@@ -20,6 +20,7 @@
  background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .32 0 0 0 0 .27 0 0 0 0 .2 0 0 0 .06 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 .stock-page ::selection{background:var(--gules);color:var(--paper)}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .stock-page .stock-shell{width:min(100% - 48px,720px);gap:24px;padding:28px 0 88px}
 .stock-page .stock-header{align-items:flex-start;border:0;padding:0 4px 4px}
 .stock-page .stock-header>.app-header-status{justify-content:flex-end}
