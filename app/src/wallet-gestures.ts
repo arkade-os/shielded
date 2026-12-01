@@ -219,6 +219,8 @@ export function bindSheetGestures(sheet:HTMLElement,body:HTMLElement,onAction:(a
 export function bindSheetBack(view:Pick<Window,'history'|'addEventListener'|'removeEventListener'>,close:()=>void,key='shieldedSheet'):()=>void {
  let released=false,unbind=()=>{};
  const bind=()=>{
+  // A reload keeps the entry's state, so one already carrying this key is stale and Back would land on it without closing.
+  if(view.history.state?.[key])view.history.replaceState(null,'');
   view.history.pushState({[key]:true},'');
   const back=(event:PopStateEvent)=>{if(!event.state?.[key])close();};
   view.addEventListener('popstate',back);
@@ -231,8 +233,9 @@ export function bindSheetBack(view:Pick<Window,'history'|'addEventListener'|'rem
 }
 const backs=new WeakMap<object,Promise<void>>();
 function sheetBack(view:Pick<Window,'history'|'addEventListener'|'removeEventListener'>){
- // Listening before back(), since a synchronous history dispatches inside it.
- const landed:Promise<void>=new Promise(resolve=>{const once=()=>{view.removeEventListener('popstate',once);if(backs.get(view)===landed)backs.delete(view);resolve();};view.addEventListener('popstate',once);});
+ // Listening before back(), since a synchronous history dispatches inside it. A back whose popstate never comes (a WebView quirk) stops holding later sheets after a second.
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ const landed:Promise<void>=new Promise(resolve=>{const once=()=>{clearTimeout(timer);view.removeEventListener('popstate',once);if(backs.get(view)===landed)backs.delete(view);resolve();};view.addEventListener('popstate',once);timer=setTimeout(once,1000);});
  backs.set(view,landed);view.history.back();
 }
 

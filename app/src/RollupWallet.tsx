@@ -869,6 +869,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   return <li key={item.id}><details><summary><span className={'stock-kind '+(kind?SWATCH[kind]??'arkade':'arkade')}>{label}{name&&<> · {name}</>}{kind==='lightning-receive'&&<> · {status}</>}</span>
     <b className={direction==='own'?undefined:direction}>{maskAmount(amount,balanceHidden)}</b><time>{when(item.createdAt)}</time></summary>
    <dl>
+    {balanceHidden&&<><dt>Amount</dt><dd>{amount}</dd></>}
     <dt>Where</dt><dd>{whereOf(kind,received)}</dd>
     {typeof item.intent?.metadata?.batch==='number'&&<><dt>Batch</dt><dd>#{String(item.intent.metadata.batch)}</dd></>}
     {tx&&<><dt>{tx.kind==='bitcoin'?'Bitcoin transaction':'Transaction'}</dt><dd>{txLink(tx.kind,tx.txid)}</dd></>}
@@ -1002,7 +1003,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
        <section className="stock-security-key"><h4>Full viewing key · sees spends</h4>{showFull?<><Copyable value={wallet.fullViewingKey()}/><p className="stock-muted">Shows every note this wallet received and which ones it spent, so also how much each payment out sent, forever. It cannot spend and cannot freeze your notes. <a className="stock-txlink" href={`/watch#${wallet.fullViewingKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={()=>setShowFull(true)}>Show full viewing key</button>}</section></>:<p className="stock-muted">Viewing access is available when the wallet is ready.</p>}</>}
       {securityView==='clear'&&<><p className="stock-blocked"><strong>This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.</strong> If you have not saved the recovery phrase, you will not be able to recover these funds here.</p>
        <p className="stock-muted">Pending Lightning swaps and payouts may still need their saved recovery records. Finish or recover them before clearing the wallet.</p>
-       {clearNeedsBackup(secret,backedUp,phraseSeen)?<button type="button" className="stock-ghost" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type="button" className="stock-danger" disabled={busy||handleBusy.current||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}
+       {clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type="button" className="stock-ghost" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type="button" className="stock-danger" disabled={busy||handleBusy.current||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}
        {clearError&&<p className="stock-blocked" role="alert">{clearError}</p>}</>}
     {securityView==='details'&&ready&&<><p className="stock-muted">Pool activity: {wallet?.batchCount()??0} batches</p>
     {((wallet?.shieldedNotes().length??0)>0||reserves.some(id=>assetUnits(id)>0n))&&<div className="stock-notes">

@@ -19,7 +19,7 @@ export function WalletSecurityMenu({canReveal,unsaved=false,saved=false,settled,
 }
 
 /** Clearing an unsaved wallet destroys its only copy of the secret, so it waits for a backup or a look at the words. */
-export const clearNeedsBackup=(secret:string,backedUp:boolean,seen:boolean)=>!!secret&&!backedUp&&!seen;
+export const clearNeedsBackup=(hasSecret:boolean,backedUp:boolean,seen:boolean)=>hasSecret&&!backedUp&&!seen;
 
 /** No timed clipboard clear: the page cannot tell what the clipboard holds later, and overwriting it could destroy something copied since. */
 export function WalletPhrase({phrase,onHide,onSaved}:{phrase:string;onHide?:()=>void;onSaved?:()=>void}){
