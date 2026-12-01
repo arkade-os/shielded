@@ -297,7 +297,8 @@ export function passkeyConfirmable(error:unknown):Uint8Array|undefined {
  const e=error as {name?:unknown;cause?:{name?:unknown};credentialId?:unknown}|undefined;
  return e?.name==='PasskeyUnconfirmed'&&e.cause?.name==='PasskeyCancelled'&&e.credentialId instanceof Uint8Array?e.credentialId:undefined;
 }
-/** Finishes that create with one bound prompt. It skips the SDK's create-versus-get PRF comparison, since the create's output is not on the error. */
+/** Finishes that create with one prompt bound to its credential, so it cannot compare this output with the create-time one: PasskeyUnconfirmed does not carry it.
+ * The wallet is keyed to this prompt's output; if a later prompt answers differently, the recovery phrase the wallet shows is the way back. */
 export async function confirmPasskeyPageWallet(storage:PageStorage,o:{rpId:string;credentialId:Uint8Array;wordCount:PasskeyWordCount;client?:WebAuthnClient}){
  if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
  return passkeyWallet(storage,await restorePasskeySeed({rpId:o.rpId,credentialId:o.credentialId,wordCount:o.wordCount,client:o.client}));
