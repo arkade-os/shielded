@@ -766,13 +766,11 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
 
  const submit=()=>{if(quote){if(!quotes.confirmable(quoteContext))return;const dest=to.trim();void run(async()=>{setSent(review&&{review});
   // The sheet and its spinning button stay until the payment exists; until then nothing else shows it started.
-  try{
-   const funds=fundsRef.current;if(!funds||funds.wallet!==wallet)throw new Error('The wallet changed. Review its route again.');
-   const currentCoins=await wallet!.coins();
-   if(!mounted.current||restoring.current||fundsRef.current!==funds)throw new Error('The wallet changed. Review its route again.');
-   return await quotes.send({...quoteContext,revision:funds.watch.update(currentCoins)},quote);
-  }finally{if(mounted.current)setSheetOpen(false);}
- },routeCopy(quote.railId).title,error=>{if(review&&sendShown.current)setSent({review,result:{error:errorText(error),unknown:outcomeUnknown(error)}});}).then(ok=>{if(!ok)return;if(review&&sendShown.current)setSent({review,result:{}});recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);});}};
+  const funds=fundsRef.current;if(!funds||funds.wallet!==wallet)throw new Error('The wallet changed. Review its route again.');
+  const currentCoins=await wallet!.coins();
+  if(!mounted.current||restoring.current||fundsRef.current!==funds)throw new Error('The wallet changed. Review its route again.');
+  const handle=await quotes.send({...quoteContext,revision:funds.watch.update(currentCoins)},quote);if(mounted.current)setSheetOpen(false);return handle;
+ },routeCopy(quote.railId).title,error=>{if(review&&sendShown.current){setSent({review,result:{error:errorText(error),unknown:outcomeUnknown(error)}});sheetOwner.clear();}}).then(ok=>{if(!ok)return;if(review&&sendShown.current){setSent({review,result:{}});sheetOwner.clear();}recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);});}};
  const shownQuote=quote??expiredQuote,review=shownQuote&&paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),asset:assetId?assetText(units!,assetId,sendMeta):undefined}),maxText=sendMax({synced,maxSend,asset:sendAsset,decimals,to});
  const editPayment=()=>{flushSync(()=>{quotes.clear();setQuoteRevision(v=>v+1);});amountNode.current?.focus();};
  const sendVisible=tab==='send'&&(!docked||sheetOpen),shownReview=review??(busy?sent?.review:undefined);sendShown.current=sendVisible;useEffect(()=>{if(!sendVisible)setSent(undefined);},[sendVisible]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);

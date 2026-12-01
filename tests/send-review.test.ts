@@ -176,7 +176,7 @@ test('the result shows only while Send stays open on this payment, and every way
  const wallet=page();
  assert.ok(wallet.includes('catch(error){owner.fail(error);failed?.(error);return false;}'),'the same failure the sheet shows');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
- assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&sendShown.current)setSent({review,result:{error:errorText(error),unknown:outcomeUnknown(error)}});}).then(ok=>{if(!ok)return;if(review&&sendShown.current)setSent({review,result:{}});'));
+ assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&sendShown.current){setSent({review,result:{error:errorText(error),unknown:outcomeUnknown(error)}});sheetOwner.clear();}}).then(ok=>{if(!ok)return;if(review&&sendShown.current){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
  assert.ok(wallet.includes('sendShown.current=sendVisible;useEffect(()=>{if(!sendVisible)setSent(undefined);},[sendVisible]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);'));
  assert.ok(wallet.includes("sendVisible=tab==='send'&&(!docked||sheetOpen)"));
  assert.ok(wallet.includes('shownReview=review??(busy?sent?.review:undefined)'),'the sending state keeps the reviewed rows after the quote is spent');
@@ -236,4 +236,21 @@ test('To is the leg the quoted route pays, not the link that carried it',async()
  const named=paymentReview({railId:'shielded',amount:1,fee:0,total:1},{to:UNIFIED,raw:UNIFIED,name:to=>to===SHROL?'Bob':undefined});
  assert.deepEqual([named.to,named.name],[SHROL,'Bob'],'the contact is looked up by the destination');
  assert.ok(page().includes('paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),'),'the same raw the request carries');
+});
+
+test('on phones the sheet closes only once the payment exists; a failure before that keeps it and its panel',()=>{
+ const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
+ assert.doesNotMatch(submit,/finally\{[^}]*setSheetOpen/,'a throw no longer closes the sheet');
+ assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);if\(mounted\.current\)setSheetOpen\(false\);return handle;/);
+ assert.equal(submit.match(/setSheetOpen\(false\)/g)?.length,1);
+});
+
+test('dismissing the status row removes only what it shows: the failure, never a later action',()=>{
+ const seen:unknown[]=[],sheet=pageSheet(state=>seen.push(state));
+ sheet.begin('Private payment').fail(new Error('The payment changed. Review its route again.'));
+ assert.equal((seen.at(-1) as {error?:string}).error,'The payment changed. Review its route again.');
+ sheet.clear();
+ assert.equal(seen.at(-1),undefined);
+ sheet.begin('Shielding').update(s=>({...s,current:1}));
+ assert.equal((seen.at(-1) as {title:string}).title,'Shielding','a later action shows as before');
 });
