@@ -172,3 +172,8 @@ test('the Settings close button wears the docked sheets\' close ring',()=>{
  assert.match(css(),/\.stock-page \.stock-panel-head button:focus-visible\{outline:2px solid var\(--or-ink\);outline-offset:-4px\}/);
  assert.match(css(),/\.stock-page \.stock-settings>header \.icon-button:focus-visible\{outline:2px solid var\(--or-ink\);outline-offset:-4px\}/);
 });
+
+test('a heading Settings focuses for the reader shows no ring; controls keep theirs',()=>{
+ assert.match(css(),/\.stock-page \.stock-settings h3\[tabindex="-1"\]:focus\{outline:none\}/);
+ assert.doesNotMatch(css(),/stock-security-subview h3:focus-visible\{outline:2px/);
+});
