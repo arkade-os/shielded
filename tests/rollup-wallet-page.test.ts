@@ -366,6 +366,13 @@ test('a scanned or pasted payment code becomes a destination, and a payment link
  assert.deepEqual(payTarget('bitcoin:?lightning=lnbc1x=y'),{to:'lnbc1x=y'});
 });
 
+test('a payment link with a shielded leg pays it privately however it arrives, as the router does with the raw link',()=>{
+ assert.deepEqual(payTarget('bitcoin:?ark=tark1abc&shielded=shrol21abc'),{to:'shrol21abc'});
+ assert.deepEqual(payTarget('arkade:?address=tark1abc&lightning=lnbc1x&shielded=shrol21abc&amount=0.00001'),{to:'shrol21abc',amount:1000});
+ assert.deepEqual(payTarget('arkade:?address=tark1abc&lightning=lnbc1x'),{to:'tark1abc'});
+ assert.deepEqual(payTarget('bitcoin:bc1qexample?lightning=lnbc1x&ark=tark1abc'),{to:'tark1abc'});
+});
+
 test('a payment request opens Send before it fills the destination',()=>{
  const calls:string[]=[];
  const callbacks={docked:true,openPanel:()=>calls.push('panel'),selectTab:()=>calls.push('tab'),fill:()=>calls.push('fill')};

@@ -47,7 +47,7 @@ export function payTarget(raw:string):{to:string;amount?:number;asset?:{assetId:
  const legs=new Map(query.split('&').map(pair=>{const at=pair.indexOf('=');return [(at<0?pair:pair.slice(0,at)).toLowerCase(),unescape(at<0?'':pair.slice(at+1))];}));
  const required=[...legs.keys()].filter(key=>key.startsWith('req-'));
  if(required.length)throw new Error(`This payment link requires ${required.join(', ')}, which this wallet does not support.`);
- const to=legs.get('ark')||(scheme==='arkade'?legs.get('address'):undefined)||legs.get('shielded')||legs.get('lightning')||path;
+ const to=legs.get('shielded')||legs.get('ark')||(scheme==='arkade'?legs.get('address'):undefined)||legs.get('lightning')||path;
  if(!to)throw new Error('This payment link names no destination.');
  const btc=legs.get('amount');
  if(legs.has('assetid')){
