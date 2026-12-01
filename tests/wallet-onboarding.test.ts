@@ -222,7 +222,7 @@ test('the restore step takes the phrase, or a passkey where passkeys work',()=>{
 test('a cancelled second passkey prompt asks for the passkey once more, or a fresh start (G-03)',()=>{
  let confirmed=0,restarted=0;const confirm={onConfirm:()=>{confirmed++;},onStartOver:()=>{restarted++;}},passkey={onCreate:()=>{},onRestore:()=>{}};
  const html=flow({passkey,confirm},[]);
- assert.match(html,/<p class="wallet-onboarding-description" role="status">Use your passkey once more to finish\.<\/p><button class="wallet-onboarding-primary" type="button">Confirm passkey<\/button><button class="wallet-onboarding-secondary" type="button">Start over<\/button>/);
+ assert.match(html,/role="status">Use your passkey once more to finish\.<\/p>[\s\S]*<button class="wallet-onboarding-primary" type="button">Confirm passkey<\/button><button class="wallet-onboarding-secondary" type="button">Start over<\/button>/);
  assert.doesNotMatch(html,/>Create with a passkey<\/button>|Create wallet/);
  flow({passkey,confirm},['Confirm passkey']);flow({passkey,confirm},['Start over']);
  assert.equal(confirmed,1);assert.equal(restarted,1);
@@ -271,4 +271,26 @@ test('a step change takes focus to the step heading, and Back returns it to the 
  assert.match(html,/data-opens="restore"[^>]*>I already have a wallet</);assert.match(html,/data-opens="passkey"[^>]*>Use a passkey instead</);
  assert.doesNotMatch(flow({},['I already have a wallet']),/<textarea[^>]*autofocus/i,'the heading takes focus, not the field');
  assert.match(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),/\.wallet-onboarding-content h1:focus \{outline:none\}/);
+});
+
+const LEFT_OVER='The passkey you just made is not used by a wallet. You can delete it where your passkeys are kept.';
+test('the confirm view is one screen: the passkey heading, its sentence, two buttons and no Back (G-03)',()=>{
+ const html=render({passkey:{onCreate:()=>{},onRestore:()=>{}},confirm:{onConfirm:()=>{},onStartOver:()=>{}}});
+ assert.match(html,/<h1 id="[^"]+" tabindex="-1"><span>Create with a passkey<\/span><\/h1><p class="wallet-onboarding-description" role="status">Use your passkey once more to finish\.<\/p>/);
+ assert.match(html,/<div class="wallet-onboarding-actions"><button class="wallet-onboarding-primary" type="button">Confirm passkey<\/button><button class="wallet-onboarding-secondary" type="button">Start over<\/button><\/div>/);
+ assert.doesNotMatch(html,/wallet-onboarding-back|wallet-onboarding-art|Your bitcoin|Anyone who can use it/);
+});
+
+test('Start over says the passkey just made is unused, until the next action',()=>{
+ const live:Partial<WalletOnboardingProps>={passkey:{onCreate:()=>{},onRestore:()=>{}},confirm:{onConfirm:()=>{},onStartOver:()=>{live.confirm=undefined;}}};
+ const drive=(clicks:string[])=>{let step=0;const seen:string[]=[];
+  function Capture(){const [,bump]=useReducer((n:number)=>n+1,0);const view=WalletOnboarding({...defaults,...live});const label=clicks[step++];if(label){collect(view)[label]!();bump();}return view;}
+  const html=renderToStaticMarkup(createElement(Capture));seen.push(html);assert.equal(step,clicks.length+1);return html;};
+ const after=drive(['Start over']);
+ assert.ok(after.includes(`<p class="wallet-onboarding-description" role="status">${LEFT_OVER}</p>`));assert.match(after,/>Create wallet<\/button>/);
+ live.confirm={onConfirm:()=>{},onStartOver:()=>{live.confirm=undefined;}};
+ for(const next of ['Create wallet','I already have a wallet','Use a passkey instead']){
+  live.confirm={onConfirm:()=>{},onStartOver:()=>{live.confirm=undefined;}};
+  assert.ok(!drive(['Start over',next]).includes(LEFT_OVER),next);
+ }
 });
