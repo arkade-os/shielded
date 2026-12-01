@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import express from 'express';
+import {securityHeaders,securityHeadersMiddleware} from '../src/security-headers.ts';
 import {serveWeb} from '../src/web.ts';
 
 test('the web app is served with the cache rules the app cache relies on',async t=>{
@@ -60,4 +61,31 @@ test('the asset links delegate passkeys to the release-signed app, whose certifi
   assert.deepEqual([response.status,response.headers.get('content-type'),response.headers.get('cache-control')],[200,'application/json','public, max-age=3600'],method);
   if(method==='GET')assert.equal(await response.text(),`[{"relation":["delegate_permission/common.handle_all_urls","delegate_permission/common.get_login_creds"],"target":{"namespace":"android_app","package_name":"io.arkade.shielded","sha256_cert_fingerprints":["${fingerprint}"]}}]`);
  }
+});
+
+test('documents, built files, the worker and API answers all carry the security headers',async t=>{
+ const expected={
+  'content-security-policy':"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: wss:; manifest-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",
+  'x-content-type-options':'nosniff','referrer-policy':'no-referrer','cross-origin-opener-policy':'same-origin','x-frame-options':'DENY',
+  'permissions-policy':'camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=(), hid=(), midi=(), display-capture=()',
+  'strict-transport-security':'max-age=86400',
+ };
+ assert.deepEqual(Object.fromEntries(Object.entries(securityHeaders()).map(([name,value])=>[name.toLowerCase(),value])),expected);
+ const web=mkdtempSync(join(tmpdir(),'shielded-web-')),data=mkdtempSync(join(tmpdir(),'shielded-data-')),app=express();
+ mkdirSync(join(web,'assets'));
+ for(const [file,body] of [['index.html','<title>shell</title>'],['sw.js','// worker'],['assets/a.js','// asset']])writeFileSync(join(web,file),body);
+ app.use(securityHeadersMiddleware);app.get('/api/rollup/status',(_req,res)=>res.json({ok:true}));serveWeb(app,web,data);
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+ t.after(()=>{server.close();rmSync(web,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});});
+ for(const path of ['/wallet','/assets/a.js','/sw.js','/api/rollup/status']){
+  const response=await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`);
+  assert.equal(response.status,200,path);
+  assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name=>[name,response.headers.get(name)])),expected,path);
+ }
+});
+
+test('the server mounts the security headers globally, before any route or router',()=>{
+ const server=readFileSync('src/server.ts','utf8'),mount=server.indexOf('app.use(compression());app.use(securityHeadersMiddleware);');
+ assert.ok(mount>=0,'src/server.ts mounts the headers right after compression()');
+ for(const route of ['app.get(',"app.use('/api"])assert.ok(server.indexOf(route)>mount,`before the first ${route}`);
 });

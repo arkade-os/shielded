@@ -1,12 +1,15 @@
 const APP_CACHE=__APP_CACHE__;
-// appCache() in vite.config.ts fills in line 1 with this build's files, version, force flag and index.html hash.
+// appCache() in vite.config.ts fills in line 1 with this build's files, version, force flag, index.html hash and expected headers.
 const SHELL=`shielded-shell-${APP_CACHE.version}`,PROVING='shielded-proving',ROUTES=['/wallet','/claim','/verify','/watch'],PUBLIC_ROUTES=['/','/download','/index.html'];
 // Built files have one copy each; crossorigin scripts send Origin, so a Vary: Origin answer would never match the precache.
 // A failing CacheStorage falls back to the network: recovering by clearing site data would also wipe the wallet secret.
 const cacheFirst=(request,key=request)=>caches.open(SHELL).then(cache=>cache.match(key,{ignoreVary:true})).catch(()=>{}).then(hit=>hit??fetch(request));
 // index.html is the one file not named for its content: an HTTP-cached or other build's copy fails the hash, so the install fails and is retried later.
 const precache=file=>file==='/index.html'?new Request(file,{cache:'no-cache',integrity:APP_CACHE.integrity}):file;
-self.addEventListener('install',event=>{event.waitUntil(caches.open(SHELL).then(cache=>cache.addAll(APP_CACHE.files.map(precache))));if(APP_CACHE.force)self.skipWaiting();});
+// A rolling deploy can answer from a container still sending the previous headers over the same body; that copy fails too, unless forced. HSTS is left out: a cached response never applies it and an edge may rewrite it.
+const unexpected=response=>Object.entries(APP_CACHE.headers).find(([name,value])=>name!=='Strict-Transport-Security'&&response?.headers.get(name)!==value);
+const checked=cache=>APP_CACHE.force?undefined:cache.match('/index.html',{ignoreVary:true}).then(index=>{const wrong=unexpected(index);if(wrong)return caches.delete(SHELL).then(()=>{throw new TypeError(`/index.html lacks this build's ${wrong[0]}`);});});
+self.addEventListener('install',event=>{event.waitUntil(caches.open(SHELL).then(cache=>cache.addAll(APP_CACHE.files.map(precache)).then(()=>checked(cache))));if(APP_CACHE.force)self.skipWaiting();});
 // A page that crashed early never attached its controllerchange listener, so a forced build reloads its tabs itself; the query is there because a fragment URL navigated to itself can be a same-document scroll, not a reload.
 // Not awaited: the new page's fetch waits for this activation to finish, so awaiting navigate() here stalls it.
 self.addEventListener('activate',event=>event.waitUntil(caches.keys()
