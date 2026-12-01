@@ -47,7 +47,8 @@ test('the private boot never loads the swap package, whose Nostr module captures
 test('a private wallet offers no Bitcoin or renewal action its transport cannot carry, and Lightning only as its server carries it',()=>{
  const wallet=read('app/src/RollupWallet.tsx');
  assert.match(wallet,PREDICATES);
- assert.ok(wallet.includes(`placeholder={lightningOn?'shrol21…, tark1…, a Lightning invoice or address':'shrol21… or tark1…'}`));
+ assert.ok(wallet.includes(`placeholder={lightningOn?'Address or invoice':'shrol21… or tark1…'}`),'an invoice is offered only where Lightning runs, in a placeholder short enough for 390px');
+ assert.match(read('app/src/wallet-glass.css'),/\.stock-page \.stock-card input::placeholder,\.stock-page \.stock-card textarea::placeholder\{color:var\(--slate\)\}/,'5.6:1 on the field');
  assert.ok(wallet.includes(`{batchStreams?' A Bitcoin address leaves the pool`));
  assert.ok(wallet.includes(`{!lightningOn?' This server does not carry Lightning payments over private networking yet.'`));
  assert.ok(wallet.includes(`{lightningOn&&to.trim()&&`));
