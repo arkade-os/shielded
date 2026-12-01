@@ -660,12 +660,12 @@ test('following the operator\'s own batch before the network shows it leaves the
 
 const gaveUp=(warn:{mock:{calls:{arguments:unknown[]}[]}},txid:string)=>warn.mock.calls.filter(c=>String(c.arguments[0]).includes(txid)).length;
 
-test('past the own-follow grace, a follow of the operator\'s own batch the network never confirms goes through as on main, once warned, and batching resumes',async t=>{
- const {w,op,net}=await lostAnswer(t,false),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0),landed=Date.now()-OWN_FOLLOW_GRACE_MS;
+test('past the own-follow grace, a follow of the operator\'s own batch the network never confirms is followed with the plan\'s own slots, once warned, and batching resumes',async t=>{
+ const {w,op,net,mine,expected}=await lostAnswer(t,false),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0),landed=Date.now()-OWN_FOLLOW_GRACE_MS;
  await assert.rejects(op.follow({...landedTx(w,0),at:landed+5000}),/own batch 0/,'inside the grace');
  assert.equal(op.status().pending?.stage,'submitted');
  assert.deepEqual(await op.follow({...landedTx(w,0),at:landed-1}),{batch:0,txid:tx.id});
- assert.deepEqual([op.status().pending,chainOnly(recordAt(w,0)),stateAt(op),gaveUp(warn,tx.id)],[undefined,true,headAt(op),1]);
+ assert.deepEqual([op.status().pending,body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id)],[undefined,body(expected),true,headAt(op),1]);
  net.indexed=true;await queue(op);assert.match(await blocked(op),/proxy timeout/);
  assert.equal(await landsAs(op),1,'built, sent and settled on the followed head');
 });
@@ -676,12 +676,20 @@ test('past the own-follow grace, a follow of the operator\'s own batch the netwo
  assert.deepEqual([body(recordAt(w,0)),gaveUp(warn,tx.id)],[body(expected),0]);
 });
 
-test('past the own-follow grace, a kept plan the network never confirms is given up once warned, and the next batch is built',async t=>{
- const {w,op,net}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0);
+test('past the own-follow grace, a kept plan the network never confirms is followed with its own slots, once warned, and the next batch is built',async t=>{
+ const {w,op,net,mine,expected}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0);
  assert.deepEqual(await op.follow({...landedTx(w,0),at:net.clock-OWN_FOLLOW_GRACE_MS-1}),{batch:0,txid:tx.id});
- assert.deepEqual([chainOnly(recordAt(w,0)),stateAt(op),gaveUp(warn,tx.id)],[true,headAt(op),1]);
+ assert.deepEqual([body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id)],[body(expected),true,headAt(op),1]);
  await queue(op);assert.match(await blocked(op),/already knows/);
  assert.deepEqual([op.status().pending,kept(w)],[{id:'batch-1',stage:'submitted'},0]);
+});
+
+test('past the own-follow grace, a kept plan whose slots do not verify falls back to the posted slots, and the warning says so',async t=>{
+ const {w,op,net}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0),path=join(w.dir,'abandoned',`${tx.id}.json`),plan=JSON.parse(readFileSync(path,'utf8'));
+ plan.record.slots[0].ctDigest='7';writeFileSync(path,JSON.stringify(plan));
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:net.clock-OWN_FOLLOW_GRACE_MS-1}),{batch:0,txid:tx.id});
+ assert.deepEqual([chainOnly(recordAt(w,0)),stateAt(op),gaveUp(warn,tx.id)],[true,headAt(op),1]);
+ assert.match(String(warn.mock.calls.find(c=>String(c.arguments[0]).includes(tx.id))!.arguments[0]),/do not verify.*Slot 0 does not match the statement/);
 });
 
 test('past the own-follow grace, a kept plan the network does confirm is still adopted',async t=>{

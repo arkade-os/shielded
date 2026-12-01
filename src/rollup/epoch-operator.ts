@@ -430,13 +430,16 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
 
  // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read; it is read again each tick, as the error may pass.
  const warned=new Set<string>();
+ const readKept=(name:string)=>{
+  try{const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;return {plan,head:headOf(plan)};}
+  catch(error){if(!warned.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);warned.add(name);return undefined;}
+ };
  /** With `txid`, false says this call could not read that plan. */
  const adopt=async(txid?:string):Promise<RollupTick|false>=>{
   for(const name of txid?[`${txid}.json`]:readdirSync(kept).filter(name=>/^[0-9a-f]{64}\.json$/.test(name))){
-   let plan:RollupEpochPlan,head:{txid:string;vout:number};
-   try{plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;head=headOf(plan);}
-   catch(error){if(!warned.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);warned.add(name);if(txid)return false;continue;}
-   const archive=journal.status().archive;
+   const read=readKept(name);
+   if(!read){if(txid)return false;continue;}
+   const {plan,head}=read,archive=journal.status().archive;
    if(head.txid!==archive.head.txid||head.vout!==archive.head.vout){rmSync(join(kept,name));continue;}
    if(!await o.transport.lookup(plan.request))continue;
    const outcome=await journal.submit('batch-'+archive.batches,plan);
@@ -457,29 +460,32 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   follow:async(external:{tx:Transaction;checkpoints:Transaction[];slots?:FollowedSlot[];at:number;reserveAmount?:string}):Promise<{batch:number;txid:string}>=>{
    if(busy)throw new Error('The operator is busy; try again.');busy=true;
    try{
-    const {tx,slots}=external,facts=readEpochBatchTx(tx,o.leaves),[head,second]=spentCoins(tx,external.checkpoints);
-    let archive=journal.status().archive;
+    const {tx}=external,facts=readEpochBatchTx(tx,o.leaves),[head,second]=spentCoins(tx,external.checkpoints);
+    let archive=journal.status().archive,slots=external.slots;
     if(head!.txid!==archive.head.txid||head!.vout!==archive.head.vout)throw new Error(`Transaction ${tx.id} spends ${head!.txid}:${head!.vout}, not this pool's head.`);
-    if(slots){
+    const check=(list:FollowedSlot[])=>{
      const m=EPOCH_NULLIFIERS[facts.kind];
-     if(slots.length!==facts.publics.length)throw new Error('The record has the wrong number of slots.');
-     if(slots.some(s=>s.nullifiers.length!==m))throw new Error(`Every slot of a ${facts.kind} batch spends ${m===2?'two notes':'one note'}.`);
-     slots.forEach((s,i)=>{
+     if(list.length!==facts.publics.length)throw new Error('The record has the wrong number of slots.');
+     if(list.some(s=>s.nullifiers.length!==m))throw new Error(`Every slot of a ${facts.kind} batch spends ${m===2?'two notes':'one note'}.`);
+     list.forEach((s,i)=>{
       if(statementOf(o.hash,{domain:ROLLUP_DOMAIN,...slotOf(s),root:BigInt(s.anchor)})!==facts.publics[i]![0])throw new Error(`Slot ${i} does not match the statement the transaction carries.`);
       if(s.ciphertext&&ctDigestOf(hex.decode(s.ciphertext))!==BigInt(s.ctDigest))throw new Error(`Slot ${i}'s note record does not match its digest.`);
      });
-    }
-    const waitOrGiveUp=(plan:string,until:string)=>{
-     if(now()-external.at<=OWN_FOLLOW_GRACE_MS)throw new Error(`Transaction ${tx.id} is this operator's ${plan} batch ${archive.batches}; ${until} once the network shows it.`);
-     console.warn(`[rollup] Transaction ${tx.id} landed over ${OWN_FOLLOW_GRACE_MS/60_000} minutes ago and the network still does not confirm this operator's ${plan} plan for batch ${archive.batches}; giving up that plan's note records and following the transaction as posted.`);
+    };
+    if(slots)check(slots);
+    let givenUp:{kind:string;plan:()=>RollupEpochPlan|undefined}|undefined;
+    const waitOrGiveUp=(kind:string,until:string,plan:()=>RollupEpochPlan|undefined)=>{
+     if(now()-external.at<=OWN_FOLLOW_GRACE_MS)throw new Error(`Transaction ${tx.id} is this operator's ${kind} batch ${archive.batches}; ${until} once the network shows it.`);
+     givenUp={kind,plan};
     };
     if(journal.status().pending){
-     if(Transaction.fromPSBT(base64.decode(journal.pendingPlan()!.request.arkTx)).id===tx.id){
+     const plan=journal.pendingPlan()!;
+     if(Transaction.fromPSBT(base64.decode(plan.request.arkTx)).id===tx.id){
       // Only the plan holds this batch's note records. Without `sent`, reconcile cannot abandon a plan whose transaction landed.
       const was=sent;let r:{receipt?:StockNativeReceipt}={};sent=undefined;
       try{r=await journal.reconcile() as {receipt?:StockNativeReceipt};}finally{if(!r.receipt)sent=was;}
       if(r.receipt){inflight=[];inflightPadding=[];return {batch:archive.batches,txid:r.receipt.txid};}
-      waitOrGiveUp('own','it settles from its plan');
+      waitOrGiveUp('own','it settles from its plan',()=>plan);
      }
      journal.discard();sent=undefined;
      if(state.batchCount>archive.batches)state.undoLast();
@@ -488,7 +494,20 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
     if(existsSync(join(kept,`${tx.id}.json`))){
      const adopted=await adopt(tx.id);
      if(adopted&&'txid' in adopted)return {batch:adopted.batch,txid:adopted.txid};
-     if(adopted!==false)waitOrGiveUp('abandoned','it is adopted from its kept plan');
+     if(adopted!==false)waitOrGiveUp('abandoned','it is adopted from its kept plan',()=>readKept(`${tx.id}.json`)?.plan);
+    }
+    if(givenUp){
+     // The plan's slots are this transaction's own, but they are verified as posted slots are, against the chain, before any is kept.
+     let why='it cannot be read';
+     try{
+      const own=givenUp.plan()?.record.slots;
+      if(own){check(own);if(facts.kind==='recover')for(const s of own)if(s.origin!==undefined)preload(s.origin);
+       const replica=state.clone(),replay=replica.apply(facts.kind,own.map(slotOf));
+       if(replica.commitment()!==facts.commitment||replay.daRoot!==facts.daRoot)throw new Error('The record does not match the state the transaction committed to.');
+       slots=own;why='';}
+     }catch(error){why=(error as Error).message;}
+     console.warn(`[rollup] Transaction ${tx.id} landed over ${OWN_FOLLOW_GRACE_MS/60_000} minutes ago and the network still does not confirm this operator's ${givenUp.kind} plan for batch ${archive.batches}; `+
+      (why?`the plan's slots do not verify (${why}), so it is followed ${external.slots?'with the posted slots':'chain-only'} and that plan's note records are given up.`:'it is followed with the plan\'s own slots.'));
     }
     if(facts.kind==='recover')for(const s of slots??[])if(s.origin!==undefined)preload(s.origin,' (restore it, or follow this batch chain-only, without slots)');
     const replica=state.clone();
