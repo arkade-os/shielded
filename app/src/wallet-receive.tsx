@@ -39,6 +39,9 @@ const LABELS:Record<ReceivePayload,string>={unified:'Unified address',shielded:'
 const short=(value:string)=>value.length>48?`${value.slice(0,20)}…${value.slice(-12)}`:value;
 
 export const receiveAmount=(amount:string):bigint|undefined=>/^[1-9]\d{0,9}$/.test(amount)?BigInt(amount):undefined;
+export const SATS_AMOUNT_ERROR='Enter a whole number from 1 to 9,999,999,999 sats, without leading zeros.';
+// Grouping only in threes, so a decimal comma ("1,5") is refused rather than read as 15.
+export const sendAmount=(text:string)=>{const typed=text.trim();return receiveAmount(/^\d{1,3}([,   ])\d{3}(?:\1\d{3})*$/.test(typed)?typed.replace(/\D/g,''):typed);};
 export function invoiceRequestAmount(amount:string,bounds:InvoiceBounds|undefined):bigint|undefined{
  const sats=receiveAmount(amount);
  return sats!==undefined&&bounds&&invoiceInRange(bounds,sats)?sats:undefined;
@@ -130,7 +133,7 @@ export function ReceivePortal({active=true,unified=true,mode,payload,onModeChang
    <label className="receive-amount-field">Exact amount<input ref={focusIfAsked} inputMode={asset?.decimals?'decimal':'numeric'} aria-label={`Receive amount in ${unit}`} aria-invalid={invalidAmount||undefined} aria-describedby={invalidAmount?'receive-amount-error':undefined} placeholder={`Amount in ${unit}`} value={amount??''} onChange={event=>onAmount(event.target.value)}/></label>
    <span className="receive-amount-unit" aria-hidden="true">{unit}</span>
    <button type="button" className="icon-button receive-amount-remove" aria-label="Remove amount" onClick={()=>{focusNext.current=true;setAmountOpen(false);onAmount('');}}><Icon name="close" size={16}/></button>
-   {invalidAmount&&<p id="receive-amount-error" className="receive-amount-error" role="alert">{asset?assetAmountError(asset.decimals,unit):'Enter a whole number from 1 to 9,999,999,999 sats, without leading zeros.'}</p>}
+   {invalidAmount&&<p id="receive-amount-error" className="receive-amount-error" role="alert">{asset?assetAmountError(asset.decimals,unit):SATS_AMOUNT_ERROR}</p>}
   </div>:<div className="receive-details receive-amount"><button ref={focusIfAsked} type="button" className="receive-amount-toggle" onClick={()=>{focusNext.current=true;setAmountOpen(true);}}>Request an exact amount</button></div>)}
   <GlassRefraction target={lens} active={active} radius={999} bezel={9} strength={14}/>
  </section>;

@@ -229,3 +229,21 @@ test('asset request QRs roundtrip through the payment decoder',()=>{
   assert.equal(parseAssetAmount(target.asset!.amount!,decimals),parseAssetAmount(amount,decimals));
  }
 });
+
+test('Send keeps what was typed and reads sats by Receive\'s rule, accepting only digit grouping as extra',async()=>{
+ const {sendAmount}=await import('../app/src/wallet-receive.tsx');
+ for(const [typed,sats] of [['1000',1000n],['1,000',1000n],['1 000',1000n],[' 12 ',12n],['1,234,567',1234567n]] as const)assert.equal(sendAmount(typed),sats,typed);
+ for(const typed of ['0.5','1.5','0','-1','+1','12abc','1,5','10,00','0,500','1e3','12345678901234567890',''])assert.equal(sendAmount(typed),undefined,typed);
+});
+
+test('the Send amount field keeps raw text, ties its error to the field, and every sats reader goes through the parsed value',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes(`onChange={e=>setAmount(e.target.value)}`),'nothing typed is dropped');
+ assert.doesNotMatch(wallet,/setAmount\([^)]*replace\(/);
+ assert.ok(wallet.includes('sendSats=assetId?undefined:sendAmount(amount)'));
+ assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined)'),'an invalid amount blocks the quote, the button and the claim link');
+ assert.ok(wallet.includes('{amount:Number(sendSats)}')&&wallet.includes('wallet!.mintLink(assetId?units!:sendSats!,assetId||undefined)'));
+ assert.doesNotMatch(wallet,/Number\(amount\)|BigInt\(amount\)/);
+ assert.match(wallet,/aria-invalid=\{!!amountError\|\|undefined\} aria-describedby=\{amountError\?'stock-amount-error':undefined\}/);
+ assert.match(wallet,/\{amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">\{amountError\}<\/p>\}/);
+});

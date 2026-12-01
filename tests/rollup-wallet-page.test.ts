@@ -269,7 +269,7 @@ test('an asset send reads display units, keys its quote on the atomic units, and
  assert.ok(wallet.includes('recipientError=assetRecipientError(sendAsset,to)'));
  assert.ok(form.includes('{recipientError&&<p className="stock-blocked" role="alert">{recipientError}</p>}'));
  assert.ok(form.includes('{!to.trim()&&sendAsset?.shielded!==0n&&<button type="button" className="stock-ghost"'),'no claim link for units outside the pool');
- assert.ok(wallet.includes('wallet!.mintLink(assetId?units!:BigInt(amount),assetId||undefined)'));
+ assert.ok(wallet.includes('wallet!.mintLink(assetId?units!:sendSats!,assetId||undefined)'));
  for(const hook of [`useEffect(()=>{if(assetId&&!sendAsset){setAssetId('');setAmount('');}},[assetId,!!sendAsset]);`,`if(id===assetId&&was!==decimals)setAmount('');`])assert.ok(wallet.includes(hook)&&wallet.indexOf(hook)<early,hook);
 });
 

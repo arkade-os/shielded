@@ -39,7 +39,7 @@ import {AppUpdateNotice} from './AppUpdates.tsx';
 import {CopyButton,Icon,WalletBalanceNotice} from './components.tsx';
 import {ActivityLink,REVEAL_LINE,TxSheet,explorerUrl,txOf,when,type TxKind,type TxView} from './tx-details.tsx';
 import {QrCode,Scanner} from './wallet-qr.tsx';
-import {ReceivePortal,amountQrValue,keptInvoice,needsInvoice,receiveAmount,invoiceRequestAmount,typedAmount,type ReceiveMode} from './wallet-receive.tsx';
+import {ReceivePortal,SATS_AMOUNT_ERROR,amountQrValue,keptInvoice,needsInvoice,receiveAmount,sendAmount,invoiceRequestAmount,typedAmount,type ReceiveMode} from './wallet-receive.tsx';
 import {LightningRecoveryQuote} from './lightning-recovery.tsx';
 import {Soundbar,soundbarItem,useMedia} from './wallet-soundbar.tsx';
 import {CONTACTS_KEY,RECENTS_KEY,RECENTS_ON_KEY,contactAddressError,contactNameOf,contactNames,readContacts,readRecents,recentsOn,recordRecent} from './wallet-contacts.ts';
@@ -621,7 +621,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const claimNow=async()=>{if(await run(()=>wallet!.claimLink(claim),claimView&&'mine' in claimView&&claimView.mine?'Taking back a link':'Claiming a link'))leaveClaim();else setClaimRead(n=>n+1);};
  const mintLink=async()=>{
   const before=new Set(wallet?.links().map(l=>l.key));
-  if(await run(()=>wallet!.mintLink(assetId?units!:BigInt(amount),assetId||undefined),'Creating a claim link'))setMinted(wallet!.links().find(l=>!before.has(l.key))?.token??'');
+  if(await run(()=>wallet!.mintLink(assetId?units!:sendSats!,assetId||undefined),'Creating a claim link'))setMinted(wallet!.links().find(l=>!before.has(l.key))?.token??'');
  };
  const links=wallet?.links()??[],mintedLink=links.find(l=>l.token===minted),claimProblem=claim?claimTokenError(claim):'';
 
@@ -638,7 +638,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const requestOptions=requestIds.map(id=>{const meta=metadata?.get(id);return {id,label:`${assetTitle(id,meta)} · ${UNVERIFIED}`,unit:markedUnit(meta),decimals:meta?.decimals??0};});
  // A tab switch or a lost holding changes the unit without a pick: amountNow hides the old digits in that render, and this then drops them.
  useEffect(()=>{setLnAmount('');},[requestAsset,requestMeta?.decimals]);
- const sendAsset=held.find(h=>h.assetId===assetId),sendMeta=assetId?metadata?.get(assetId):undefined,decimals=sendMeta?.decimals??0,units=assetId?parseAssetAmount(amount,decimals):undefined,recipientError=assetRecipientError(sendAsset,to),holdingsKnown=!!wallet&&coinsRead,sendBlocked=!!pendingLink||(!!assetId&&(!sendAsset||units===undefined));
+ const sendAsset=held.find(h=>h.assetId===assetId),sendMeta=assetId?metadata?.get(assetId):undefined,decimals=sendMeta?.decimals??0,units=assetId?parseAssetAmount(amount,decimals):undefined,sendSats=assetId?undefined:sendAmount(amount),recipientError=assetRecipientError(sendAsset,to),holdingsKnown=!!wallet&&coinsRead,sendBlocked=!!pendingLink||(!!assetId&&(!sendAsset||units===undefined))||(!assetId&&!!amount&&sendSats===undefined);
  // The picker lists only held assets, so one sent away falls back to Bitcoin; details arriving rescale typed digits by 10^decimals, so they go.
  useEffect(()=>{if(assetId&&!sendAsset){setAssetId('');setAmount('');}},[assetId,!!sendAsset]);
  const amountScale=useRef<[string,number]>(['',0]);
@@ -654,7 +654,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(!wallet||tab!=='send'||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||busyRef.current||restoring.current||quoting)return;
   const funds=fundsRef.current;if(funds?.wallet!==wallet)return;
   quotes.load({...quoteContext,revision:funds.watch.update()},()=>{
-   const request:PaymentRequest={raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrier||DUST),assets:[{assetId,amount:units!}]}:amount&&!invoiceCarriesAmount(to)?{amount:Number(amount)}:{})};
+   const request:PaymentRequest={raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrier||DUST),assets:[{assetId,amount:units!}]}:sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{})};
    return pageQuoteRoute(()=>wallet.router().route(request),()=>startingRef.current);
   });
  };
@@ -667,7 +667,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const fundingFee=fee?[feeLine,feePaused&&PAUSED_LINE,wallet&&nextPlan?.kind==='btc'?depositFeeAmountLine(wallet.depositFeeOnPlan(nextPlan),nextPlan.amount):'',depositFeeOutsideLine(coins.filter(c=>!wallet?.isPoolPayout(c)),fee,Date.now(),SHIELD_FLOOR_MS)].filter(Boolean).join(' '):'';
  useEffect(()=>{if(feePaused)setFeeConfirmed(false);},[!!feePaused]);
  const requestedAmount=receiveAmount(amountNow),invoiceAmount=invoiceRequestAmount(amountNow,lnBounds);
- const ready=pool?.phase==='ready'&&!!secret,connectionProblem=ready?startupError||refreshError:'',unit=assetId?markedUnit(sendMeta):'sats',lnOutside=requestedAmount!==undefined&&!!lnBounds&&!invoiceInRange(lnBounds,requestedAmount);
+ const ready=pool?.phase==='ready'&&!!secret,connectionProblem=ready?startupError||refreshError:'',unit=assetId?markedUnit(sendMeta):'sats',amountError=!amount?'':assetId?units===undefined?assetAmountError(decimals,unit):'':sendSats===undefined?SATS_AMOUNT_ERROR:'',lnOutside=requestedAmount!==undefined&&!!lnBounds&&!invoiceInRange(lnBounds,requestedAmount);
  const receiveOpen=tab==='receive'&&(!docked||sheetOpen)&&viewActive&&!suspended;
  const walletBusy=busy||handleBusy.current||!!actions.current?.busy;
  // Reconnect shuts the wallet down, so like the old balance-card retry it waits out a payment or exit in flight.
@@ -942,8 +942,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
       <button type="button" className="icon-button" aria-label="Scan a payment code" disabled={suspended||!viewActive||!pageVisible||hidden} onClick={()=>{if(!suspended&&viewActive&&pageVisible&&!hidden){onScannerIntentChange?.(true);setScanning(true);}}}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label="Paste" onClick={()=>void paste()}><Icon name="paste"/></button><ContactPicker contacts={contacts} recents={recents} onPick={address=>{setTo(address);setCodeError('');setPendingLink(undefined);}}/></div>
      {codeError&&<p className="stock-blocked" role="alert">{codeError}</p>}
      {recipientError&&<p className="stock-blocked" role="alert">{recipientError}</p>}
-     <label>Amount ({unit})<input inputMode={decimals>0?'decimal':'numeric'} value={amount} placeholder={invoiceCarriesAmount(to)?'From the invoice':undefined} onChange={e=>setAmount(assetId?e.target.value:e.target.value.replace(/\D/g,''))}/></label>
-     {assetId&&amount&&units===undefined&&<p className="stock-blocked" role="alert">{assetAmountError(decimals,unit)}</p>}
+     <label>Amount ({unit})<input name="amount" inputMode={decimals>0?'decimal':'numeric'} value={amount} placeholder={invoiceCarriesAmount(to)?'From the invoice':undefined} aria-invalid={!!amountError||undefined} aria-describedby={amountError?'stock-amount-error':undefined} onChange={e=>setAmount(e.target.value)}/></label>
+     {amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">{amountError}</p>}
      {arkAssetRecipient&&<label>Sats with it<input inputMode="numeric" value={withSats} placeholder={String(DUST)} onChange={e=>setWithSats(e.target.value.replace(/\D/g,''))}/></label>}
       <p className="stock-muted">{synced?<>{sendAsset?.shielded===0n?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):sendLimitLine(maxSend,unit,sendCapped,decimals)}{sendCapped&&<> <button type="button" className="stock-textlink" disabled={walletBusy} onClick={()=>void run(()=>wallet!.merge(sendField,3),'Merging two notes')}>Combine notes</button></>}</>:'Syncing your wallet…'}</p>
      <details className="stock-more"><summary>Where each kind of payment goes</summary><p className="stock-muted">A shielded address pays privately inside the pool. An Arkade address leaves the pool, and the amount and destination become public.{batchStreams?' A Bitcoin address leaves the pool through a fresh key used only for that payment, so it is not linked to your deposit address.':' Private networking does not carry Bitcoin payments yet.'}{!lightningOn?' This server does not carry Lightning payments over private networking yet.':PRIVATE?` Lightning funds its swap directly from one pool note. With private networking on, it pays invoices and Lightning addresses at ${new URL(LNURL_BASE).host}, not addresses at other services yet.`:' Lightning funds its swap directly from one pool note.'} A claim link pays whoever opens it first.</p>{lightningOn&&to.trim()&&<p className="stock-muted">Get quote contacts the payment service for Lightning invoices and addresses. It shares the invoice or address and amount; payment happens after you confirm the quote.</p>}</details>
