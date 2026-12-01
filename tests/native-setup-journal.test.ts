@@ -116,5 +116,5 @@ test('only an empty vault under a wallet marker gets the lost-vault verdict; a v
  const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
  assert.match(native,/const \{pending,lost\}=nativeVaultState\(localStorage,secret,!!read\.locked\);setSetupIntent\(pending\);/);
  assert.match(native,/if\(lost!==undefined&&!resume\)\{connectionPending\.current=false;setupAllowed\.current=true;setSetup\(true\);setLost\(lost\);return;\}/);
- assert.match(native,/lost=\{lost===undefined\?undefined:\{detail:lost,onErase:\(\)=>\{void clearWallet\(\)\.catch\(\(\)=>\{\}\);\}\}\}/);
+ assert.match(native,/lost=\{lost===undefined\?undefined:\{detail:lost,onErase:\(\)=>\{void clearWallet\(\)\.catch\(fail\);\}\}\}/,'every refused or failed erase reaches the error line');
 });

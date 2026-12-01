@@ -137,6 +137,9 @@ test('a native wallet whose vault lost its key offers Try again, restore and era
  assert.match(erasing,/<button class="wallet-onboarding-primary" type="button" autofocus="">Keep wallet data<\/button>/,'a second Enter keeps the data');
  assert.match(flow(props,['Erase this device’s wallet data','Keep wallet data']),/>Try again<\/button>/);assert.equal(erased,0);
  flow(props,['Erase this device’s wallet data','Erase wallet data']);assert.equal(erased,1);assert.equal(retried,1);
+ const refused='Wait for the current wallet operation to finish before clearing it.';
+ const after=flow({...props,error:refused},['Erase this device’s wallet data','Erase wallet data']);
+ assert.ok(after.includes(`role="alert">${refused}</p>`));assert.match(after,/>Try again<\/button>/,'an erase that did not run returns to the lost view with its reason');
 });
 
 test('a vault that still holds a secret beside an unsettled setup record keeps its message and offers only the retry',()=>{
