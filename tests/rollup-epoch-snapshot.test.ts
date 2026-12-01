@@ -218,13 +218,14 @@ test('following a recovery with its record needs the origin\'s archive file, and
  assert.equal(follower.state.commitment(),op.state.commitment());
 });
 
-test('writeSnapshot fsyncs the directory after the rename, ignores a refusal only on Windows, and otherwise throws it',async t=>{
+test('writeSnapshot fsyncs the directory after the rename, and a refusal never fails the write: silent on Windows, warned once elsewhere',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'rollup-snapshot-dir-')),path=join(dir,'x.bin'),events:string[]=[],named=new Map<number,string>(),{openSync,fsyncSync,renameSync}=fs;
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  t.mock.method(fs,'openSync',(...args:Parameters<typeof fs.openSync>)=>{const fd=openSync(...args);named.set(fd,String(args[0]));events.push(`open ${args[0]}`);return fd;});
  t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{events.push(`rename ${to}`);renameSync(from,to);});
  let refuse=false;
- t.mock.method(fs,'fsyncSync',(fd:number)=>{events.push(`fsync ${named.get(fd)}`);if(refuse&&named.get(fd)===dir)throw Object.assign(new Error('EIO: i/o error, fsync'),{code:'EIO'});try{fsyncSync(fd);}catch(error){if(named.get(fd)!==dir)throw error;}});
+ t.mock.method(fs,'fsyncSync',(fd:number)=>{events.push(`fsync ${named.get(fd)}`);if(refuse&&named.get(fd)===dir)throw Object.assign(new Error('EINVAL: invalid argument, fsync'),{code:'EINVAL'});try{fsyncSync(fd);}catch(error){if(named.get(fd)!==dir)throw error;}});
+ const warn=t.mock.method(console,'warn',()=>{});
  syncBuiltinESMExports();
  const platform=Object.getOwnPropertyDescriptor(process,'platform')!;
  try{
@@ -232,7 +233,9 @@ test('writeSnapshot fsyncs the directory after the rename, ignores a refusal onl
   assert.deepEqual(events,[`open ${path}.tmp`,`fsync ${path}.tmp`,`rename ${path}`,`open ${dir}`,`fsync ${dir}`]);
   refuse=true;
   Object.defineProperty(process,'platform',{value:'win32'});writeSnapshot(path,Uint8Array.of(4));
-  Object.defineProperty(process,'platform',{value:'linux'});assert.throws(()=>writeSnapshot(path,Uint8Array.of(5)),/EIO/);
+  assert.equal(warn.mock.calls.length,0,'Windows refuses every directory fsync, so it is not worth a warning');
+  Object.defineProperty(process,'platform',{value:'linux'});writeSnapshot(path,Uint8Array.of(5));writeSnapshot(path,Uint8Array.of(6));
  }finally{Object.defineProperty(process,'platform',platform);t.mock.restoreAll();syncBuiltinESMExports();}
- assert.deepEqual([...readFileSync(path)],[5],'the rename itself had landed before the directory fsync failed');
+ assert.deepEqual([...readFileSync(path)],[6],'both writes landed');
+ assert.deepEqual(warn.mock.calls.map(c=>[String(c.arguments[0]).includes('EINVAL'),String(c.arguments[0]).includes(dir)]),[[true,true]],'one warning across two writes, with the code and the directory');
 });
