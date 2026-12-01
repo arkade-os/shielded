@@ -16,7 +16,7 @@ export {PASSKEY,passkeyRecord,passkeyRecordOf,type PasskeyRecord} from './passke
 import {ASSET_METADATA_KEY,assetText} from './wallet-assets.ts';
 import {LOCKED,lockedRecordOf} from './locked-wallet.ts';
 
-export const BACKED_UP='shielded-rollup-wallet-backed-up-v1',EMPTY_RESTORE_DISMISSED='shielded-empty-restore-dismissed-v1',SECRET='shielded-rollup-wallet-secret-v1',SENT='shielded-rollup-sent-v1',BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1';
+export const BACKED_UP='shielded-rollup-wallet-backed-up-v1',DEVICE_ONLY='shielded-passkey-device-only-v1',EMPTY_RESTORE_DISMISSED='shielded-empty-restore-dismissed-v1',SECRET='shielded-rollup-wallet-secret-v1',SENT='shielded-rollup-sent-v1',BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1';
 export type PageStorage=Pick<Storage,'getItem'|'setItem'|'removeItem'|'key'|'length'>;
 function fetchErrorText(error:unknown){
  if(!(error instanceof FetchError))return;
@@ -276,22 +276,24 @@ export const earlyPhraseOffered=(o:{secret:string;restoring:boolean;error:string
 export const passkeyUserName=(at:number)=>`Shielded wallet · ${new Date(at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}`;
 /** A browser that reports no PRF returns no PRF result at create, which the SDK calls 'unknown', not 'unsupported': no fallback, only an orphan passkey. */
 export const offersPasskeys=(prf:'yes'|'no'|'unknown'|undefined)=>prf!==undefined&&prf!=='no';
-export function createPageWallet(storage:PageStorage,seed?:PasskeySeed){
+/** `deviceOnly` is what the authenticator said of the passkey: '1' device-only, '0' may sync, absent unknown. */
+export function createPageWallet(storage:PageStorage,seed?:PasskeySeed,deviceOnly?:boolean){
  if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
  const secret=bytesToHex(seed?.master??crypto.getRandomValues(new Uint8Array(32)));
- storage.setItem(BORN,'new');storage.setItem(CREATED,String(Date.now()));savePasskey(storage,seed&&passkeyRecord(seed));storage.setItem(SECRET,secret);
+ storage.setItem(BORN,'new');storage.setItem(CREATED,String(Date.now()));savePasskey(storage,seed&&passkeyRecord(seed));if(deviceOnly===undefined)storage.removeItem(DEVICE_ONLY);else storage.setItem(DEVICE_ONLY,deviceOnly?'1':'0');storage.setItem(SECRET,secret);
  return secret;
 }
-export async function createPasskeyPageWallet(storage:PageStorage,o:{rpId:string;wordCount:PasskeyWordCount;client?:WebAuthnClient}){
+export async function createPasskeyPageWallet(storage:PageStorage,o:{rpId:string;wordCount:PasskeyWordCount;client?:WebAuthnClient;eligible?:()=>boolean|undefined}){
  // Checked before the prompt as well, so a wallet another tab made never costs an orphan passkey.
  if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
  const at=Date.now();
- return passkeyWallet(storage,await createPasskeySeed({rpId:o.rpId,userName:passkeyUserName(at),createdAt:at,wordCount:o.wordCount,client:o.client}));
+ return passkeyWallet(storage,await createPasskeySeed({rpId:o.rpId,userName:passkeyUserName(at),createdAt:at,wordCount:o.wordCount,client:o.client}),o.eligible);
 }
-function passkeyWallet(storage:PageStorage,seed:PasskeySeed){
+function passkeyWallet(storage:PageStorage,seed:PasskeySeed,eligible?:()=>boolean|undefined){
  try{
   if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(`${WALLET_EXISTS} You can delete the passkey it made in your passkey settings.`);
-  return {secret:createPageWallet(storage,seed),words:seed.words};
+  const known=eligible?.();
+  return {secret:createPageWallet(storage,seed,known===undefined?undefined:!known),words:seed.words};
  }finally{seed.master.fill(0);}
 }
 /** The credential a create left behind when only its confirming prompt was cancelled; that passkey works, so the wallet can finish with it. */
@@ -301,9 +303,9 @@ export function passkeyConfirmable(error:unknown):Uint8Array|undefined {
 }
 /** Finishes that create with one prompt bound to its credential, so it cannot compare this output with the create-time one: PasskeyUnconfirmed does not carry it.
  * The wallet is keyed to this prompt's output; if a later prompt answers differently, the recovery phrase the wallet shows is the way back. */
-export async function confirmPasskeyPageWallet(storage:PageStorage,o:{rpId:string;credentialId:Uint8Array;wordCount:PasskeyWordCount;client?:WebAuthnClient}){
+export async function confirmPasskeyPageWallet(storage:PageStorage,o:{rpId:string;credentialId:Uint8Array;wordCount:PasskeyWordCount;client?:WebAuthnClient;eligible?:()=>boolean|undefined}){
  if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
- return passkeyWallet(storage,await restorePasskeySeed({rpId:o.rpId,credentialId:o.credentialId,wordCount:o.wordCount,client:o.client}));
+ return passkeyWallet(storage,await restorePasskeySeed({rpId:o.rpId,credentialId:o.credentialId,wordCount:o.wordCount,client:o.client}),o.eligible);
 }
 export async function restorePasskeyPageWallet(o:Parameters<typeof restorePageWallet>[1]&{rpId:string;client?:WebAuthnClient}){
  const seed=await restorePasskeySeed({rpId:o.rpId,client:o.client});
@@ -357,7 +359,7 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
  const guard=()=>{if(o.refuseExisting&&(o.storage.getItem(SECRET)||lockedRecordOf(o.storage)))throw new Error(WALLET_EXISTS);};
  o.cache.close();await o.stop();await o.cache.drain();guard();
  // Someone who just typed the phrase holds it; any other restore must not inherit an earlier wallet's flag.
- const reload=()=>{if(o.typed)o.storage.setItem(BACKED_UP,'1');else o.storage.removeItem(BACKED_UP);o.storage.removeItem(EMPTY_RESTORE_DISMISSED);o.reload();};
+ const reload=()=>{if(o.typed)o.storage.setItem(BACKED_UP,'1');else o.storage.removeItem(BACKED_UP);o.storage.removeItem(EMPTY_RESTORE_DISMISSED);o.storage.removeItem(DEVICE_ONLY);o.reload();};
  const nativeRestore=restoreNativeStorage(o.storage,parsed,o.born,o.passkey);
  if(nativeRestore){await nativeRestore;await o.cache.repository.clear();reload();return;}
  await o.cache.repository.clear();guard();

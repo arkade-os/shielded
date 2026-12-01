@@ -28,7 +28,7 @@ import {ASSET_DETAILS_PENDING,KIND_TEXT,UNVERIFIED,assetAmountError,assetLinkFil
 import type {IncomingPayment} from './native-deeplink.ts';
 import type {NativeResumeSnapshot} from './native-resume-presentation.ts';
 import {browserProver,prefetchProvingKeys} from './shielded-prover.ts';
-import {BACKED_UP,BORN,CREATED,EMPTY_RESTORE_DISMISSED,SECRET,activityReceived,createPageWallet,confirmPasskeyPageWallet,createPasskeyPageWallet,disposeAfterPageReads,historyDirection,errorText,importLegacySent,openPageWallet,pageActions,pageActivityHistory,pageActivityNotice,pageCache,pageClose,pageReadErrors,pageRefresh,pageQuoteFunds,pageQuoteRoute,pageQuotes,pageSheet,offersPasskeys,flaggingClient,earlyPhraseOffered,passkeyConfirmable,passkeyFailureView,passkeyRecordOf,passkeyRestored,passkeyUserName,passkeyWords,renewPageCoins,restorePageWallet,restorePasskeyPageWallet,retryPageRead,startPageLightning,type ActivityNotice,type ActivitySeen,type PageLightning} from './shielded-page.ts';
+import {BACKED_UP,BORN,CREATED,DEVICE_ONLY,EMPTY_RESTORE_DISMISSED,SECRET,activityReceived,createPageWallet,confirmPasskeyPageWallet,createPasskeyPageWallet,disposeAfterPageReads,historyDirection,errorText,importLegacySent,openPageWallet,pageActions,pageActivityHistory,pageActivityNotice,pageCache,pageClose,pageReadErrors,pageRefresh,pageQuoteFunds,pageQuoteRoute,pageQuotes,pageSheet,offersPasskeys,flaggingClient,earlyPhraseOffered,passkeyConfirmable,passkeyFailureView,passkeyRecordOf,passkeyRestored,passkeyUserName,passkeyWords,renewPageCoins,restorePageWallet,restorePasskeyPageWallet,retryPageRead,startPageLightning,type ActivityNotice,type ActivitySeen,type PageLightning} from './shielded-page.ts';
 import {createLockedPageWallet,isWindowsBrowser,lockedRecordOf,revealSource,unlockPageWallet} from './locked-wallet.ts';
 import WalletOnboarding from './WalletOnboarding.tsx';
 import PasskeyFallbackSheet from './PasskeyFallbackSheet.tsx';
@@ -119,7 +119,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const [startupStage,setStartupStage]=useState('Preparing your private wallet');
  const [initialPool,setInitialPool]=useState<RollupPoolStatus>();
  const [secret,setSecret]=useState(()=>storage.getItem(SECRET)??''),[lockName]=useState(()=>!nativeHost&&revealSource(storage)==='locked'?passkeyUserName(Number(storage.getItem(CREATED))):''),[early,setEarly]=useState<{secret:string;address:string;ark?:string}>(),[backedUp,setBackedUp]=useState(()=>storage.getItem(BACKED_UP)==='1'),[reveal,setReveal]=useState(false),[phraseSeen,setPhraseSeen]=useState(false),[restore,setRestore]=useState('');
- const [prf,setPrf]=useState<'yes'|'no'|'unknown'>(),[passkeyOff,setPasskeyOff]=useState(false),[fallbackName,setFallbackName]=useState(''),fallback=useRef<PasskeyFallback|undefined>(undefined),[passkeyPhrase,setPasskeyPhrase]=useState(setupPhrase??''),[revealError,setRevealError]=useState(''),revealing=useRef(false),[wordBackup,setWordBackup]=useState(false),phraseEarly=useRef(false),[passkeyConfirm,setPasskeyConfirm]=useState<{credentialId:Uint8Array;wordCount:PasskeyWordCount}>(),passkeyEligible=useRef<boolean>(undefined),[deviceOnly,setDeviceOnly]=useState(false);
+ const [prf,setPrf]=useState<'yes'|'no'|'unknown'>(),[passkeyOff,setPasskeyOff]=useState(false),[fallbackName,setFallbackName]=useState(''),fallback=useRef<PasskeyFallback|undefined>(undefined),[passkeyPhrase,setPasskeyPhrase]=useState(setupPhrase??''),[revealError,setRevealError]=useState(''),revealing=useRef(false),[wordBackup,setWordBackup]=useState(false),phraseEarly=useRef(false),[passkeyConfirm,setPasskeyConfirm]=useState<{credentialId:Uint8Array;wordCount:PasskeyWordCount}>(),passkeyEligible=useRef<boolean>(undefined),[deviceOnly,setDeviceOnly]=useState(()=>storage.getItem(DEVICE_ONLY)==='1');
  const phrasePrompt=useRef(createPasskeyRevealOwner()),phraseForeground=useRef(!document.hidden),phraseActive=useRef(true),phraseCurrent=useRef(true);
  // Committed state, never a discarded render, and a layout effect because the reveal reads it in the same tick a click or a publish arrives.
  useLayoutEffect(()=>{phraseCurrent.current=!suspended&&viewActive&&!hidden;},[suspended,viewActive,hidden]);
@@ -213,7 +213,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(busyRef.current||secret)return;
   busyRef.current=true;setBusy(true);setRestoreError('');
   reportStartupStage('Creating private wallet keys');
-  try{const made=await createPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,wordCount,client:flaggingClient(eligible=>{passkeyEligible.current=eligible;})});if(!mounted.current)return;setDeviceOnly(passkeyEligible.current===false);createdHere.current=true;setPasskeyPhrase(made.words);setSecret(made.secret);}
+  try{const made=await createPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,wordCount,client:flaggingClient(eligible=>{passkeyEligible.current=eligible;}),eligible:()=>passkeyEligible.current});if(!mounted.current)return;setDeviceOnly(storage.getItem(DEVICE_ONLY)==='1');createdHere.current=true;setPasskeyPhrase(made.words);setSecret(made.secret);}
   catch(error){
    const offer=passkeyFailure(error)?.outcome==='fallback'?error as PasskeyFallback:undefined;
    if(!mounted.current){offer?.userHandle.fill(0);return;}
@@ -227,7 +227,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(!pending||busyRef.current||secret)return;
   busyRef.current=true;setBusy(true);setRestoreError('');
   reportStartupStage('Creating private wallet keys');
-  try{const made=await confirmPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,...pending});if(!mounted.current)return;setPasskeyConfirm(undefined);setDeviceOnly(passkeyEligible.current===false);createdHere.current=true;setPasskeyPhrase(made.words);setSecret(made.secret);}
+  try{const made=await confirmPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,...pending,eligible:()=>passkeyEligible.current});if(!mounted.current)return;setPasskeyConfirm(undefined);setDeviceOnly(storage.getItem(DEVICE_ONLY)==='1');createdHere.current=true;setPasskeyPhrase(made.words);setSecret(made.secret);}
   catch(error){if(!mounted.current)return;if(passkeyFailure(error)?.outcome!=='cancelled'){setPasskeyConfirm(undefined);setupFailed(error,'create');}busyRef.current=false;setBusy(false);}
  };
  // The user handle is the lock's key: it stays in this ref, never in state, and is wiped once either choice is made.
