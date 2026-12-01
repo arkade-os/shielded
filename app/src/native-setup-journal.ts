@@ -52,3 +52,10 @@ export function reconcileNativeSetup(base:Storage,secret:string|null,locked:bool
  if(pending.created!==undefined){base.setItem(BORN,'new');base.setItem(CREATED,String(pending.created));}
  base.setItem('shielded-native-wallet','1');base.removeItem(NATIVE_SETUP);
 }
+/** `lost`: the vault no longer holds this device's wallet, or its setup record cannot settle; open offers only retry, restore and erase. */
+export function nativeVaultState(base:Storage,secret:string|null,locked:boolean):{pending?:Setup;lost?:string}{
+ try{
+  const pending=reconcileNativeSetup(base,secret,locked);
+  return secret===null&&base.getItem('shielded-native-wallet')==='1'?{pending,lost:'The native wallet secret is unavailable. Keep the app data and restore access to its vault.'}:{pending};
+ }catch(cause){return {lost:cause instanceof Error?cause.message:String(cause)};}
+}

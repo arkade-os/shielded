@@ -14,7 +14,7 @@ import {saveNativeSetup} from './native-setup.ts';
 import {commitNativeSetup,waitNativePasskeyForeground} from './native-passkey-operation.ts';
 import {nativePasskeys,nativePasskeySupport,type NativePasskeySupport} from './native-passkeys.ts';
 import {passkeyRecord} from './passkey-record.ts';
-import {pendingNativeSetup,reconcileNativeSetup} from './native-setup-journal.ts';
+import {nativeVaultState,pendingNativeSetup} from './native-setup-journal.ts';
 import {passkeyFailureView,passkeyUserName} from './shielded-page.ts';
 import {deviceLockFallback,lockedReadBack,lockedSecretCache,lockedSecretCreate,newLockedSecret,readNativeSecret,restoreOverLock,unlockError} from './native-locked.ts';
 import PasskeyFallbackSheet,{deviceLockName} from './PasskeyFallbackSheet.tsx';
@@ -57,7 +57,7 @@ export default function NativeWallet(){
  const [confirmDirect,setConfirmDirect]=useState(false),[switching,setSwitching]=useState(false),[saving,setSaving]=useState(false);
  const [resetPending,setResetPending]=useState(()=>localStorage.getItem(RESET_PENDING)==='1');
  const [passkeySupport,setPasskeySupport]=useState<NativePasskeySupport>(),[setupIntent,setSetupIntent]=useState<ReturnType<typeof pendingNativeSetup>>();
- const [fallbackName,setFallbackName]=useState(''),[unlock,setUnlock]=useState<{gone:boolean}>(),fallback=useRef<PasskeyFallback|undefined>(undefined),setupWords=useRef<string|undefined>(undefined),unlockHeld=useRef<Error|undefined>(undefined);
+ const [fallbackName,setFallbackName]=useState(''),[unlock,setUnlock]=useState<{gone:boolean}>(),[lost,setLost]=useState<string>(),fallback=useRef<PasskeyFallback|undefined>(undefined),setupWords=useRef<string|undefined>(undefined),unlockHeld=useRef<Error|undefined>(undefined);
  const selectedMode=useRef<NativeMode|undefined>(undefined),transition=useRef(false),clearing=useRef(false),creating=useRef<Promise<void>|undefined>(undefined);
  const setupOperation=useRef<{controller:AbortController;expected:NativeStatus}|undefined>(undefined);
  const cancelSetup=useCallback(()=>{const operation=setupOperation.current;if(!operation)return;setupOperation.current=undefined;operation.controller.abort();setSaving(!!creating.current);},[]);
@@ -151,7 +151,7 @@ export default function NativeWallet(){
   const resume=active.current;
   const run=(async()=>{
    healthExpired.current=false;
-   const mine=++attempt.current;connectionPending.current=true;setupAllowed.current=false;setSetup(false);setUnlock(undefined);setBusy(!resume);setReconnecting(!!resume);setError('');
+   const mine=++attempt.current;connectionPending.current=true;setupAllowed.current=false;setSetup(false);setUnlock(undefined);setLost(undefined);setBusy(!resume);setReconnecting(!!resume);setError('');
    void loadWallet().catch(()=>{});
   try{
    setPhase(resume?'Closing previous wallet operations':nativePhase(selectedMode.current,'starting'));
@@ -173,9 +173,10 @@ export default function NativeWallet(){
     if(mine!==attempt.current||!pageForeground()||!nativeForeground.current||manualLock.current||clearing.current)return;
    if(!opened||healthExpired.current)throw new Error('The connection changed while opening the wallet. Reconnect to try again.');
    const {secret,status}=opened;
-   const pending=reconcileNativeSetup(localStorage,secret,!!read.locked);setSetupIntent(pending);
-   if(secret===null){
-    if(resume||localStorage.getItem('shielded-native-wallet')==='1')throw new Error('The native wallet secret is unavailable. Keep the app data and restore access to its vault.');
+   const {pending,lost}=nativeVaultState(localStorage,secret,!!read.locked);setSetupIntent(pending);
+   if(lost!==undefined&&!resume){connectionPending.current=false;setupAllowed.current=true;setSetup(true);setLost(lost);return;}
+   if(secret===null||lost!==undefined){
+    if(resume)throw new Error(lost??'The native wallet secret is unavailable. Keep the app data and restore access to its vault.');
     connectionPending.current=false;setupAllowed.current=true;setSetup(true);setPhase('Create or restore your wallet');return;
    }
    if(resume&&resume.cache.storage.getItem('shielded-rollup-wallet-secret-v1')!==secret)throw new Error('The native vault changed. Lock and reopen the wallet before continuing.');
@@ -359,6 +360,6 @@ export default function NativeWallet(){
   {externalLink&&<NativeExternalLink url={externalLink} onClose={()=>setExternalLink('')}/>}
     {frozen&&<NativeResumePresentation snapshot={frozen} phase={phase} error={error} controls={<div className="app-header-status">{controls}<AppUpdateNotice/></div>}/>}
     {presentation.views.map(({view,visible})=>{const viewActive=isNativeWalletViewActive(view,visible);return <Suspense key={view.session.generation} fallback={visible?<p role="status">Opening wallet</p>:null}><Wallet nativeHost onResumeSnapshot={view.session.onResumeSnapshot} onScannerIntentChange={view.session.onScannerIntentChange} resumeScanner={viewActive&&!paymentRequestPending.current?resumeMemory.current.delivery():undefined} onResumeScannerHandled={view.session.onResumeScannerHandled} storage={view.session.cache.storage} reload={reload} onConnection={setWalletConnection} onShutdown={view.onShutdown} onClearWallet={clearWallet} onReady={view.session.onReady} onStartupFailure={view.session.onStartupFailure} onStartupStage={view.session.onStartupStage} paymentRequest={paymentRequest} onPaymentRequestHandled={id=>{if(id===paymentRequestRevision.current)paymentRequestPending.current=false;setPaymentRequest(current=>current?.id===id?undefined:current);}} animateEntrance={!view.session.resumed&&viewActive} suspended={view.retired} viewActive={viewActive} hidden={!viewActive} headerControls={controls} setupPhrase={view.session.words}/></Suspense>;})}
-    {showOpening&&<WalletOnboarding transport="tor" setup={setup||opening} opening={opening} busy={busy||switching||saving||opening} phase={phase} error={error} phrase={phrase} torHealth={selectedMode.current!==undefined&&(torHealth.status.mode??'tor')===selectedMode.current?torHealth:undefined} onToggleTor={manualLock.current||opening?undefined:toggleTor} transportBusy={switching||saving} reconnectLabel={resetPending?'Retry wallet reset':undefined} onPhraseChange={setPhrase} onCreate={()=>void create(false)} onRestore={()=>void create(true)} pendingSetup={!!setupIntent} passkey={passkeySupport?.available&&(!setupIntent||setupIntent.passkey)?{onCreate:words=>void create(false,true,words),onRestore:()=>void create(true,true)}:undefined} passkeyUnavailable={passkeySupport&&!passkeySupport.available?passkeySupport.reason:undefined} onReconnect={()=>{if(transition.current||creating.current||setupOperation.current)return;manualLock.current=false;void (resetPending?finishReset():open());}} unlock={unlock?{label:deviceLockName(LOCK_PLATFORM),gone:unlock.gone,onUnlock:()=>{unlockHeld.current=undefined;void open();},onUsePhrase:()=>setError('')}:undefined}>{setup&&fallbackName&&<PasskeyFallbackSheet platform={LOCK_PLATFORM} windowsWarning={false} passkeyName={fallbackName} busy={busy||saving} onContinue={()=>{const offer=fallback.current;if(offer)void create(false,false,offer.wordCount,offer);}} onCancel={cancelFallback}/>}</WalletOnboarding>}
+    {showOpening&&<WalletOnboarding transport="tor" setup={setup||opening} opening={opening} busy={busy||switching||saving||opening} phase={phase} error={error} phrase={phrase} torHealth={selectedMode.current!==undefined&&(torHealth.status.mode??'tor')===selectedMode.current?torHealth:undefined} onToggleTor={manualLock.current||opening?undefined:toggleTor} transportBusy={switching||saving} reconnectLabel={resetPending?'Retry wallet reset':undefined} onPhraseChange={setPhrase} onCreate={()=>void create(false)} onRestore={()=>void create(true)} pendingSetup={!!setupIntent} passkey={passkeySupport?.available&&(!setupIntent||setupIntent.passkey)?{onCreate:words=>void create(false,true,words),onRestore:()=>void create(true,true)}:undefined} passkeyUnavailable={passkeySupport&&!passkeySupport.available?passkeySupport.reason:undefined} onReconnect={()=>{if(transition.current||creating.current||setupOperation.current)return;manualLock.current=false;void (resetPending?finishReset():open());}} lost={lost===undefined?undefined:{detail:lost,onErase:()=>{void clearWallet().catch(()=>{});}}} unlock={unlock?{label:deviceLockName(LOCK_PLATFORM),gone:unlock.gone,onUnlock:()=>{unlockHeld.current=undefined;void open();},onUsePhrase:()=>setError('')}:undefined}>{setup&&fallbackName&&<PasskeyFallbackSheet platform={LOCK_PLATFORM} windowsWarning={false} passkeyName={fallbackName} busy={busy||saving} onContinue={()=>{const offer=fallback.current;if(offer)void create(false,false,offer.wordCount,offer);}} onCancel={cancelFallback}/>}</WalletOnboarding>}
  </>;
 }
