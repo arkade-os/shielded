@@ -1,4 +1,4 @@
-import type {MouseEvent} from 'react';
+import {useState,type MouseEvent} from 'react';
 import {CopyButton,Icon} from './components.tsx';
 
 export type WalletSecurityView='phrase'|'contacts'|'viewing'|'network'|'details'|'clear';
@@ -21,8 +21,11 @@ export function WalletSecurityMenu({canReveal,unsaved=false,settled,ready,contac
 /** Clearing an unsaved wallet destroys its only copy of the secret, so it waits for a backup or a look at the words. */
 export const clearNeedsBackup=(secret:string,backedUp:boolean,seen:boolean)=>!!secret&&!backedUp&&!seen;
 
+/** No timed clipboard clear: the page cannot tell what the clipboard holds later, and overwriting it could destroy something copied since. */
 export function WalletPhrase({phrase,onHide}:{phrase:string;onHide?:()=>void}){
- return <><ol className="stock-words">{phrase.split(' ').map((word,i)=><li key={i}>{word}</li>)}</ol><CopyButton value={phrase}/>{onHide&&<div className="stock-actions"><button type="button" className="stock-ghost" onClick={onHide}>Hide</button></div>}</>;
+ const [copying,setCopying]=useState(false);
+ return <><ol className="stock-words">{phrase.split(' ').map((word,i)=><li key={i}>{word}</li>)}</ol>{onHide&&<div className="stock-actions"><button type="button" className="stock-ghost" onClick={onHide}>Hide</button></div>}
+  {copying?<div className="stock-phrase-copy"><p className="stock-muted">Other apps on this device can read the clipboard. Paste it somewhere safe, then copy something else.</p><CopyButton value={phrase} label="Copy recovery phrase"/><button type="button" className="stock-ghost stock-mini" onClick={()=>setCopying(false)}>Cancel</button></div>:<button type="button" className="stock-textlink" onClick={()=>setCopying(true)}>Copy instead</button>}</>;
 }
 
 /** The words exist in the page only while `reveal` holds, which every hiding path clears. */

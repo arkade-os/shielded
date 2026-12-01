@@ -165,6 +165,7 @@
 .stock-page .stock-words li{color:var(--navy)}
 .stock-page .stock-phrase-cover{display:grid;justify-items:start;gap:10px;padding:16px 14px;border:1px dashed var(--gilt);border-radius:15px;background:#fffaf1}
 .stock-page .stock-phrase-cover>p{margin:0;color:var(--navy);font-weight:600}
+.stock-page .stock-phrase-copy{display:flex;flex-wrap:wrap;align-items:center;gap:9px}.stock-page .stock-phrase-copy>p{flex-basis:100%;margin:0}
 .stock-page .stock-more summary{color:var(--or-ink);font-weight:560}
 .stock-page .stock-security-menu{display:grid;gap:0}
 .stock-page .stock-security-menu :is(button,a).stock-security-choice{display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;gap:2px 14px;justify-self:stretch;width:100%;min-height:64px;padding:12px 3px;border:0;border-top:1px solid var(--rule);border-radius:0;background:none;color:var(--navy);box-shadow:none;text-align:left;text-decoration:none}
