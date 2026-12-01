@@ -16,7 +16,7 @@ export {PASSKEY,passkeyRecord,passkeyRecordOf,type PasskeyRecord} from './passke
 import {ASSET_METADATA_KEY,assetText} from './wallet-assets.ts';
 import {LOCKED,lockedRecordOf} from './locked-wallet.ts';
 
-export const BACKED_UP='shielded-rollup-wallet-backed-up-v1',SECRET='shielded-rollup-wallet-secret-v1',SENT='shielded-rollup-sent-v1',BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1';
+export const BACKED_UP='shielded-rollup-wallet-backed-up-v1',EMPTY_RESTORE_DISMISSED='shielded-empty-restore-dismissed-v1',SECRET='shielded-rollup-wallet-secret-v1',SENT='shielded-rollup-sent-v1',BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1';
 export type PageStorage=Pick<Storage,'getItem'|'setItem'|'removeItem'|'key'|'length'>;
 function fetchErrorText(error:unknown){
  if(!(error instanceof FetchError))return;
@@ -354,7 +354,7 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
  const guard=()=>{if(o.refuseExisting&&(o.storage.getItem(SECRET)||lockedRecordOf(o.storage)))throw new Error(WALLET_EXISTS);};
  o.cache.close();await o.stop();await o.cache.drain();guard();
  // Someone who just typed the phrase holds it; any other restore must not inherit an earlier wallet's flag.
- const reload=()=>{if(o.typed)o.storage.setItem(BACKED_UP,'1');else o.storage.removeItem(BACKED_UP);o.reload();};
+ const reload=()=>{if(o.typed)o.storage.setItem(BACKED_UP,'1');else o.storage.removeItem(BACKED_UP);o.storage.removeItem(EMPTY_RESTORE_DISMISSED);o.reload();};
  const nativeRestore=restoreNativeStorage(o.storage,parsed,o.born,o.passkey);
  if(nativeRestore){await nativeRestore;await o.cache.repository.clear();reload();return;}
  await o.cache.repository.clear();guard();

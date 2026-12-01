@@ -11,7 +11,7 @@ import {PASSKEY_SEED_SALT,type PasskeyFallback,type PasskeyWordCount} from '../p
 import {parseMasterSecret} from '../packages/protocol/src/wallet-keys.ts';
 import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {LOCKED,createLockedPageWallet,lockedRecordOf,unlockPageWallet} from '../app/src/locked-wallet.ts';
-import {BACKED_UP,BORN,CREATED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,backupEligible,flaggingClient,passkeyConfirmable,pageCache,passkeyFailureView,passkeyRestored,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
+import {BACKED_UP,BORN,CREATED,EMPTY_RESTORE_DISMISSED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,backupEligible,flaggingClient,passkeyConfirmable,pageCache,passkeyFailureView,passkeyRestored,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
 import {WalletBackupCard,WalletPhrase} from '../app/src/WalletSecurityMenu.tsx';
 
 const RP='shielded.mutinynet.arkade.sh';
@@ -376,8 +376,8 @@ test('only a wallet restored with a passkey can carry the empty-restore notice (
  await restorePageWallet('abandon '.repeat(11)+'about',restoreInto(phrase,[]));
  assert.deepEqual([made,restored,phrase].map(passkeyRestored),[false,true,false]);
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes("{restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className=\"stock-warning\" role=\"status\"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>setEmptyDismissed(true)}>Dismiss</button></p></section>}"));
- assert.ok(wallet.includes('[restoredByPasskey]=useState(()=>!nativeHost&&passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(false)'),'browser only: a native Finish passkey setup of a fresh create also writes no creation date');
+ assert.ok(wallet.includes("{restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className=\"stock-warning\" role=\"status\"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>{try{storage.setItem(EMPTY_RESTORE_DISMISSED,'1');}catch{}setEmptyDismissed(true);}}>Dismiss</button></p></section>}"));
+ assert.ok(wallet.includes('[restoredByPasskey]=useState(()=>!nativeHost&&passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(()=>storage.getItem(EMPTY_RESTORE_DISMISSED)===\'1\')'),'browser only: a native Finish passkey setup of a fresh create also writes no creation date');
  assert.match(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),/metadata=\{passkey:passkeyRecord\(seed\),\.\.\.restore\?\{\}:\{created:Date\.now\(\)\}\}/,'why: the native finish runs as a restore');
 });
 
@@ -424,4 +424,16 @@ test('a wallet restored from a typed phrase counts as backed up; a passkey resto
  assert.ok(wallet.includes('restorePageWallet(restore,{...options,typed:true})'));
  assert.ok(wallet.includes("[backedUp,setBackedUp]=useState(()=>storage.getItem(BACKED_UP)==='1')"),'read after the restore reloads, so no backup card');
  assert.equal(BACKED_UP,'shielded-rollup-wallet-backed-up-v1');
+});
+
+test('dismissing the empty-restore notice lasts across launches, and a new restore asks again (G-08)',async()=>{
+ assert.equal(EMPTY_RESTORE_DISMISSED,'shielded-empty-restore-dismissed-v1');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("[emptyDismissed,setEmptyDismissed]=useState(()=>storage.getItem(EMPTY_RESTORE_DISMISSED)==='1')"));
+ assert.ok(wallet.includes("onClick={()=>{try{storage.setItem(EMPTY_RESTORE_DISMISSED,'1');}catch{}setEmptyDismissed(true);}}>Dismiss</button>"));
+ assert.ok(wallet.includes('{restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&'),'any history still ends it on its own');
+ const again=storageOf(),synced=syncedPasskeys();await createPasskeyPageWallet(storageOf(),{rpId:RP,wordCount:12,client:synced.client()});
+ again.setItem(EMPTY_RESTORE_DISMISSED,'1');await restorePasskeyPageWallet({...restoreInto(again,[]),rpId:RP,client:synced.client()});
+ assert.equal(again.getItem(EMPTY_RESTORE_DISMISSED),null,'a dismissal belongs to the wallet it was made for');
+ assert.match(readFileSync(new URL('../app/src/native-reset.ts',import.meta.url),'utf8'),/storage\.clear\(\);/,'clearing a wallet removes it with the rest, as it does the hide-balance key');
 });
