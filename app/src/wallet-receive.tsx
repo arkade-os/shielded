@@ -130,7 +130,7 @@ export function ReceivePortal({active=true,unified=true,mode,payload,onModeChang
   {children&&<div className="receive-details">{children}</div>}
   {onAmount&&(amountOpen||amount?<div className="receive-details receive-amount">
    {!!request?.options.length&&<select aria-label="Asset to request" value={request.assetId} onChange={event=>{setAmountOpen(true);request.onAsset(event.target.value);}}><option value="">Bitcoin</option>{request.options.map(option=><option key={option.id} value={option.id}>{option.label}</option>)}</select>}
-   <label className="receive-amount-field">Exact amount<input ref={focusIfAsked} inputMode={asset?.decimals?'decimal':'numeric'} aria-label={`Receive amount in ${unit}`} aria-invalid={invalidAmount||undefined} aria-describedby={invalidAmount?'receive-amount-error':undefined} placeholder={`Amount in ${unit}`} value={amount??''} onChange={event=>onAmount(event.target.value)}/></label>
+   <label className="receive-amount-field">Exact amount<input ref={focusIfAsked} inputMode={asset?.decimals?'decimal':'numeric'} aria-label={`Exact amount in ${unit}`} aria-invalid={invalidAmount||undefined} aria-describedby={invalidAmount?'receive-amount-error':undefined} placeholder={`Amount in ${unit}`} value={amount??''} onChange={event=>onAmount(event.target.value)}/></label>
    <span className="receive-amount-unit" aria-hidden="true">{unit}</span>
    <button type="button" className="icon-button receive-amount-remove" aria-label="Remove amount" onClick={()=>{focusNext.current=true;setAmountOpen(false);onAmount('');}}><Icon name="close" size={16}/></button>
    {invalidAmount&&<p id="receive-amount-error" className="receive-amount-error" role="alert">{asset?assetAmountError(asset.decimals,unit):SATS_AMOUNT_ERROR}</p>}

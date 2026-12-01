@@ -25,7 +25,7 @@ const amounts=[
 test('the shared amount form covers every receive tab',()=>{
  for(const mode of ['unified','shielded','arkade'] as const){
   const rendered=renderToStaticMarkup(createElement(ReceivePortal,{mode,payload:mode,value:'placeholder',description:'Test receive',amount:'330',onAmount:()=>{},onModeChange:()=>{}}));
-  assert.match(rendered,/aria-label="Receive amount in sats"/);
+  assert.match(rendered,/aria-label="Exact amount in sats"/);
  }
 });
 
@@ -91,10 +91,10 @@ test('an exact amount stays behind a request control until it is asked for or al
  const base={mode:'shielded',payload:'shielded',value:'shrol_example',description:'Test receive',onModeChange:()=>{}} as const;
  const collapsed=renderToStaticMarkup(createElement(ReceivePortal,{...base,amount:'',onAmount:()=>{}}));
  assert.match(collapsed,/<button type="button" class="receive-amount-toggle">Request an exact amount<\/button>/);
- assert.doesNotMatch(collapsed,/Receive amount in sats|Remove amount/);
+ assert.doesNotMatch(collapsed,/Exact amount in sats|Remove amount/);
  const set=renderToStaticMarkup(createElement(ReceivePortal,{...base,amount:'330',onAmount:()=>{}}));
- assert.match(set,/aria-label="Receive amount in sats"/);assert.match(set,/aria-label="Remove amount"/);assert.doesNotMatch(set,/Request an exact amount/);
- assert.doesNotMatch(renderToStaticMarkup(createElement(ReceivePortal,base)),/Request an exact amount|Receive amount in sats/);
+ assert.match(set,/aria-label="Exact amount in sats"/);assert.match(set,/aria-label="Remove amount"/);assert.doesNotMatch(set,/Request an exact amount/);
+ assert.doesNotMatch(renderToStaticMarkup(createElement(ReceivePortal,base)),/Request an exact amount|Exact amount in sats/);
 });
 
 test('asking for an amount focuses the field that replaces the request, and removing it clears the amount and focuses the request again',()=>{
@@ -195,13 +195,13 @@ test('an asset request labels, validates and reads its amount in the asset\'s un
  const html=(...args:Parameters<typeof props>)=>renderToStaticMarkup(createElement(ReceivePortal,props(...args)));
  const valid=html('12.5');
  assert.ok(valid.includes(`<select aria-label="Asset to request"><option value="">Bitcoin</option><option value="${id}" selected="">Tether USD (USDT) · Unverified</option></select>`));
- for(const part of ['aria-label="Receive amount in USDT"','placeholder="Amount in USDT"','inputMode="decimal"','aria-hidden="true">USDT</span>','class="stock-qr"'])assert.ok(valid.includes(part),part);
+ for(const part of ['aria-label="Exact amount in USDT"','placeholder="Amount in USDT"','inputMode="decimal"','aria-hidden="true">USDT</span>','class="stock-qr"'])assert.ok(valid.includes(part),part);
  assert.doesNotMatch(valid,/aria-invalid/);
  const invalid=html('12.555');
  assert.match(invalid,/aria-invalid="true"/);
  assert.ok(invalid.includes('role="alert">Enter an amount of USDT above zero, with at most 2 decimal places.</p>'));
  assert.doesNotMatch(invalid,/class="stock-qr"/);
- assert.match(html('330',''),/aria-label="Receive amount in sats"/);
+ assert.match(html('330',''),/aria-label="Exact amount in sats"/);
  assert.ok(html('12.5','').includes('role="alert">Enter a whole number from 1 to 9,999,999,999 sats, without leading zeros.</p>'));
  assert.doesNotMatch(html('330','',[]),/<select/,'nothing to pick, no picker');
  let view:ReactNode;
