@@ -38,7 +38,7 @@ test('Activity says it is reading until history arrives, shows a failed read wit
 test('the wallet wires Activity to its first history read and gates the first-payment prompt on it',async()=>{
  const {readFileSync}=await import('node:fs');
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('if(data.history)setHistoryRead(true);setHistoryError(errors.history??\'\');'));
+ assert.ok(wallet.includes('setHistoryError(errors.history??\'\');if(data.history)setHistoryRead(true);'),'the unconditional call first, so it cannot read as a missing brace');
  assert.ok(wallet.includes('setNotice(undefined);setHistoryRead(false);setHistoryError(\'\');'),'a replaced wallet reads again');
  assert.ok(wallet.includes('const historyContent=(items:typeof historyItems)=>!rows.length?<ActivityEmpty read={historyRead} error={historyError} onRetry={()=>refreshRef.current?.request(true)}/>:<ul>{items}</ul>;'));
  assert.ok(wallet.includes('{historyRead&&!rows.length&&<button type="button" className="stock-primary"'));

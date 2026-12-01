@@ -41,7 +41,7 @@ const short=(value:string)=>value.length>48?`${value.slice(0,20)}…${value.slic
 export const receiveAmount=(amount:string):bigint|undefined=>/^[1-9]\d{0,9}$/.test(amount)?BigInt(amount):undefined;
 export const SATS_AMOUNT_ERROR='Enter a whole number from 1 to 9,999,999,999 sats, without leading zeros.';
 // Grouping only in threes, so a decimal comma ("1,5") is refused rather than read as 15.
-export const sendAmount=(text:string)=>{const typed=text.trim();return receiveAmount(/^\d{1,3}([,   ])\d{3}(?:\1\d{3})*$/.test(typed)?typed.replace(/\D/g,''):typed);};
+export const sendAmount=(text:string)=>{const typed=text.trim();return receiveAmount(/^\d{1,3}([, \u00a0\u202f])\d{3}(?:\1\d{3})*$/.test(typed)?typed.replace(/\D/g,''):typed);};
 export function invoiceRequestAmount(amount:string,bounds:InvoiceBounds|undefined):bigint|undefined{
  const sats=receiveAmount(amount);
  return sats!==undefined&&bounds&&invoiceInRange(bounds,sats)?sats:undefined;

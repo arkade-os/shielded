@@ -526,7 +526,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    if(restoring.current||!mounted.current)return;
    if(fundsRef.current?.wallet===wallet)fundsRef.current.watch.update(data.coins);
    if(data.coins){setCoins(data.coins);setCoinsRead(true);}if(data.balance)setArkAvailable(data.balance.available);if(data.address!==undefined)setArkAddress(data.address);
-   if(data.history)setHistoryRead(true);setHistoryError(errors.history??'');
+   setHistoryError(errors.history??'');if(data.history)setHistoryRead(true);
    if(data.history||data.lightningHistory){
     const history=pageActivityHistory(data.history??[],data.lightningHistory??[]);setRows(history);
     const moved=pageActivityNotice(history,seen,(data.history?1:0)|(data.lightningHistory?2:0),assetLabel);seen=moved.seen;

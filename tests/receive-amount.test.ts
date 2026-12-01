@@ -270,3 +270,10 @@ test('Sats with an asset that holds only spaces is empty, so it means the dust d
  assert.ok(wallet.includes(`carrier=arkAssetRecipient?withSats.trim():''`),'carrierSats and carrierError read the trimmed text');
  assert.ok(wallet.includes(`carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:''`));
 });
+
+test('Send reads 1,000 with each accepted separator, and its source names them as escapes',async()=>{
+ const {sendAmount}=await import('../app/src/wallet-receive.tsx');
+ for(const sep of [',',' ','\u00a0','\u202f'])assert.equal(sendAmount(`1${sep}000`),1000n,JSON.stringify(sep));
+ const source=readFileSync(new URL('../app/src/wallet-receive.tsx',import.meta.url),'utf8');
+ assert.ok(source.includes(String.raw`([, \u00a0\u202f])`),'no invisible characters in the separator class');assert.doesNotMatch(source,/[\u00a0\u202f]/);
+});
