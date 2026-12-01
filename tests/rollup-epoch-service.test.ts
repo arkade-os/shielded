@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {cpSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {cpSync,existsSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {after,test,type TestContext} from 'node:test';
 import {CSVMultisigTapscript,MultisigTapscript,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
@@ -228,6 +228,17 @@ test('a deposit the abandon path reported dropped reads included once its batch 
   service.close();
   assert.deepEqual((await reopen(net,directory)).spend(id),{status:'included',batch:0,txid:receipt.txid},'the correction survives a restart');
  }finally{answering(false);}
+});
+
+test('a deposit the abandon path reported dropped reads included after a chain-only follow of the batch that carried it',async()=>{
+ const {net,id,nullifier,publish,copy}=await abandonedThatLanded(),receipt=await publish(),directory=copy('rollup-epoch-chain-only-');
+ rmSync(join(directory,'operator','abandoned',`${receipt.txid}.json`));
+ const service=await reopen(net,directory);
+ try{
+  assert.deepEqual(await service.external(receipt.txid),{batch:0,txid:receipt.txid},'no plan matches, so it is followed chain-only, from the transaction alone');
+  assert.deepEqual(service.spend(id),{status:'included',batch:0,txid:receipt.txid});
+  assert.deepEqual(batchesOf(service,0,1).map(r=>[chainOnly(r),r.slots.some(s=>s.nullifiers.includes(nullifier))]),[[true,true]]);
+ }finally{service.close();}
 });
 
 test('a followed batch whose plan was kept is adopted from that plan, not followed chain-only, and settles that deposit too',async()=>{
