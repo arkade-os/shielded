@@ -194,3 +194,8 @@ test('the native resume screen gets masked figures while the balance is hidden',
  assert.match(snapshot,/amount:maskAmount\(`[^\n]*`,balanceHidden\)\};/);
  assert.ok(wallet.includes('},[onResumeSnapshot,synced,ready,pageVisible,viewActive,suspended,hidden,balance,unshielded,rows,metadata,assetRevision,balanceHidden]);'));
 });
+
+test('hiding the balance replaces the remembered resume snapshot even before the wallet is ready',()=>{
+ const wallet=page();
+ assert.ok(wallet.includes('if(!onResumeSnapshot||!balanceHidden&&(!synced||!ready)||!pageVisible||!viewActive||suspended||hidden)return;'),'hidden: sent whatever synced and ready say; shown: as before');
+});
