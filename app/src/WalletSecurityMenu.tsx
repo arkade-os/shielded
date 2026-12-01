@@ -19,7 +19,7 @@ export function WalletSecurityMenu({canReveal,unsaved=false,settled,ready,contac
 }
 
 /** Clearing an unsaved wallet destroys its only copy of the secret, so it waits for a backup or a look at the words. */
-export const clearNeedsBackup=(secret:string,backedUp:boolean,seen:boolean)=>!!secret&&!backedUp&&!seen;
+export const clearNeedsBackup=(hasSecret:boolean,backedUp:boolean,seen:boolean)=>hasSecret&&!backedUp&&!seen;
 
 export function WalletPhrase({phrase}:{phrase:string}){
  return <><ol className="stock-words">{phrase.split(' ').map((word,i)=><li key={i}>{word}</li>)}</ol><CopyButton value={phrase}/></>;
