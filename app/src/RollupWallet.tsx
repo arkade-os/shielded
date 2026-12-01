@@ -640,7 +640,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const requestOptions=requestIds.map(id=>{const meta=metadata?.get(id);return {id,label:`${assetTitle(id,meta)} · ${UNVERIFIED}`,unit:markedUnit(meta),decimals:meta?.decimals??0};});
  // A tab switch or a lost holding changes the unit without a pick: amountNow hides the old digits in that render, and this then drops them.
  useEffect(()=>{setLnAmount('');},[requestAsset,requestMeta?.decimals]);
- const sendAsset=held.find(h=>h.assetId===assetId),sendMeta=assetId?metadata?.get(assetId):undefined,decimals=sendMeta?.decimals??0,units=assetId?parseAssetAmount(amount,decimals):undefined,sendSats=assetId?undefined:sendAmount(amount),recipientError=assetRecipientError(sendAsset,to),holdingsKnown=!!wallet&&coinsRead,sendBlocked=!!pendingLink||(!!assetId&&(!sendAsset||units===undefined))||(!assetId&&!!amount&&sendSats===undefined);
+ const sendAsset=held.find(h=>h.assetId===assetId),sendMeta=assetId?metadata?.get(assetId):undefined,decimals=sendMeta?.decimals??0,units=assetId?parseAssetAmount(amount,decimals):undefined,sendSats=assetId?undefined:sendAmount(amount),recipientError=assetRecipientError(sendAsset,to),holdingsKnown=!!wallet&&coinsRead,sendBlocked=!!pendingLink||(!!assetId&&(!sendAsset||units===undefined))||(!assetId&&!!amount&&sendSats===undefined&&!invoiceCarriesAmount(to));
  // The picker lists only held assets, so one sent away falls back to Bitcoin; details arriving rescale typed digits by 10^decimals, so they go.
  useEffect(()=>{if(assetId&&!sendAsset){setAssetId('');setAmount('');}},[assetId,!!sendAsset]);
  const amountScale=useRef<[string,number]>(['',0]);
@@ -669,7 +669,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const fundingFee=fee?[feeLine,feePaused&&PAUSED_LINE,wallet&&nextPlan?.kind==='btc'?depositFeeAmountLine(wallet.depositFeeOnPlan(nextPlan),nextPlan.amount):'',depositFeeOutsideLine(coins.filter(c=>!wallet?.isPoolPayout(c)),fee,Date.now(),SHIELD_FLOOR_MS)].filter(Boolean).join(' '):'';
  useEffect(()=>{if(feePaused)setFeeConfirmed(false);},[!!feePaused]);
  const requestedAmount=receiveAmount(amountNow),invoiceAmount=invoiceRequestAmount(amountNow,lnBounds);
- const ready=pool?.phase==='ready'&&!!secret,connectionProblem=ready?startupError||refreshError:'',unit=assetId?markedUnit(sendMeta):'sats',amountError=!amount?'':assetId?units===undefined?assetAmountError(decimals,unit):'':sendSats===undefined?SATS_AMOUNT_ERROR:'',lnOutside=requestedAmount!==undefined&&!!lnBounds&&!invoiceInRange(lnBounds,requestedAmount);
+ const ready=pool?.phase==='ready'&&!!secret,connectionProblem=ready?startupError||refreshError:'',unit=assetId?markedUnit(sendMeta):'sats',amountError=!amount||(!assetId&&invoiceCarriesAmount(to))?'':assetId?units===undefined?assetAmountError(decimals,unit):'':sendSats===undefined?SATS_AMOUNT_ERROR:'',lnOutside=requestedAmount!==undefined&&!!lnBounds&&!invoiceInRange(lnBounds,requestedAmount);
  const receiveOpen=tab==='receive'&&(!docked||sheetOpen)&&viewActive&&!suspended;
  const walletBusy=busy||handleBusy.current||!!actions.current?.busy;
  // Reconnect shuts the wallet down, so like the old balance-card retry it waits out a payment or exit in flight.

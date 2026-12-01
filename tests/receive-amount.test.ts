@@ -241,7 +241,7 @@ test('the Send amount field keeps raw text, ties its error to the field, and eve
  assert.ok(wallet.includes(`onChange={e=>setAmount(e.target.value)}`),'nothing typed is dropped');
  assert.doesNotMatch(wallet,/setAmount\([^)]*replace\(/);
  assert.ok(wallet.includes('sendSats=assetId?undefined:sendAmount(amount)'));
- assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined)'),'an invalid amount blocks the quote, the button and the claim link');
+ assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined&&'),'an invalid amount blocks the quote, the button and the claim link');
  assert.ok(wallet.includes('{amount:Number(sendSats)}')&&wallet.includes('wallet!.mintLink(assetId?units!:sendSats!,assetId||undefined)'));
  assert.doesNotMatch(wallet,/Number\(amount\)|BigInt\(amount\)/);
  assert.match(wallet,/aria-invalid=\{!!amountError\|\|undefined\} aria-describedby=\{amountError\?'stock-amount-error':undefined\}/);
@@ -257,4 +257,10 @@ test('Sats with an asset keeps what was typed, may stay empty for the dust defau
  assert.ok(wallet.includes('{carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}'));
  assert.match(wallet,/if\(!wallet\|\|tab!=='send'[^\n]*\|\|!!carrierError\|\|/,'no quote');
  assert.match(wallet,/<button className="stock-primary" disabled=\{[^}]*\|\|!!carrierError\}/,'no button');
+});
+
+test('an invoice that carries its own amount is neither blocked nor flagged by leftover text in the amount field',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined&&!invoiceCarriesAmount(to))'),'the request ignores the field for such an invoice');
+ assert.ok(wallet.includes(`amountError=!amount||(!assetId&&invoiceCarriesAmount(to))?'':`));
 });
