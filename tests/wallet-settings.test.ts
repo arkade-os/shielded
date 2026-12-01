@@ -182,3 +182,8 @@ test('a heading Settings focuses for the reader shows no ring; controls keep the
 test('the last Settings row clears the bottom of the sheet',()=>{
  assert.match(css(),/\.stock-page \.stock-card\.stock-settings\{--sheet-veil:1;[^}]*padding-bottom:max\(24px,env\(safe-area-inset-bottom\)\)/);
 });
+
+test('a hidden balance masks the amounts on Home\'s claim-links card',()=>{
+ const wallet=page(),card=wallet.slice(wallet.indexOf('<h2>Your claim links</h2>'),wallet.indexOf('{LINK_STATE[link.state]}'));
+ assert.ok(card.includes('<span>{maskAmount(holdingsText([{asset:BigInt(link.asset),amount:BigInt(link.amount)}],field=>wallet?.assetIdOf(field),assetLabel),balanceHidden)}</span>'));
+});
