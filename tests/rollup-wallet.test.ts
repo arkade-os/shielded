@@ -57,3 +57,9 @@ test('records open the same through WebCrypto X25519 as through the pure-JS curv
  const lowOrder=Uint8Array.from(record);lowOrder.fill(0,0,32);
  assert.deepEqual(await openRollupNotes(lowOrder,keys.viewSecret,fast),[undefined,undefined],'a low-order ephemeral key opens nothing');
 });
+
+test('an opened note has its asset and rho in canonical form, under the same commitment',async()=>{
+ const record=await sealRollupNotes([aliceTo,aliceTo],[{amount:1000n,asset:2n*ROLLUP_FIELD,rho:123n},{amount:7n,asset:5n*ROLLUP_FIELD+5n,rho:ROLLUP_FIELD+456n}]);
+ assert.deepEqual(await openRollupNotes(record,alice.viewSecret),[{amount:1000n,asset:0n,rho:123n},{amount:7n,asset:5n,rho:456n}]);
+ assert.equal(noteOf(hash,ROLLUP_DOMAIN,1000n,2n*ROLLUP_FIELD,aliceTo.owner,123n),noteOf(hash,ROLLUP_DOMAIN,1000n,0n,aliceTo.owner,123n));
+});
