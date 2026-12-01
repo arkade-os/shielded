@@ -433,7 +433,7 @@ export function pageQuoteFunds(read:()=>QuoteFunds,invalidate:()=>void){
 }
 
 type QuoteContext={wallet:object;revision:number;key:string};
-// ponytail: a timing guard until Send gets a separate review step
+// Kept with the review step: a double activation of Review must not land on its Send in the quote's first moment.
 export const QUOTE_SETTLE_MS=500;
 export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now()){
  let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number;expired?:RouteQuote}|undefined;
