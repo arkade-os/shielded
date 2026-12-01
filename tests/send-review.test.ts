@@ -9,10 +9,11 @@ import {FetchError} from '@arkade-os/sdk';
 import {SendResult,SendReview,paymentReview,sendMax} from '../app/src/SendReview.tsx';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount} from '../app/src/wallet-assets.ts';
-import {outcomeUnknown,pageQuotes} from '../app/src/shielded-page.ts';
+import {OFFLINE_TEXT,errorText,outcomeUnknown,pageQuotes,pageRefresh,readErrorText} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {sendAmount}=await import('../app/src/wallet-receive.tsx');
+const {soundbarItem}=await import('../app/src/wallet-soundbar.tsx');
 
 const page=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
 const compose=()=>{const wallet=page(),start=wallet.indexOf('<form className="stock-send"');return wallet.slice(start,wallet.indexOf('</form>',start));};
@@ -170,4 +171,35 @@ test('the result shows only while Send stays open on this payment, and every way
  assert.ok(wallet.includes("sendVisible=tab==='send'&&(!docked||sheetOpen)"));
  assert.ok(wallet.includes('shownReview=review??(busy?sent?.review:undefined)'),'the sending state keeps the reviewed rows after the quote is spent');
  assert.ok(wallet.includes(":<>{sent?.result?<SendResult review={sent.review} {...sent.result} onDone={()=>{setSent(undefined);if(docked)setSheetOpen(false);else selectTab('home');}} onAnother={()=>{flushSync(()=>{setSent(undefined);setTo('');setAmount('');setAssetId('');setWithSats('');});recipientNode.current?.focus();}} onBack={()=>{flushSync(()=>setSent(undefined));amountNode.current?.focus();}} onActivity={()=>{setSent(undefined);if(docked)openPanel('activity');else selectTab('activity');}}/>:shownReview?<SendReview review={shownReview} "));
+});
+
+test('notes in flight say they update once the pool confirms the batch',()=>{
+ assert.equal(soundbarItem({recovering:false,inFlight:true,recoveryLine:''})?.line,'They update once the pool confirms the batch.');
+});
+
+test('a read that could not reach the pool says so plainly; every other error keeps its words',()=>{
+ class StatusError extends Error {constructor(message:string,readonly status?:number){super(message);}}
+ for(const message of ['Failed to fetch','Load failed','NetworkError when attempting to fetch resource.']){
+  assert.equal(readErrorText(new TypeError(message)),OFFLINE_TEXT,message);
+  assert.equal(readErrorText(new StatusError(message)),OFFLINE_TEXT,`${message}, copied into a status-less pool error`);
+  assert.equal(errorText(new TypeError(message)),message,'errorText itself is unchanged, so a failed write keeps its message');
+ }
+ assert.equal(OFFLINE_TEXT,'Can’t reach the pool. Check your connection.');
+ assert.equal(readErrorText(new StatusError('Failed to fetch',503)),'Failed to fetch','an answer with a status is not offline');
+ assert.equal(readErrorText(new FetchError('Failed to fetch',{method:'GET',url:'https://example.com/v1/indexer/x'})),errorText(new FetchError('Failed to fetch',{method:'GET',url:'https://example.com/v1/indexer/x'})));
+ assert.equal(readErrorText(new SealedFetchError('outcome-unknown','The request went out and no answer came back, so it may have run.')),'The request went out and no answer came back, so it may have run.');
+ assert.equal(readErrorText(new TypeError('wallet.coins is not a function')),'wallet.coins is not a function');
+});
+
+test('page reads, the startup status read and the pull sync word failures as reads, and coming online refreshes once',async()=>{
+ const seen:string[]=[];
+ const refresh=pageRefresh({balance:async()=>{throw new TypeError('Failed to fetch');}},(_values,errors)=>{if(errors.balance)seen.push(errors.balance);});
+ await refresh.request();await refresh.close();
+ assert.deepEqual(seen,[OFFLINE_TEXT]);
+ const wallet=page();
+ assert.ok(wallet.includes('{onError:error=>{if(!restoring.current)setStartupError(readErrorText(error));},onTerminal:error=>{if(!restoring.current)setStartupFailure(readErrorText(error));}}'));
+ assert.match(wallet,/try\{await wallet\.syncIfMoved\(\);\}\s*catch\(error\)\{syncError=readErrorText\(error\);\}/);
+ assert.equal(wallet.match(/setPullSyncError\(readErrorText\(error\)\)/g)?.length,2);
+ assert.doesNotMatch(wallet,/setPullSyncError\(errorText\(/);
+ assert.ok(wallet.includes("useEffect(()=>{const online=()=>{void refreshRef.current?.request(true);};addEventListener('online',online);return()=>removeEventListener('online',online);},[]);"));
 });

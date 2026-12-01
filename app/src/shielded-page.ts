@@ -41,6 +41,9 @@ function fetchErrorText(error:unknown){
 export const errorText=(error:unknown)=>pausedErrorText(error)??fetchErrorText(error)??(error instanceof Error?error.message:typeof error==='string'?error:'The action failed.');
 /** A failure that may still land: a sealed request that reached publish, or an SDK write that got no answer. */
 export const outcomeUnknown=(error:unknown)=>rejected(error,'outcome-unknown')||error instanceof FetchError&&!['GET','HEAD'].includes((error.method??'GET').toUpperCase());
+export const OFFLINE_TEXT='Can’t reach the pool. Check your connection.';
+/** Reads only: a write that failed this way may still have landed, so it keeps errorText's words. */
+export const readErrorText=(error:unknown)=>error instanceof Error&&!(error instanceof FetchError)&&(error as {status?:unknown}).status===undefined&&/^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/.test(error.message)?OFFLINE_TEXT:errorText(error);
 export const activityReceived=(item:Activity)=>item.amount!==0?item.amount>0:item.txs.at(-1)?.type===TxType.TxReceived;
 export const historyDirection=(item:Activity):'in'|'out'|'own'=>item.intent?.kind==='shield'||item.intent?.kind==='merge'||item.intent?.kind==='self-send'?'own':activityReceived(item)?'in':'out';
 export function pageActivityHistory(history:Activity[],lightning:Activity[]){
@@ -231,7 +234,7 @@ export function pageRefresh<T extends Record<string,unknown>>(readers:{[K in key
  const values:Partial<T>={},errors:Partial<Record<keyof T,string>>={};
  const reads=(Object.keys(readers) as (keyof T)[]).map(key=>{
   let queued=false,running:Promise<void>|undefined,live=true;
-  const report=(error:unknown)=>{if(closed)return;errors[key]=errorText(error);publish({...values},{...errors});};
+  const report=(error:unknown)=>{if(closed)return;errors[key]=readErrorText(error);publish({...values},{...errors});};
   const busy=(ms:number)=>{if(closed)return;errors[key]=pageBusyText(ms);publish({...values},{...errors});};
   const request=(network=false)=>{
    if(closed)return;queued=true;live||=network;

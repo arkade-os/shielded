@@ -28,7 +28,7 @@ import {ASSET_DETAILS_PENDING,KIND_TEXT,UNVERIFIED,assetAmountError,assetLinkFil
 import type {IncomingPayment} from './native-deeplink.ts';
 import type {NativeResumeSnapshot} from './native-resume-presentation.ts';
 import {browserProver,prefetchProvingKeys} from './shielded-prover.ts';
-import {BACKED_UP,BORN,CREATED,EMPTY_RESTORE_DISMISSED,SECRET,activityReceived,createPageWallet,confirmPasskeyPageWallet,createPasskeyPageWallet,disposeAfterPageReads,historyDirection,errorText,outcomeUnknown,importLegacySent,openPageWallet,pageActions,pageActivityHistory,pageActivityNotice,pageCache,pageClose,pageReadErrors,pageRefresh,pageQuoteFunds,pageQuoteRoute,pageQuotes,pageSheet,offersPasskeys,flaggingClient,passkeyConfirmable,passkeyFailureView,passkeyRecordOf,passkeyRestored,passkeyUserName,passkeyWords,renewPageCoins,restorePageWallet,restorePasskeyPageWallet,retryPageRead,startPageLightning,type ActivityNotice,type ActivitySeen,type PageLightning} from './shielded-page.ts';
+import {BACKED_UP,BORN,CREATED,EMPTY_RESTORE_DISMISSED,SECRET,activityReceived,createPageWallet,confirmPasskeyPageWallet,createPasskeyPageWallet,disposeAfterPageReads,historyDirection,errorText,outcomeUnknown,readErrorText,importLegacySent,openPageWallet,pageActions,pageActivityHistory,pageActivityNotice,pageCache,pageClose,pageReadErrors,pageRefresh,pageQuoteFunds,pageQuoteRoute,pageQuotes,pageSheet,offersPasskeys,flaggingClient,passkeyConfirmable,passkeyFailureView,passkeyRecordOf,passkeyRestored,passkeyUserName,passkeyWords,renewPageCoins,restorePageWallet,restorePasskeyPageWallet,retryPageRead,startPageLightning,type ActivityNotice,type ActivitySeen,type PageLightning} from './shielded-page.ts';
 import {createLockedPageWallet,isWindowsBrowser,lockedRecordOf,revealSource,unlockPageWallet} from './locked-wallet.ts';
 import WalletOnboarding from './WalletOnboarding.tsx';
 import PasskeyFallbackSheet from './PasskeyFallbackSheet.tsx';
@@ -255,7 +255,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  // The wallet needs the pool phase, network and token before creation.
  useEffect(()=>{
   const controller=new AbortController();
-  void retryPageRead(()=>rollupApi<RollupPoolStatus>('/status',undefined,sessionFetch??fetch,1000,POOL_ORIGIN),controller.signal,{onError:error=>{if(!restoring.current)setStartupError(errorText(error));},onTerminal:error=>{if(!restoring.current)setStartupFailure(errorText(error));}})
+  void retryPageRead(()=>rollupApi<RollupPoolStatus>('/status',undefined,sessionFetch??fetch,1000,POOL_ORIGIN),controller.signal,{onError:error=>{if(!restoring.current)setStartupError(readErrorText(error));},onTerminal:error=>{if(!restoring.current)setStartupFailure(readErrorText(error));}})
    .then(status=>{if(status&&!controller.signal.aborted&&!restoring.current){poolRef.current=status;setPool(status);if(status.phase==='ready')setInitialPool(status);setStartupError('');}}).catch(()=>{});
   return()=>controller.abort();
  },[]);
@@ -713,17 +713,18 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    if((refreshRef.current?.waitingMs??0)>0)return;
    let syncError='';
    try{await wallet.syncIfMoved();}
-   catch(error){syncError=errorText(error);}
+   catch(error){syncError=readErrorText(error);}
    if(!active||!mounted.current)return;
    setPullSyncError(syncError);
-   void Promise.resolve().then(async()=>{if(active&&mounted.current)await refreshRef.current?.request(true);}).catch(error=>{if(active&&mounted.current)setPullSyncError(errorText(error));});
+   void Promise.resolve().then(async()=>{if(active&&mounted.current)await refreshRef.current?.request(true);}).catch(error=>{if(active&&mounted.current)setPullSyncError(readErrorText(error));});
   })().finally(()=>{running=undefined;});
   syncRef.current=sync;
   if(pendingForeground.current){pendingForeground.current=false;void sync().catch(()=>{});}
-  const dispose=bindPullToRefresh(page,sync,{onState:setPullRefresh,onError:error=>{if(active&&mounted.current)setPullSyncError(errorText(error));}});
+  const dispose=bindPullToRefresh(page,sync,{onState:setPullRefresh,onError:error=>{if(active&&mounted.current)setPullSyncError(readErrorText(error));}});
   return()=>{active=false;if(syncRef.current===sync)syncRef.current=undefined;dispose();};
  },[wallet,ready,viewActive,suspended]);
  useEffect(()=>{setPullSyncError('');},[wallet,ready,viewActive,suspended]);
+ useEffect(()=>{const online=()=>{void refreshRef.current?.request(true);};addEventListener('online',online);return()=>removeEventListener('online',online);},[]);
  // Android can freeze the WebView, leaving the watcher stream stale, so returning to the foreground runs the pull's own read-only sync.
  useEffect(()=>{
   const was=wasVisible.current;wasVisible.current=pageVisible;
