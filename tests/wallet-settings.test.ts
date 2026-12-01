@@ -105,7 +105,8 @@ test('the dock and the desktop sections lead each label with its icon',()=>{
  assert.ok(wallet.includes("const NAV_ICON={home:'wallet',activity:'clock',receive:'receive',send:'send'} as const;"));
  assert.ok(wallet.includes("onClick={()=>selectTab(name)}><Icon name={NAV_ICON[name]} size={18}/>{name[0]!.toUpperCase()+name.slice(1)}</button>)}</nav>}"),'desktop');
  assert.ok(wallet.includes("onClick={()=>openPanel(name)}><Icon name={NAV_ICON[name]} size={18}/>{name[0]!.toUpperCase()+name.slice(1)}</button>)}</nav></>}"),'dock');
- assert.match(css(),/\.stock-page \.stock-dock button,\.stock-page \.stock-main-tabs button\{display:flex;align-items:center;justify-content:center;gap:6px\}/);
+ assert.match(css(),/\.stock-page \.stock-dock button,\.stock-page \.stock-main-tabs button\{display:flex;align-items:center;justify-content:center;gap:6px;color:var\(--navy\)\}/);
+ assert.match(css(),/ \.stock-page \.stock-dock button\{position:relative;[^}]*color:var\(--navy\)/,'slate read as disabled; the docked rule comes later, so it carries the colour too');
 });
 
 test('one helper decides the masked text',()=>{

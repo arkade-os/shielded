@@ -95,7 +95,7 @@
 .stock-page .stock-main-tabs{margin-bottom:-10px}
 .stock-page .stock-tabs button{position:relative;z-index:1;justify-self:stretch;min-height:42px;padding:8px 10px;border:0;border-radius:999px;background:transparent;color:var(--slate);font-size:14px;font-weight:600;box-shadow:none;transition:color .2s,transform .2s}
 .stock-page .stock-tabs button.selected{border:0;background:transparent;color:var(--navy);box-shadow:none}
-.stock-page .stock-dock button,.stock-page .stock-main-tabs button{display:flex;align-items:center;justify-content:center;gap:6px}
+.stock-page .stock-dock button,.stock-page .stock-main-tabs button{display:flex;align-items:center;justify-content:center;gap:6px;color:var(--navy)}
 .stock-page .stock-receive,.stock-page .stock-send{gap:14px}
 .stock-page .stock-send{padding:24px;border:1px solid rgba(255,255,255,.6);border-radius:26px;background:linear-gradient(155deg,rgba(255,255,255,.3),rgba(247,251,255,.12));box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 20px 42px -34px rgba(16,53,84,.24)}
 .stock-page .stock-address,.stock-page .stock-row>div{border:1px solid var(--rule);border-radius:16px;background:#fffaf1}
@@ -236,7 +236,7 @@
  .stock-page .stock-backdrop{background:rgba(13,42,67,.15);-webkit-backdrop-filter:none;backdrop-filter:none}
  .stock-page .stock-dock{left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:5px;border:1px solid rgba(255,255,255,.85);border-radius:999px;background:rgba(238,247,250,.3);box-shadow:inset 0 2px 0 rgba(255,255,255,.9),inset 0 -1px 0 rgba(16,53,84,.08),0 14px 36px -13px rgba(13,42,67,.28),0 0 0 1px rgba(184,134,43,.12);-webkit-backdrop-filter:blur(20px) saturate(1.5);backdrop-filter:blur(20px) saturate(1.5)}
  .stock-page.has-activity .stock-dock{z-index:45}
- .stock-page .stock-dock button{position:relative;z-index:1;min-height:52px;padding:0 3px;border-radius:999px;background:transparent;color:var(--slate);font-size:13px;box-shadow:none;transition:color .2s,transform .2s}
+ .stock-page .stock-dock button{position:relative;z-index:1;min-height:52px;padding:0 3px;border-radius:999px;background:transparent;color:var(--navy);font-size:13px;box-shadow:none;transition:color .2s,transform .2s}
  .stock-page .stock-dock button.selected,.stock-page .stock-dock button:hover{background:transparent;color:var(--navy)}
  .stock-page.has-dock .stock-soundbar{left:14px;right:14px;width:auto;bottom:calc(91px + env(safe-area-inset-bottom));border-radius:22px}
  .stock-page.has-sheet .stock-soundbar{display:none}
