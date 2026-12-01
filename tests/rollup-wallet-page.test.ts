@@ -260,16 +260,16 @@ test('an asset send reads display units, keys its quote on the atomic units, and
  const wallet=walletPage(),form=/<form className="stock-send"[\s\S]*?<\/form>/.exec(wallet)?.[0]??'',early=wallet.indexOf('if(!secret||!wallet)return');
  assert.ok(wallet.includes('units=assetId?parseAssetAmount(amount,decimals):undefined'));
  assert.ok(wallet.includes('const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);'),'details arriving change the units, so the quote is redone');
- assert.ok(wallet.includes('{raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrier||DUST),assets:[{assetId,amount:units!}]}'),'a unified link pays an Arkade-only asset on its Arkade leg');
+ assert.ok(wallet.includes('{raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'),'a unified link pays an Arkade-only asset on its Arkade leg');
  assert.doesNotMatch(wallet,/amount:BigInt\(amount\)|raw:to\.trim\(\)/);
  assert.ok(form.includes(`{held.length>0&&<label>Asset<select value={assetId} onChange={e=>{setAssetId(e.target.value);setAmount('');setPendingLink(undefined);setCodeError(c=>c===ASSET_DETAILS_PENDING?'':c);}}><option value="">Bitcoin</option>{held.map(h=>{const meta=metadata?.get(h.assetId);return <option key={h.assetId} value={h.assetId}>{assetTitle(h.assetId,meta)} · {UNVERIFIED}</option>;})}</select></label>}`));
  assert.doesNotMatch(form,/reserves\.map/);
  assert.ok(form.includes(`inputMode={decimals>0?'decimal':'numeric'}`));
  assert.ok(wallet.includes(`unit=assetId?markedUnit(sendMeta):'sats'`),'the label, both limit lines and the amount error carry the mark');
  assert.ok(wallet.includes('recipientError=assetRecipientError(sendAsset,to)'));
- assert.ok(form.includes('{recipientError&&<p className="stock-blocked" role="alert">{recipientError}</p>}'));
+ assert.ok(form.includes('{recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}'));
  assert.ok(form.includes('{!to.trim()&&sendAsset?.shielded!==0n&&<button type="button" className="stock-ghost"'),'no claim link for units outside the pool');
- assert.ok(wallet.includes('wallet!.mintLink(assetId?units!:BigInt(amount),assetId||undefined)'));
+ assert.ok(wallet.includes('wallet!.mintLink(assetId?units!:sendSats!,assetId||undefined)'));
  for(const hook of [`useEffect(()=>{if(assetId&&!sendAsset){setAssetId('');setAmount('');}},[assetId,!!sendAsset]);`,`if(id===assetId&&was!==decimals)setAmount('');`])assert.ok(wallet.includes(hook)&&wallet.indexOf(hook)<early,hook);
 });
 
@@ -297,7 +297,7 @@ test('while a payment link waits, neither a quote nor a claim link can start',()
  const wallet=walletPage(),form=/<form className="stock-send"[\s\S]*?<\/form>/.exec(wallet)?.[0]??'';
  assert.ok(wallet.includes('sendBlocked=!!pendingLink||(!!assetId&&(!sendAsset||units===undefined))'));
  assert.match(wallet,/if\(!wallet\|\|tab!=='send'[^\n]*\|\|sendBlocked\|\|!!recipientError\|\|/);
- assert.match(form,/<button className="stock-primary" disabled=\{[^}]*\|\|sendBlocked\|\|!!recipientError\}/);
+ assert.match(form,/<button className="stock-primary" disabled=\{[^}]*\|\|sendBlocked\|\|!!recipientError\|\|!!carrierError\}/);
  assert.match(form,/<button type="button" className="stock-ghost" disabled=\{[^}]*\|\|!amount\|\|sendBlocked\} onClick=\{\(\)=>void mintLink\(\)\}>Create a claim link/);
 });
 

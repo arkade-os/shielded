@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
-import {bindPullToRefresh,bindSheetBack,bindSheetGestures,bindSwipeGesture,longPress,sheetGesture,sheetOffset,sheetResistance,sheetSnap,sheetSnapMs} from '../app/src/wallet-gestures.ts';
+import {bindPullToRefresh,bindScrollHint,bindSheetBack,bindSheetGestures,bindSwipeGesture,longPress,sheetGesture,sheetOffset,sheetResistance,sheetSnap,sheetSnapMs} from '../app/src/wallet-gestures.ts';
 
 class TestDocument extends EventTarget {visibilityState='visible';defaultView=Object.assign(new EventTarget(),{getComputedStyle:(el:TestElement)=>({overflowX:el.overflowX})});scrollingElement?:TestElement;}
 class TestElement extends EventTarget {
@@ -465,4 +465,16 @@ test('movement or an early release stops a long press, and a new press forgets a
  assert.equal(holds,0);assert.equal(press.spent(),false);
  press.down(0,0);t.mock.timers.tick(500);assert.equal(holds,1);
  press.down(5,5);press.up();assert.equal(press.spent(),false,'Android sends no click after a hold, so the next tap must still open');
+});
+
+test('a scroll hint marks the scroller only while content sits below its bottom edge, and re-checks on resize',t=>{
+ const resized:(()=>void)[]=[];let observed=0,disconnected=0;
+ const previous=globalThis.ResizeObserver;t.after(()=>{globalThis.ResizeObserver=previous;});
+ globalThis.ResizeObserver=class{constructor(cb:()=>void){resized.push(cb);}observe(){observed++;}disconnect(){disconnected++;}unobserve(){}} as never;
+ const classes=new Set<string>(),scroller=Object.assign(new EventTarget(),{scrollTop:0,clientHeight:703,scrollHeight:876,classList:{toggle:(name:string,on:boolean)=>{if(on)classes.add(name);else classes.delete(name);}}});
+ const dispose=bindScrollHint(scroller as never,[{}] as never);
+ assert.ok(classes.has('has-more'));assert.equal(observed,2,'the scroller and its content');
+ scroller.scrollTop=173;scroller.dispatchEvent(new Event('scroll'));assert.ok(!classes.has('has-more'),'at the end');
+ scroller.scrollTop=0;scroller.scrollHeight=703;resized[0]!();assert.ok(!classes.has('has-more'),'content that fits shows no hint');
+ dispose();scroller.scrollHeight=900;scroller.dispatchEvent(new Event('scroll'));assert.ok(!classes.has('has-more'));assert.equal(disconnected,1);
 });

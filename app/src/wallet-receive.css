@@ -28,7 +28,7 @@
 .receive-action{display:grid;justify-items:center;gap:8px;width:100%;min-width:0}
 .receive-controls{display:flex;max-width:100%;overflow:hidden;border:1px solid rgba(184,134,43,.45);border-radius:999px;background:#fffaf1;box-shadow:inset 0 1px 0 #fff}
 .receive-portal .receive-controls button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 17px;border:0;border-radius:0;background:transparent;color:var(--receive-ink);box-shadow:none;font-size:13px;font-weight:600;cursor:pointer;transition:background .2s,transform .2s}
-.receive-portal .receive-controls button+button{border-left:1px solid rgba(184,134,43,.45)}
+.receive-portal .receive-controls button~button{border-left:1px solid rgba(184,134,43,.45)}
 .receive-portal .receive-controls button::after{display:none}
 .receive-portal .receive-controls button:first-child{background:var(--receive-ink);border-color:var(--receive-ink);color:var(--receive-pearl)}
 .receive-portal .receive-controls button:active{transform:scale(.96)}

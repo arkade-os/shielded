@@ -340,8 +340,10 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
 
 export function pageSheet(render:(state:StepState|undefined)=>void){
  type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
- let generation=0,active:Owner|undefined,state:StepState|undefined;
- const watched=new WeakMap<PaymentHandle,Owner>();
+ let generation=0,active:Owner|undefined,state:StepState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
+ const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
+ // Only the newest that has not succeeded: a running or failed one is watched (so announce's empty rejection handler is deliberate: a failure stays not-done).
+ function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title);}
  function begin(title:string):Owner{
   let off=()=>{},dismissed=false;active?.attach(()=>{});const mine=++generation;
   const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=next;render(next);};
@@ -352,15 +354,26 @@ export function pageSheet(render:(state:StepState|undefined)=>void){
   };
   state=undefined;
   const owner:Owner={current:()=>mine===generation,update,fail:(error:unknown)=>update(s=>({...s,error:errorText(error)})),
-   dismiss(){if(mine!==generation)return;dismissed=true;state=undefined;render(undefined);},
+   dismiss(){if(mine!==generation)return;dismissed=true;state=undefined;render(undefined);if(!owned)flush();},
    attach(next){off();off=next;}};
   active=owner;
   return owner;
  }
- return {
+ const api={
   begin,
+  /** While a user action owns the sheet, a wallet-announced handle waits: run() watches it if it is its own, release() otherwise. */
+  announce(next:PaymentHandle,title:string,userOwned:boolean){
+   if(!userOwned){api.watch(next,title);return;}
+   owned=true;announced.set(next,title);
+   const entry={handle:next,title,done:false};deferred.push(entry);
+   void Promise.resolve().then(()=>next.settled()).then(()=>{entry.done=true;},()=>{});
+  },
+  /** The user action that owned the sheet has ended: a deferred handle shows once nothing else is on the sheet. */
+  release(){owned=false;if(state===undefined)flush();},
   watch(next:PaymentHandle,title:string){
    const previous=watched.get(next);if(previous)return previous;
+   deferred=deferred.filter(entry=>entry.handle!==next);
+   title=announced.get(next)??title;
    const selected=begin(title);watched.set(next,selected);
    selected.attach(watchHandle(next,title,s=>selected.update(()=>s)));
    // StepState keeps only the message, and a handle the wallet started (auto-shield) has no run() to word its failure.
@@ -368,8 +381,9 @@ export function pageSheet(render:(state:StepState|undefined)=>void){
    return selected;
   },
   clear(){active?.dismiss();},
-  stop(){generation++;active?.attach(()=>{});active=undefined;state=undefined;},
+  stop(){generation++;active?.attach(()=>{});active=undefined;state=undefined;deferred=[];},
  };
+ return api;
 }
 
 type QuoteFunds={token?:string;notes:readonly {nullifier:bigint;asset:bigint;amount:bigint}[];inFlight:ReadonlySet<bigint>};
@@ -388,18 +402,21 @@ export function pageQuoteFunds(read:()=>QuoteFunds,invalidate:()=>void){
 }
 
 type QuoteContext={wallet:object;revision:number;key:string};
-export function pageQuotes(render:()=>void){
- let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean}|undefined;
+// ponytail: a timing guard until Send gets a separate review step
+export const QUOTE_SETTLE_MS=500;
+export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now()){
+ let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number}|undefined;
  const matches=(a:QuoteContext,b:QuoteContext)=>a.wallet===b.wallet&&a.revision===b.revision&&a.key===b.key;
  let expiry:ReturnType<typeof setTimeout>|undefined;const clear=()=>{generation++;selected=undefined;clearTimeout(expiry);};
  return {
   clear,
   invalidate(context:QuoteContext){if(selected&&!matches(selected.context,context))clear();},
   read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean}{return selected&&matches(selected.context,context)?selected:{};},
+  confirmable(context:QuoteContext){return !!selected?.quote&&matches(selected.context,context)&&now()-selected.at!>=QUOTE_SETTLE_MS;},
   load(context:QuoteContext,route:()=>Promise<RouteQuote>){
    const mine=++generation;clearTimeout(expiry);selected={context,pending:true};render();
-   void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote};render();
-    const at=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,wait=at===undefined?NaN:at*1000-Date.now();
+   void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote,at:now()};render();
+    const expires=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,wait=expires===undefined?NaN:expires*1000-Date.now();
     if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'This quote expired. Get a new one.'};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
    return()=>{if(mine===generation)clear();};
   },

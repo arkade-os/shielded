@@ -15,6 +15,7 @@ import {loadOhttpKey} from './rollup/ohttp-keys.ts';
 import {createRendezvousRouter,RFQ_RELAYS} from './rollup/rendezvous.ts';
 import {openRollupService,rollupDepositFeeFromEnv,type RollupService} from './rollup/service.ts';
 import {createSolverRegistryMirror} from './rollup/solver-registry.ts';
+import {securityHeadersMiddleware} from './security-headers.ts';
 import {MUTINY_ARK_URL,parseStockEndpoint} from './stock/network.ts';
 import {LNURL_BASE} from './shielded/network-privacy.ts';
 import {serveWeb} from './web.ts';
@@ -25,7 +26,7 @@ const rapidsnark=join(root,'bin','rapidsnark');
 let service:RollupService|undefined,stopping=false,timer:ReturnType<typeof setTimeout>|undefined;
 
 // Dokploy's proxy sits on a private network; only such a hop may name the client, so a direct caller cannot.
-const app=express();app.disable('x-powered-by');app.set('trust proxy','loopback, linklocal, uniquelocal');app.use(compression());
+const app=express();app.disable('x-powered-by');app.set('trust proxy','loopback, linklocal, uniquelocal');app.use(compression());app.use(securityHeadersMiddleware);
 // Health stays green while waiting for a previous instance's volume lock, or the rollout would never finish.
 app.get('/health',(_req,res)=>{const phase=service?.status().phase??'starting';res.status(phase==='blocked'?503:200).json({ok:phase!=='blocked',ready:phase==='ready',phase});});
 app.get('/readyz',(_req,res)=>res.status(service?.ready()?200:503).json({ready:!!service?.ready()}));
