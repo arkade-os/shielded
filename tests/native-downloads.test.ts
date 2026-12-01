@@ -37,6 +37,7 @@ test('all five install guides remain available while public downloads are unavai
  assert.equal([...html.matchAll(/<ol>/g)].length,5);
  assert.match(html,/build from source/);
  assert.match(html,/Mutinynet test coins only/);
+ assert.match(html,/keep your recovery phrase in the device vault/);
  assert.doesNotMatch(html,/href=""|github\.com\/[^" ]*\/actions\/|releases\/latest|releases\/download\/latest/);
  assert.equal([...html.matchAll(/class="nd-download"/g)].length,0);
 });

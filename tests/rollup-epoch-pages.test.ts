@@ -19,7 +19,7 @@ import type {PoolApi} from '../src/shielded/pool.ts';
 import {epochPool,posted} from './fixtures/epoch-pool.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
-const {default:ShieldedHome}=await import('../app/src/ShieldedHome.tsx');
+const {default:ShieldedHome,statusLine}=await import('../app/src/ShieldedHome.tsx');
 
 const poseidon=await buildPoseidon(),hash=(values:bigint[])=>BigInt(poseidon.F.toObject(poseidon(values)));
 const [aliceKeys,bobKeys]=['11','22'].map(byte=>deriveRollupKeys2(byte.repeat(32),'mutinynet')) as [ReturnType<typeof deriveRollupKeys2>,ReturnType<typeof deriveRollupKeys2>];
@@ -51,6 +51,20 @@ test('the landing page explains epochs, and the numbers in it are the code\'s',(
  assert.deepEqual(cells('Constraints'),[count(pin('epoch-spend')),`${count(pin('epoch-batch-spend'))} (spend)`],'the proof sizes the CI budget job pins, not genesis 3\'s');
  assert.doesNotMatch(text,/genesis 3|\bASP\b|\bround\b/i);
  for(const doc of ['README.md','SECURITY.md'])assert.doesNotMatch(readFileSync(doc,'utf8'),/\bASP\b|\bround\b/i,doc);
+});
+
+test('the landing keeps private only what SECURITY.md says stays private, and says what it is',()=>{
+ const html=renderToStaticMarkup(createElement(ShieldedHome)),text=plain(html),security=readFileSync('SECURITY.md','utf8');
+ assert.match(html,/>Your balance<\/li>/);assert.match(html,/>That notes spent together in one payment belong to one owner<\/li>/);
+ for(const phrase of ['Fund your wallet. It moves new bitcoin into the pool for you.','notes from that epoch and the epoch before it could no longer be recovered','While your wallet is open it refreshes on its own, and nobody can tell a refresh from a payment.','Unaudited research software on Mutinynet. Test funds only.','your recovery phrase. Keep that phrase safe'])assert.ok(text.includes(phrase),phrase);
+ assert.doesNotMatch(text,/which notes are yours|shield an amount|You do nothing|recovery secret/);
+ for(const claim of [/co-spending multiple notes publicly groups them as belonging to one owner/,/notes from that epoch and the previous epoch cannot be recovered/,/unaudited research software for Mutinynet test coins/])assert.match(security,claim);
+});
+
+test('the landing status line always says something',()=>{
+ const line=(pool:object|undefined,error=false)=>statusLine(pool as never,error);
+ assert.deepEqual([line(undefined),line(undefined,true),line({phase:'ready',message:''}),line({phase:'genesis',message:'Proving genesis'})],['Checking the pool…','Pool status is unavailable right now.','The test pool is open on Mutinynet.','Proving genesis']);
+ for(const pool of [{phase:'starting',message:''},{phase:'blocked',message:' '},{phase:'keys'}])assert.equal(line(pool),'The pool is not open right now.',JSON.stringify(pool));
 });
 
 test('the verify page names the pool it checked against, on a verified link and on a refused one',async()=>{
