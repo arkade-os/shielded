@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import fs,{mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
@@ -558,6 +559,21 @@ test('a restart replays its own records back to the committed state across a rot
  await assert.rejects(w.open(t),/head commits to/);
  writeFileSync(path,original);
  assert.equal((await w.open(t)).state.commitment(),commitment,'the refusal released the journal');
+});
+
+test('a batch record reaches its file fsynced and whole, whether the operator landed the batch or followed it',async t=>{
+ const w=await world(64),a=await w.open(t),dir=mkdtempSync(join(tmpdir(),'rollup-epoch-synced-')),b=await w.open(t,{directory:dir});
+ const opened=new Map<number,string>(),synced:string[]=[],open=fs.openSync,fsync=fs.fsyncSync;
+ t.mock.method(fs,'openSync',(...args:Parameters<typeof fs.openSync>)=>{const fd=open(...args);opened.set(fd,String(args[0]));return fd;});
+ t.mock.method(fs,'fsyncSync',(fd:number)=>{synced.push(opened.get(fd)!);fsync(fd);});
+ syncBuiltinESMExports();
+ try{await land(a,'spend',[fastSpend(a.state)]);await b.follow({...landedTx(w,0),at:1});}
+ finally{t.mock.restoreAll();syncBuiltinESMExports();}
+ for(const at of [w.dir,dir]){
+  const batches=join(at,'batches'),text=readFileSync(join(batches,'0.json'),'utf8');
+  assert.ok(synced.some(path=>path.startsWith(join(batches,'0.json'))),`${at}: ${synced.join(', ')}`);
+  assert.deepEqual([text,readdirSync(batches)],[JSON.stringify(JSON.parse(text)),['0.json']]);
+ }
 });
 
 const queue=async(op:Operator,client=fastSpend(op.state))=>{await op.submit(client);op.addPadding(padsFor(op.state,'spend',BATCH_SLOTS-1));return client;};

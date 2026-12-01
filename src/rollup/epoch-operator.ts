@@ -151,7 +151,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
    writeFileSync(keptPath(plan),JSON.stringify(plan));return true;
   },
   apply:(archive,plan,receipt)=>{
-   writeFileSync(bodyPath(archive.batches),JSON.stringify({...plan.record,txid:receipt.txid,at:now()}));indexTxid(archive.batches,receipt.txid);batchTxids?.add(receipt.txid);
+   writeSnapshot(bodyPath(archive.batches),new TextEncoder().encode(JSON.stringify({...plan.record,txid:receipt.txid,at:now()})));indexTxid(archive.batches,receipt.txid);batchTxids?.add(receipt.txid);
    lastBatchAt[plan.record.kind]=now();
    if(state.batchCount===archive.batches)applyRecord(state,plan.record);
    const tx=Transaction.fromPSBT(base64.decode(receipt.signedArkTx)),coin=(vout:number)=>({txid:tx.id,vout,value:Number(tx.getOutput(vout).amount),sourceTxHex:hex.encode(tx.toBytes(true,true))});
@@ -477,7 +477,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
     const record:RollupEpochRecord={kind:facts.kind,slots:slots
      ?slots.map((s,i)=>({...s,publics:facts.publics[i]!.map(String)}))
      :facts.nullifiers.map((nf,i)=>({anchor:'0',nullifiers:nf.map(String),commitments:['0','0'],ctDigest:'0',groupId:'0',groupSize:0,publics:facts.publics[i]!.map(String)})),noteBlockRoot:String(facts.noteBlockRoot),txid:tx.id,at:external.at};
-    writeFileSync(bodyPath(archive.batches),JSON.stringify(record));
+    writeSnapshot(bodyPath(archive.batches),new TextEncoder().encode(JSON.stringify(record)));
     state.applyFromChain(facts.kind,facts.nullifiers,facts.noteBlockRoot);
     if(state.rotatesNext())flushPadding();
     const coin=(vout:number)=>({txid:tx.id,vout,value:Number(tx.getOutput(vout).amount),sourceTxHex:hex.encode(tx.toBytes(true,true))});
