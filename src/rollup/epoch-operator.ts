@@ -473,28 +473,31 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
      });
     };
     if(slots)check(slots);
-    let givenUp:{kind:string;plan:()=>RollupEpochPlan|undefined}|undefined;
-    const waitOrGiveUp=(kind:string,until:string,plan:()=>RollupEpochPlan|undefined)=>{
-     if(now()-external.at<=OWN_FOLLOW_GRACE_MS)throw new Error(`Transaction ${tx.id} is this operator's ${kind} batch ${archive.batches}; ${until} once the network shows it.`);
-     givenUp={kind,plan};
+    let givenUp:{kind:string;plan:()=>RollupEpochPlan|undefined;failed?:{error:unknown}}|undefined;
+    // Past the grace a lookup that throws counts as one that does not confirm, or an indexer that keeps failing would refuse the follow for good.
+    const waitOrGiveUp=(kind:string,until:string,plan:()=>RollupEpochPlan|undefined,failed?:{error:unknown})=>{
+     if(now()-external.at<=OWN_FOLLOW_GRACE_MS){if(failed)throw failed.error;throw new Error(`Transaction ${tx.id} is this operator's ${kind} batch ${archive.batches}; ${until} once the network shows it.`);}
+     givenUp={kind,plan,...(failed?{failed}:{})};
     };
     if(journal.status().pending){
      const plan=journal.pendingPlan()!;
      if(Transaction.fromPSBT(base64.decode(plan.request.arkTx)).id===tx.id){
       // Only the plan holds this batch's note records. Without `sent`, reconcile cannot abandon a plan whose transaction landed.
-      const was=sent;let r:{receipt?:StockNativeReceipt}={};sent=undefined;
-      try{r=await journal.reconcile() as {receipt?:StockNativeReceipt};}finally{if(!r.receipt)sent=was;}
+      const was=sent;let r:{receipt?:StockNativeReceipt}={},failed:{error:unknown}|undefined;sent=undefined;
+      try{r=await journal.reconcile() as {receipt?:StockNativeReceipt};}catch(error){failed={error};}finally{if(!r.receipt)sent=was;}
       if(r.receipt){inflight=[];inflightPadding=[];return {batch:archive.batches,txid:r.receipt.txid};}
-      waitOrGiveUp('own','it settles from its plan',()=>plan);
+      waitOrGiveUp('own','it settles from its plan',()=>plan,failed);
      }
      journal.discard();sent=undefined;
      if(state.batchCount>archive.batches)state.undoLast();
      padding[inflightKind].unshift(...inflightPadding);pending[inflightKind].unshift(...inflight);inflight=[];inflightPadding=[];
     }
     if(existsSync(join(kept,`${tx.id}.json`))){
-     const adopted=await adopt(tx.id);
+     let adopted:RollupTick|false,failed:{error:unknown}|undefined;
+     // A throw after adopt journaled the plan leaves it pending, which only the pending path may settle.
+     try{adopted=await adopt(tx.id);}catch(error){if(journal.status().pending)throw error;failed={error};}
      if(adopted&&'txid' in adopted)return {batch:adopted.batch,txid:adopted.txid};
-     if(adopted!==false)waitOrGiveUp('abandoned','it is adopted from its kept plan',()=>readKept(`${tx.id}.json`)?.plan);
+     if(adopted!==false)waitOrGiveUp('abandoned','it is adopted from its kept plan',()=>readKept(`${tx.id}.json`)?.plan,failed);
     }
     if(givenUp){
      // The plan's slots are this transaction's own, but they are verified as posted slots are, against the chain, before any is kept.
@@ -506,7 +509,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
        if(replica.commitment()!==facts.commitment||replay.daRoot!==facts.daRoot)throw new Error('The record does not match the state the transaction committed to.');
        slots=own;why='';}
      }catch(error){why=(error as Error).message;}
-     console.warn(`[rollup] Transaction ${tx.id} landed over ${OWN_FOLLOW_GRACE_MS/60_000} minutes ago and the network still does not confirm this operator's ${givenUp.kind} plan for batch ${archive.batches}; `+
+     console.warn(`[rollup] Transaction ${tx.id} landed over ${OWN_FOLLOW_GRACE_MS/60_000} minutes ago and the network still does not confirm this operator's ${givenUp.kind} plan for batch ${archive.batches}${givenUp.failed?` (its lookup failed: ${(givenUp.failed.error as Error)?.message??String(givenUp.failed.error)})`:''}; `+
       (why?`the plan's slots do not verify (${why}), so it is followed ${external.slots?'with the posted slots':'chain-only'} and that plan's note records are given up.`:'it is followed with the plan\'s own slots.'));
     }
     if(facts.kind==='recover')for(const s of slots??[])if(s.origin!==undefined)preload(s.origin,' (restore it, or follow this batch chain-only, without slots)');

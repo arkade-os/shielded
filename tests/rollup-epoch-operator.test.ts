@@ -628,8 +628,8 @@ test('after a restart, following the winner drops the journaled plan with no app
 const body=(r:RollupEpochRecord)=>({kind:r.kind,slots:r.slots,noteBlockRoot:r.noteBlockRoot});
 /** The operator's batch lands but its submit throws, so its plan stays journaled; `ref` builds the same batch on a network that answers, for the record the plan holds. */
 async function lostAnswer(t:TestContext,indexed:boolean){
- const w=await world(64),found=new Map<string,StockNativeReceipt>(),drops:string[][]=[],net={indexed},refDir=mkdtempSync(join(tmpdir(),'rollup-epoch-ref-'));
- const transport:RollupTransport={...w.transport,lookup:async request=>net.indexed?found.get(request.arkTx):undefined,
+ const w=await world(64),found=new Map<string,StockNativeReceipt>(),drops:string[][]=[],net={indexed,broken:''},refDir=mkdtempSync(join(tmpdir(),'rollup-epoch-ref-'));
+ const transport:RollupTransport={...w.transport,lookup:async request=>{if(net.broken)throw new Error(net.broken);return net.indexed?found.get(request.arkTx):undefined;},
   submit:async(request,first)=>{found.set(request.arkTx,await w.transport.submit(request,first));throw new Error('proxy timeout');}};
  const open=()=>w.open(t,{transport,onDrop:ids=>drops.push(ids)}),op=await open();
  const ref=await w.open(t,{directory:refDir,transport:{...w.transport,submit:async(request,first)=>{const receipt=await w.transport.submit(request,first);w.landed.pop();return receipt;}}});
@@ -684,6 +684,27 @@ test('past the own-follow grace, a kept plan the network never confirms is follo
  assert.deepEqual([op.status().pending,kept(w)],[{id:'batch-1',stage:'submitted'},0]);
 });
 
+test('a lookup that throws refuses a follow of the operator\'s own batch inside the grace, keeping its resend grace, and past it the plan\'s slots are followed and the error named once',async t=>{
+ const {w,op,net,mine,expected}=await lostAnswer(t,false),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0),landed=Date.now()-OWN_FOLLOW_GRACE_MS;
+ net.broken='indexer unreachable';
+ await assert.rejects(op.follow({...landedTx(w,0),at:landed+5000}),/indexer unreachable/);
+ net.broken='';assert.match(await blocked(op),/no known outcome/,'sent as on the not-confirmed path');
+ net.broken='indexer unreachable';
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:landed-1}),{batch:0,txid:tx.id});
+ assert.deepEqual([op.status().pending,body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id)],[undefined,body(expected),true,headAt(op),1]);
+ assert.match(String(warn.mock.calls.find(c=>String(c.arguments[0]).includes(tx.id))!.arguments[0]),/indexer unreachable/);
+});
+
+test('a lookup that throws refuses a follow of a kept plan inside the grace, and past it the plan\'s slots are followed and the error named once',async t=>{
+ const {w,op,net,mine,expected}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0);
+ net.broken='indexer unreachable';
+ await assert.rejects(op.follow({...landedTx(w,0),at:net.clock}),/indexer unreachable/);
+ assert.equal(kept(w),1);
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:net.clock-OWN_FOLLOW_GRACE_MS-1}),{batch:0,txid:tx.id});
+ assert.deepEqual([body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id)],[body(expected),true,headAt(op),1]);
+ assert.match(String(warn.mock.calls.find(c=>String(c.arguments[0]).includes(tx.id))!.arguments[0]),/indexer unreachable/);
+});
+
 test('past the own-follow grace, a kept plan whose slots do not verify falls back to the posted slots, and the warning says so',async t=>{
  const {w,op,net}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0),path=join(w.dir,'abandoned',`${tx.id}.json`),plan=JSON.parse(readFileSync(path,'utf8'));
  plan.record.slots[0].ctDigest='7';writeFileSync(path,JSON.stringify(plan));
@@ -734,8 +755,8 @@ test('a follow whose journal write fails applies nothing, and the batch is follo
 
 /** The operator's batch reaches the network but every answer is lost, so it is abandoned and kept; `net.indexed` later shows it landed. `ref` builds the same batch on a network that answers. */
 async function abandonedLate(t:TestContext){
- const w=await world(64),net={landed:undefined as {arkTx:string;receipt:StockNativeReceipt}|undefined,indexed:false,clock:1_000_000},drops:string[][]=[],refDir=mkdtempSync(join(tmpdir(),'rollup-epoch-ref-'));
- const transport:RollupTransport={...w.transport,unspent:async()=>!(net.indexed&&net.landed),lookup:async request=>net.indexed&&net.landed?.arkTx===request.arkTx?net.landed.receipt:undefined,
+ const w=await world(64),net={landed:undefined as {arkTx:string;receipt:StockNativeReceipt}|undefined,indexed:false,clock:1_000_000,broken:''},drops:string[][]=[],refDir=mkdtempSync(join(tmpdir(),'rollup-epoch-ref-'));
+ const transport:RollupTransport={...w.transport,unspent:async()=>!(net.indexed&&net.landed),lookup:async request=>{if(net.broken)throw new Error(net.broken);return net.indexed&&net.landed?.arkTx===request.arkTx?net.landed.receipt:undefined;},
   submit:async(request,first)=>{if(net.landed)throw new Error('the emulator already knows this batch');net.landed={arkTx:request.arkTx,receipt:await w.transport.submit(request,first)};throw new Error('proxy timeout after the emulator accepted it');}};
  const op=await w.open(t,{transport,now:()=>net.clock,onDrop:ids=>drops.push(ids)});
  const ref=await w.open(t,{directory:refDir,transport:{...w.transport,submit:async(request,first)=>{const receipt=await w.transport.submit(request,first);w.landed.pop();return receipt;}}});
