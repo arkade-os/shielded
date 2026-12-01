@@ -19,7 +19,7 @@ import {statementOf} from '../packages/protocol/src/rollup/notes.ts';
 import {nullifierHint} from '../packages/protocol/src/rollup/scan.ts';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupWitness,type SnarkProof} from '../src/rollup/covenant.ts';
-import {openRollupEpochOperator} from '../src/rollup/epoch-operator.ts';
+import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS} from '../src/rollup/epoch-operator.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
 import {EPOCH_KEY_FILES,openRollupService,rollupDepositFeeFromEnv,rollupEpochLenOf,rollupEpochPin,rollupGenesisOf,rollupProvingOf,rollupSpecOf,type RollupService} from '../src/rollup/service.ts';
 import {encodeEpochSpend,openSpendStore} from '../src/rollup/spend-store.ts';
@@ -279,6 +279,31 @@ test('/external waits for the batch in flight, then follows the winner though th
  assert.deepEqual(await followed,{batch:0,txid:winner});
  assert.deepEqual([order,service.status().pool!.batches],[['batch','external'],1],'the follow took its turn after the tick, though the submitted batch was unresolved');
  service.close();
+});
+
+/** Stops the service's tick loop: the tick already on a real timer runs, and every later one waits on a mocked clock that only the test moves. */
+const freezeTicks=async(t:TestContext,apis:('setTimeout'|'Date')[]=['setTimeout'])=>{const wait=setTimeout;t.mock.timers.enable({apis,now:Date.now()});await new Promise(resolve=>wait(resolve,1500));};
+
+test('/external of the pool\'s own batch is refused while young and followed once the grace runs out, though the indexer gives no landing time',async t=>{
+ const net=offline(),service=await ready(net,scratch('rollup-epoch-undated-'),keySet('epoch'),'64'),{submit,lookup}=net.transport;
+ let landed=false;
+ net.transport.submit=async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await submit(request,first);throw new Error('proxy timeout');};
+ net.transport.lookup=async()=>undefined;
+ t.after(()=>{net.transport.submit=submit;net.transport.lookup=lookup;});
+ await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
+ const spend=epochSpend(deposit(anchors(service),0n)) as {id:string};
+ await service.submit(spend as never);
+ await until('the batch landed and its lost answer blocks the pool',()=>net.landed.length===1&&net.logs.some(line=>line.includes('proxy timeout')),net);
+ const txid=net.landed[0]!.id;
+ await freezeTicks(t,['setTimeout','Date']);
+ t.mock.method(console,'warn',()=>{});
+ const first=Date.now();
+ await assert.rejects(service.external(txid),/own batch 0/);
+ t.mock.timers.setTime(first+20*60_000);
+ await assert.rejects(service.external(txid),/own batch 0/,'the grace runs from the first sight of the transaction, not from each call');
+ t.mock.timers.setTime(first+OWN_FOLLOW_GRACE_MS+60_000);
+ assert.deepEqual(await service.external(txid),{batch:0,txid});
+ assert.deepEqual([service.spend(spend.id),chainOnly(batchesOf(service,0,1)[0]!)],[{status:'included',batch:0,txid},false]);
 });
 
 test('/external of the pool\'s own batch whose answer was lost settles it from its plan, and its spend reads included',async t=>{

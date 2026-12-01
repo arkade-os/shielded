@@ -110,7 +110,7 @@ function checkUnit(unit:readonly RollupEpochSpend[]):void {
 }
 
 export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
- const now=o.now??Date.now,verify=o.verify??verifyRollupProof,pool=rollupEpochPoolTree(o.serverKey,o.emulatorKey,o.leaves,o.exitDelay),serverKeyHex=hex.encode(o.serverKey);
+ const now=o.now??(()=>Date.now()),verify=o.verify??verifyRollupProof,pool=rollupEpochPoolTree(o.serverKey,o.emulatorKey,o.leaves,o.exitDelay),serverKeyHex=hex.encode(o.serverKey);
  const feeEcdh=o.depositFee&&await viewEcdh(o.depositFee.viewSecret),batchTxids=o.depositFee&&new Set<string>();
  const bodies=join(o.directory,'batches');mkdirSync(bodies,{recursive:true});
  const kept=join(o.directory,'abandoned');mkdirSync(kept,{recursive:true});

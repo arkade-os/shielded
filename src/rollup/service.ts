@@ -211,6 +211,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  let stopped=false,kick=()=>{};
  /** Set once the batch loop runs: a follow rewrites the head too, so it takes the same turn renewal and listing adoption do. */
  let follow:<T>(work:()=>Promise<T>)=>Promise<T>=work=>work();
+ // The transaction last seen spending the head, and when: a follow's landing time when the indexer gives none, so the operator's own-batch grace still runs out.
+ let spender:{txid:string;at:number}|undefined;
  const timers=new Set<ReturnType<typeof setTimeout>>();
  const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn();},ms);timers.add(t);return t;};
  const checkpointTimes:number[]=[];
@@ -542,8 +544,9 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const second=checkpoints[1]?.getInput(0),moved=second&&Object.entries(archive.reserves).find(([,c])=>c.txid===hex.encode(second.txid!)&&c.vout===second.index)?.[0];
    const outs=(await indexer.getVtxos({outpoints:[{txid,vout:0},{txid,vout:1}]})).vtxos,created=outs.find(v=>v.vout===0)?.createdAt;
    const reserveAmount=moved?String(outs.find(v=>v.vout===1)?.assets?.find(a=>a.assetId===moved)?.amount??0):undefined;
-   const followed={tx,checkpoints:checkpoints as Transaction[],at:created instanceof Date?created.getTime():Date.now(),...(reserveAmount!==undefined?{reserveAmount}:{})};
-   const result=await follow(()=>operator.follow({...followed,slots}));included(result.batch,result.txid);return result;
+   if(spender?.txid!==txid)spender={txid,at:Date.now()};
+   const followed={tx,checkpoints:checkpoints as Transaction[],at:created instanceof Date?created.getTime():spender.at,...(reserveAmount!==undefined?{reserveAmount}:{})};
+   const result=await follow(()=>operator.follow({...followed,slots}));if(spender?.txid===txid)spender=undefined;included(result.batch,result.txid);return result;
   },
   submit:async(spend:Omit<RollupEpochSpend,'receivedAt'>,coin?:CoinRef)=>{
    if(!live)throw new Error('The rollup pool is not open yet.');
