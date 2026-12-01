@@ -186,8 +186,18 @@ function Plate(){
  </section>;
 }
 
-// Not rollupApi: its module pulls the Arkade SDK into the landing's first paint. One GET, so a failure reads as unavailable at once.
-export const landingStatus=(fetcher:typeof fetch=fetch,ms=20_000)=>{const read=new AbortController(),timer=setTimeout(()=>read.abort(new Error('The pool did not answer in time.')),ms);return fetcher('/api/rollup/status',{cache:'no-store',signal:read.signal}).then(response=>response.ok?response.json() as Promise<RollupPoolStatus>:Promise.reject(new Error(`The pool answered ${response.status}.`))).finally(()=>clearTimeout(timer));};
+// Not rollupApi: its module pulls the Arkade SDK into the landing's first paint.
+export async function landingStatus(fetcher:typeof fetch=fetch,{tries=3,pauseMs=2_000,deadlineMs=10_000,signal}:{tries?:number;pauseMs?:number;deadlineMs?:number;signal?:AbortSignal}={}):Promise<RollupPoolStatus>{
+ for(let attempt=1;;attempt++){
+  signal?.throwIfAborted();
+  const read=new AbortController(),leave=()=>read.abort(signal?.reason),timer=setTimeout(()=>read.abort(new Error('The pool did not answer in time.')),deadlineMs);
+  signal?.addEventListener('abort',leave);
+  try{const response=await fetcher('/api/rollup/status',{cache:'no-store',signal:read.signal});if(!response.ok)throw new Error(`The pool answered ${response.status}.`);return await response.json() as RollupPoolStatus;}
+  catch(error){if(attempt>=tries||signal?.aborted)throw error;}
+  finally{clearTimeout(timer);signal?.removeEventListener('abort',leave);}
+  await new Promise<void>((resolve,reject)=>{const pause=setTimeout(resolve,pauseMs);signal?.addEventListener('abort',()=>{clearTimeout(pause);reject(signal.reason);},{once:true});});
+ }
+}
 export const statusLine=(pool:RollupPoolStatus|undefined,error:boolean)=>error?'Pool status is unavailable right now.':pool?.phase==='ready'?'The test pool is open on Mutinynet.':!pool?'Checking the pool…':pool.message?.trim()||'The pool is not open right now.';
 export function MotionToggle({still,onToggle}:{still:boolean;onToggle:()=>void}){
  return <button type="button" className="sh-motion" onClick={onToggle}>{still?'Play motion':'Pause motion'}</button>;
@@ -200,7 +210,7 @@ export default function ShieldedHome({downloadOnly=false,missing=false}:{downloa
   return()=>observer.disconnect();
  },[]);
  const [pool,setPool]=useState<RollupPoolStatus>(),[error,setError]=useState(false),[still,setStill]=useState(false);
- useEffect(()=>{if(!downloadOnly&&!missing)landingStatus().then(setPool,()=>setError(true));},[downloadOnly,missing]);
+ useEffect(()=>{if(downloadOnly||missing)return;const leaving=new AbortController();landingStatus(fetch,{signal:leaving.signal}).then(setPool,()=>{if(!leaving.signal.aborted)setError(true);});return()=>leaving.abort();},[downloadOnly,missing]);
  const phase=pool?.phase,tone=error||phase==='blocked'?'is-blocked':phase==='ready'?'is-open':'';
  const status=statusLine(pool,error);
  const item=(text:string,n:number)=><li key={text} style={{'--n':n} as React.CSSProperties}>{text}</li>;

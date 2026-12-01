@@ -75,13 +75,30 @@ test('the landing status line always says something',()=>{
  for(const pool of [{phase:'starting',message:''},{phase:'blocked',message:' '},{phase:'keys'}])assert.equal(line(pool),'The pool is not open right now.',JSON.stringify(pool));
 });
 
-test('the landing reads the pool status itself, once, uncached and within a deadline',async()=>{
- const calls:[string,RequestInit][]=[],answer=(response:Response)=>(async(url:string,init:RequestInit)=>{calls.push([url,init]);return response;}) as unknown as typeof fetch;
- assert.deepEqual(await landingStatus(answer(Response.json({phase:'ready',message:''}))),{phase:'ready',message:''});
- assert.deepEqual([calls[0]![0],calls[0]![1].cache,calls[0]![1].signal instanceof AbortSignal],['/api/rollup/status','no-store',true]);
- await assert.rejects(landingStatus(answer(new Response('busy',{status:503}))));
- const stalled=((_url:string,init:RequestInit)=>new Promise((_resolve,reject)=>init.signal!.addEventListener('abort',()=>reject(init.signal!.reason)))) as unknown as typeof fetch;
- const started=Date.now();await assert.rejects(landingStatus(stalled,50));assert.ok(Date.now()-started<5_000);
+test('the landing reads the pool status itself, uncached, up to three times 2 s apart, each within 10 s',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const flush=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const ready={phase:'ready',message:''},busy=()=>new Response('busy',{status:503}),down=()=>Promise.reject(new TypeError('offline'));
+ const stalled=(init:RequestInit)=>new Promise<Response>((_resolve,reject)=>init.signal!.addEventListener('abort',()=>reject(init.signal!.reason)));
+ const pool=(answers:((init:RequestInit)=>Response|Promise<Response>)[])=>{const calls:[string,RequestInit][]=[];return {calls,fetcher:(async(url:string,init:RequestInit)=>{calls.push([url,init]);return answers[calls.length-1]!(init);}) as unknown as typeof fetch};};
+ const settle=(promise:Promise<unknown>)=>{const out={value:undefined as unknown,error:undefined as unknown,done:false};promise.then(value=>Object.assign(out,{value,done:true}),error=>Object.assign(out,{error,done:true}));return out;};
+
+ const blip=pool([busy,down,()=>Response.json(ready)]),first=settle(landingStatus(blip.fetcher));
+ await flush();assert.equal(blip.calls.length,1);
+ t.mock.timers.tick(1_999);await flush();assert.equal(blip.calls.length,1,'no second try before 2 s');
+ t.mock.timers.tick(1);await flush();assert.equal(blip.calls.length,2);
+ t.mock.timers.tick(2_000);await flush();
+ assert.deepEqual([first.done,first.value,blip.calls.length],[true,ready,3],'fail, fail, succeed shows the status');
+ assert.ok(blip.calls.every(([url,init])=>url==='/api/rollup/status'&&init.cache==='no-store'&&init.signal instanceof AbortSignal));
+
+ const dead=pool([stalled,busy,down]),third=settle(landingStatus(dead.fetcher));
+ await flush();t.mock.timers.tick(9_999);await flush();assert.equal(dead.calls.length,1,'the first try still within its deadline');
+ t.mock.timers.tick(1);await flush();t.mock.timers.tick(2_000);await flush();t.mock.timers.tick(2_000);await flush();
+ assert.deepEqual([third.done,dead.calls.length,third.error instanceof Error],[true,3,true],'only the third failure gives up');
+
+ const leaving=new AbortController(),gone=pool([busy,busy,busy]),unmounted=settle(landingStatus(gone.fetcher,{signal:leaving.signal}));
+ await flush();leaving.abort();t.mock.timers.tick(10_000);await flush();
+ assert.deepEqual([unmounted.done,gone.calls.length],[true,1],'unmounting between tries makes no further request');
 });
 
 test('the verify page names the pool it checked against, on a verified link and on a refused one',async()=>{
