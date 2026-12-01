@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import express from 'express';
+import {NATIVE_RELEASE_ORIGIN} from '../src/native-release.ts';
 import {securityHeaders,securityHeadersMiddleware} from '../src/security-headers.ts';
 import {serveWeb} from '../src/web.ts';
 
@@ -104,7 +105,7 @@ const pixels=(file:string)=>{const png=readFileSync(file);return `${png.readUInt
 test('the page names its share card, icons and manifest, each a file under app/public, so Vite copies it beside the bundle and the app cache never lists it',()=>{
  const html=readFileSync('app/index.html','utf8'),tag=(pattern:RegExp)=>pattern.exec(html)?.[1];
  const description=tag(/<meta name="description" content="([^"]+)"/),theme=tag(/<meta name="theme-color" content="([^"]+)"/);
- assert.deepEqual([tag(/<meta property="og:title" content="([^"]+)"/),tag(/<meta property="og:description" content="([^"]+)"/),tag(/<meta property="og:type" content="([^"]+)"/),tag(/<meta property="og:image" content="([^"]+)"/),tag(/<meta name="twitter:card" content="([^"]+)"/)],['Shielded',description,'website','/social-card.png','summary_large_image']);
+ assert.deepEqual([tag(/<meta property="og:title" content="([^"]+)"/),tag(/<meta property="og:description" content="([^"]+)"/),tag(/<meta property="og:type" content="([^"]+)"/),tag(/<meta property="og:image" content="([^"]+)"/),tag(/<meta name="twitter:card" content="([^"]+)"/),tag(/<meta name="twitter:image" content="([^"]+)"/)],['Shielded',description,'website',`${NATIVE_RELEASE_ORIGIN}/social-card.png`,'summary_large_image',`${NATIVE_RELEASE_ORIGIN}/social-card.png`],'scrapers skip a relative image, so the share card names the canonical origin');
  assert.deepEqual([tag(/<link rel="apple-touch-icon" href="([^"]+)"/),tag(/<link rel="manifest" href="([^"]+)"/),tag(/<link rel="icon" type="image\/png" sizes="192x192" href="([^"]+)"/)],['/apple-touch-icon.png','/manifest.webmanifest','/icon-192.png']);
  assert.ok(html.indexOf('type="image/png"')<html.indexOf('type="image/svg+xml"'),'the SVG stays the later, preferred icon');
  for(const [,file] of html.matchAll(/(?:href|content)="(\/[^"]+\.(?:png|webmanifest))"/g))assert.ok(existsSync(`app/public${file}`),file!);
