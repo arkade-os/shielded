@@ -2,11 +2,11 @@
   "schema": 1,
   "channel": "native-mutinynet",
   "network": "mutinynet",
-  "commit": "62989629225c21798de7020cba41b547da2d76b4",
-  "buildNumber": 341,
+  "commit": "dca04c3b5a2c48e644b37fb48678eb2b11355d5d",
+  "buildNumber": 344,
   "version": "0.1.0",
-  "publishedAt": "2026-12-01T13:21:14.585Z",
-  "releaseUrl": "https://github.com/arkade-os/shielded/releases/tag/native-mutinynet-62989629225c-run46649594501-attempt1",
+  "publishedAt": "2026-12-01T14:50:06.829Z",
+  "releaseUrl": "https://github.com/arkade-os/shielded/releases/tag/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1",
   "environment": {
     "node": "24.22.2",
     "rust": "1.96.0",
@@ -17,99 +17,99 @@
   "packages": [
     {
       "platform": "windows-x86_64",
-      "file": "shielded-mutinynet-windows-x86_64-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded_0.1.0_x64-setup.exe",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-windows-x86_64-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded_0.1.0_x64-setup.exe",
+      "file": "shielded-mutinynet-windows-x86_64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded_0.1.0_x64-setup.exe",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-windows-x86_64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded_0.1.0_x64-setup.exe",
       "profile": "release",
       "requiresSigning": false,
-      "bytes": 307036746,
-      "sha256": "d2a471c7fd8d9b6d80685a59759276547be936a639e8ea42e666a7a2a7a4f626",
-      "signature": "ZermehFxEI9oYCfb2g9+zlDEzHiZD7TKPC407L0DAxziLbpQZ+pGDhdBbi/Q0pNuVz0bPlVSg6whmpZjRgByAw=="
+      "bytes": 307031375,
+      "sha256": "a86dd0b588b3be06df5c13f2fd7f85962b4a3b68cf5966c3c673a039fc87eeec",
+      "signature": "DrNoRKPI2PxdTNSyFTArY912QqE5JHBYr10p1OOSN7QjRFHzJYc1Ltmv/zHJRvTrm8Fdue3aIExWNtD+KsFfDA=="
     },
     {
       "platform": "linux-x86_64",
-      "file": "shielded-mutinynet-linux-x86_64-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded_0.1.0_amd64.AppImage",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-linux-x86_64-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded_0.1.0_amd64.AppImage",
+      "file": "shielded-mutinynet-linux-x86_64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded_0.1.0_amd64.AppImage",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-linux-x86_64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded_0.1.0_amd64.AppImage",
       "profile": "release",
       "requiresSigning": false,
-      "bytes": 94136824,
-      "sha256": "121249c20322335487958a8ae9aac8cf225ce87b934a2aa87c59ddff95a9fe05",
-      "signature": "idd5UWbfzuuuOwuX1PWOEx8nQZmMthRMk1u1XIxdBeDI1F5UnNRPiHG00WKYa8jrFEsKwVg3L1hfS4DrGbgcAA=="
+      "bytes": 94153208,
+      "sha256": "b59f57636a5c062407aed36978f9d9edcf41173925a83206b399acef0726c364",
+      "signature": "W7bCIs1n/c42nwqGtMF+mUAAzJiTvnMpxk3V7Nka+J4e5XgaRLRBvzZuAtOHLN95WGYGaTxyQoJAFSvmXYR1AQ=="
     },
     {
       "platform": "linux-x86_64",
-      "file": "shielded-mutinynet-linux-x86_64-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded_0.1.0_amd64.deb",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-linux-x86_64-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded_0.1.0_amd64.deb",
+      "file": "shielded-mutinynet-linux-x86_64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded_0.1.0_amd64.deb",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-linux-x86_64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded_0.1.0_amd64.deb",
       "profile": "release",
       "requiresSigning": false,
-      "bytes": 16931190,
-      "sha256": "54069411a92380c442a4e2b3fe22067289ece484478ca4012d18525f5e35cc00"
+      "bytes": 16934020,
+      "sha256": "f8e153ebd4e3002723317f2d27a196114fd85cd76e310ca152f41e7e5659ce08"
     },
     {
       "platform": "macos-universal",
-      "file": "shielded-mutinynet-macos-universal-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded_0.1.0_universal.dmg",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-macos-universal-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded_0.1.0_universal.dmg",
+      "file": "shielded-mutinynet-macos-universal-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded_0.1.0_universal.dmg",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-macos-universal-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded_0.1.0_universal.dmg",
       "profile": "release",
       "requiresSigning": false,
-      "bytes": 25832656,
-      "sha256": "8987c24bbf218f1493c1b694a3f8ee80bd9035c3e3462e40e0ce7ba8e71026c0"
+      "bytes": 25801738,
+      "sha256": "39ee0665465cddfd94b2d1ce5f21878bf39d7bee513c08a5cbaef063bdf0064b"
     },
     {
       "platform": "macos-universal",
-      "file": "shielded-mutinynet-macos-universal-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded.app.zip",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-macos-universal-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded.app.zip",
+      "file": "shielded-mutinynet-macos-universal-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded.app.zip",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-macos-universal-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded.app.zip",
       "profile": "release",
       "requiresSigning": false,
-      "bytes": 25685262,
-      "sha256": "8a9e936c1ab974e19c0d0b884d964d67acf058fec4b9c9ccf1e06f47aab33ee5",
-      "signature": "YCiKSC6P8pgOlXZYOwi1wz4PSq3aU93Fusw5KZYT7BdxzKJp6WMxqRivnnCrBP6pVHAwZcTnOavkHltgyIo+Cw=="
+      "bytes": 25668412,
+      "sha256": "a45f825da0e9aad524b0d5d6c07e5131ba6573bf0114dc488db05cc8974da952",
+      "signature": "QezyVXjVDyNhIosnZ2bBh5jTtG5XNjn+Pus94KaNdBRIPIlFQEeixgLkbQp4UMadyf41K/trTiFVVXRGeGwoBQ=="
     },
     {
       "platform": "android-arm64",
-      "file": "shielded-mutinynet-android-arm64-62989629225c-run46649594501-attempt1-mutinynet-debug-app-universal-debug.apk",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-android-arm64-62989629225c-run46649594501-attempt1-mutinynet-debug-app-universal-debug.apk",
+      "file": "shielded-mutinynet-android-arm64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-debug-app-universal-debug.apk",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-android-arm64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-debug-app-universal-debug.apk",
       "profile": "debug",
       "requiresSigning": false,
-      "bytes": 44697238,
-      "sha256": "52c647f5016b642213ed61621a6609a1326a8bd8c74b28655a39a00c026cc514"
+      "bytes": 44701582,
+      "sha256": "562f69a979e77e3dd75df029d7bd0fb6e8200067104649c25e1b64ed5071857f"
     },
     {
       "platform": "android-arm64",
-      "file": "shielded-mutinynet-android-arm64-62989629225c-run46649594501-attempt1-mutinynet-release-unsigned-app-universal-release-unsigned.apk",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-android-arm64-62989629225c-run46649594501-attempt1-mutinynet-release-unsigned-app-universal-release-unsigned.apk",
+      "file": "shielded-mutinynet-android-arm64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-unsigned-app-universal-release-unsigned.apk",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-android-arm64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-unsigned-app-universal-release-unsigned.apk",
       "profile": "release",
       "requiresSigning": true,
-      "bytes": 35826708,
-      "sha256": "a5bd8b8b4b66196d0d94662ed19e1422d3a8e7137b4c591d44b6d4ac5d402a1e"
+      "bytes": 35826668,
+      "sha256": "166140129da54208ec350893526cb9f7be0ef0ceac9f8103875220625ae20808"
     },
     {
       "platform": "ios",
-      "file": "shielded-mutinynet-ios-62989629225c-run46649594501-attempt1-mutinynet-release-unsigned-Shielded.ipa",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-ios-62989629225c-run46649594501-attempt1-mutinynet-release-unsigned-Shielded.ipa",
+      "file": "shielded-mutinynet-ios-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-unsigned-Shielded.ipa",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-ios-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-unsigned-Shielded.ipa",
       "profile": "release",
       "requiresSigning": true,
-      "bytes": 10431294,
-      "sha256": "8d3ee6422549d0be603585be12061d877182e8fc7a0d8febe26ed8a07db4c1a1"
+      "bytes": 10432439,
+      "sha256": "d0ce423e6ddd86ee942ecfea5008e0ef350add17ac98ae7757b8ff25cbb5c9ba"
     },
     {
       "platform": "ios",
-      "file": "shielded-mutinynet-ios-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded-simulator.app.zip",
-      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-ios-62989629225c-run46649594501-attempt1-mutinynet-release-Shielded-simulator.app.zip",
+      "file": "shielded-mutinynet-ios-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded-simulator.app.zip",
+      "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-ios-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-Shielded-simulator.app.zip",
       "profile": "release",
       "requiresSigning": false,
-      "bytes": 10274283,
-      "sha256": "8604f55e62ec5f4aa1e37f4887199532e091baa18c14be893139f8465d66bd20"
+      "bytes": 10275648,
+      "sha256": "1c4c9a21b63e3baa0f679c1886ea523b402b0911474611abdaa931137a7f2c03"
     }
   ],
   "androidUpdate": {
     "platform": "android-arm64",
-    "file": "shielded-mutinynet-android-arm64-62989629225c-run46649594501-attempt1-mutinynet-release-signed.apk",
-    "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-62989629225c-run46649594501-attempt1/shielded-mutinynet-android-arm64-62989629225c-run46649594501-attempt1-mutinynet-release-signed.apk",
+    "file": "shielded-mutinynet-android-arm64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-signed.apk",
+    "url": "https://github.com/arkade-os/shielded/releases/download/native-mutinynet-dca04c3b5a2c-run46665293060-attempt1/shielded-mutinynet-android-arm64-dca04c3b5a2c-run46665293060-attempt1-mutinynet-release-signed.apk",
     "profile": "release",
     "requiresSigning": false,
     "bytes": 35898295,
-    "sha256": "ce64e210eaf75dc74ef6b20f90893c90626ac2790385600c34ea1a6899d0a98c",
+    "sha256": "01a14d18841d39c53f8ae39f9fe3fe3c571d60e1102faa716223394e16153788",
     "packageName": "io.arkade.shielded",
-    "versionCode": 100341,
+    "versionCode": 100344,
     "signerSha256": "374219922ff53597fc064bd511f8af6475118ddc681d47f6b86bbc884a252855"
   }
 }
