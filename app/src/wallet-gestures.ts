@@ -217,11 +217,23 @@ export function bindSheetGestures(sheet:HTMLElement,body:HTMLElement,onAction:(a
 
 /** Android's back (the WebView goes back while it has history) closes the open sheet: one same-URL entry while it is open, dropped again when it closes any other way. A sheet over another passes its own `key`, so back closes only the top one. */
 export function bindSheetBack(view:Pick<Window,'history'|'addEventListener'|'removeEventListener'>,close:()=>void,key='shieldedSheet'):()=>void {
- view.history.pushState({[key]:true},'');
- // A back() still queued from the previous close lands on that sheet's entry; only leaving every sheet entry closes this one.
- const back=(event:PopStateEvent)=>{if(!event.state?.[key])close();};
- view.addEventListener('popstate',back);
- return()=>{view.removeEventListener('popstate',back);if(view.history.state?.[key])view.history.back();};
+ let released=false,unbind=()=>{};
+ const bind=()=>{
+  view.history.pushState({[key]:true},'');
+  const back=(event:PopStateEvent)=>{if(!event.state?.[key])close();};
+  view.addEventListener('popstate',back);
+  unbind=()=>{view.removeEventListener('popstate',back);if(view.history.state?.[key])sheetBack(view);};
+ };
+ // Chrome fixes a back()'s target when it is called, so an entry pushed before it lands is skipped and its popstate closes the new sheet: wait it out.
+ const wait=()=>{const pending=backs.get(view);if(!pending)bind();else void pending.then(()=>{if(!released)wait();});};
+ wait();
+ return()=>{released=true;unbind();};
+}
+const backs=new WeakMap<object,Promise<void>>();
+function sheetBack(view:Pick<Window,'history'|'addEventListener'|'removeEventListener'>){
+ // Listening before back(), since a synchronous history dispatches inside it.
+ const landed:Promise<void>=new Promise(resolve=>{const once=()=>{view.removeEventListener('popstate',once);if(backs.get(view)===landed)backs.delete(view);resolve();};view.addEventListener('popstate',once);});
+ backs.set(view,landed);view.history.back();
 }
 
 /** A press held `ms` without moving past `slop` pixels. A scroll moves or cancels the pointer first, so it never fires. */
