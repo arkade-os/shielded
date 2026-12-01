@@ -143,3 +143,12 @@ test('Paste uses the native clipboard adapter, and Send keeps its sheet and spin
  assert.match(submit,/\}finally\{if\(mounted\.current\)setSheetOpen\(false\);\}/);
  assert.match(wallet,/aria-busy=\{busy\|\|quoting\}>\{busy\|\|quoting\?<><span className="stock-spinner" aria-hidden="true"\/>/);
 });
+
+test('Send ignores a confirm in the quote\'s first moment and its route always restates the amount and recipient',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.match(wallet,/const submit=\(\)=>\{if\(quote\)\{if\(!quotes\.confirmable\(quoteContext\)\)return;const dest=to\.trim\(\);void run\(/,'returns before run(), so no failed sheet opens');
+ const route=/\{quote&&<div className="stock-route">([\s\S]*?)<\/div>\}/.exec(wallet)?.[1]??'';
+ assert.match(route,/<small>Amount \{assetId\?assetText\(units!,assetId,sendMeta\):`\$\{sats\(quote\.amount\)\} sats`\} · To \{contactNameOf\(names,to\.trim\(\)\)\?\?\(to\.trim\(\)\.length>13\?short\(to\.trim\(\)\):to\.trim\(\)\)\}<\/small>/);
+ assert.doesNotMatch(route.split('<small>Amount')[0]!,/quote\.fee>0/,'not only when there is a fee');
+});

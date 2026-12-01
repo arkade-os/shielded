@@ -388,17 +388,20 @@ export function pageQuoteFunds(read:()=>QuoteFunds,invalidate:()=>void){
 }
 
 type QuoteContext={wallet:object;revision:number;key:string};
-export function pageQuotes(render:()=>void){
- let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean}|undefined;
+// ponytail: a timing guard until Send gets a separate review step
+export const QUOTE_SETTLE_MS=500;
+export function pageQuotes(render:()=>void,now:()=>number=Date.now){
+ let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number}|undefined;
  const matches=(a:QuoteContext,b:QuoteContext)=>a.wallet===b.wallet&&a.revision===b.revision&&a.key===b.key;
  const clear=()=>{generation++;selected=undefined;};
  return {
   clear,
   invalidate(context:QuoteContext){if(selected&&!matches(selected.context,context))clear();},
   read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean}{return selected&&matches(selected.context,context)?selected:{};},
+  confirmable(context:QuoteContext){return !!selected?.quote&&matches(selected.context,context)&&now()-selected.at!>=QUOTE_SETTLE_MS;},
   load(context:QuoteContext,route:()=>Promise<RouteQuote>){
    const mine=++generation;selected={context,pending:true};render();
-   void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote};render();}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
+   void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote,at:now()};render();}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
    return()=>{if(mine===generation)clear();};
   },
   async send(context:QuoteContext,quote:RouteQuote){

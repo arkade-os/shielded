@@ -790,3 +790,12 @@ test('a phrase restore removes the asset cache with the birth markers',async()=>
  await restorePageWallet('11'.repeat(32),{cache,storage,stop:async()=>{},reload:()=>{}});
  assert.equal(storage.getItem('shielded-asset-metadata-v1:'+'ab'.repeat(34)),null);assert.equal(storage.getItem('other'),'keep');
 });
+
+test('a quote cannot be confirmed in the first moment it is shown, so a double activation of Get quote does not send',async()=>{
+ let clock=1_000,sends=0;const quotes=pageQuotes(()=>{},()=>clock),context={wallet:{},revision:1,key:'recipient:500'};
+ const submit=()=>{const {quote}=quotes.read(context);if(quote&&quotes.confirmable(context))void quotes.send(context,quote);};
+ assert.equal(quotes.confirmable(context),false,'nothing is shown');
+ quotes.load(context,async()=>quoteOf('shielded',async()=>{sends++;}));await flush();
+ clock+=page.QUOTE_SETTLE_MS-1;submit();await flush();assert.equal(sends,0);
+ clock+=1;submit();await flush();assert.equal(sends,1);
+});
