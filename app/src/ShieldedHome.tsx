@@ -214,7 +214,7 @@ export default function ShieldedHome({downloadOnly=false,missing=false}:{downloa
  const phase=pool?.phase,tone=error||phase==='blocked'?'is-blocked':phase==='ready'?'is-open':'';
  const status=statusLine(pool,error);
  const item=(text:string,n:number)=><li key={text} style={{'--n':n} as React.CSSProperties}>{text}</li>;
- return <div className={'shielded-home'+(downloadOnly?' sh-download-page':'')+(still?' sh-still':'')}>
+ return <div className={'shielded-home'+(downloadOnly?' sh-download-page':'')+(missing?' sh-missing-page':'')+(still?' sh-still':'')}>
   <header className="sh-header"><a className="sh-wordmark" href="/">Shielded<span>on Arkade</span></a><nav aria-label="Main"><a href={downloadOnly||missing?'/#privacy':'#privacy'}>Privacy</a><a href={downloadOnly||missing?'/#how':'#how'}>How it works</a><a className="sh-download-nav" href="/download#download">Download</a><a className="sh-cta" href="/wallet">Open wallet</a></nav></header>
   <main>
    {missing?<section className="sh-section sh-missing" aria-labelledby="sh-missing-title"><h1 id="sh-missing-title">Page not found</h1><p className="sh-lead">There is no page at this address.</p><div className="sh-actions"><a className="sh-cta" href="/">Go to the home page</a><a href="/wallet">Open the wallet</a></div></section>:downloadOnly?<NativeDownloads heading="h1"/>:<>
@@ -266,6 +266,6 @@ export default function ShieldedHome({downloadOnly=false,missing=false}:{downloa
    </section>
    </>}
   </main>
-  <footer className="sh-footer"><Ribbon dark/><div><span>Shielded on Arkade</span><span>An experimental privacy pool for Bitcoin, running on Mutinynet.</span><MotionToggle still={still} onToggle={()=>setStill(value=>!value)}/></div></footer>
+  <footer className="sh-footer"><Ribbon dark/><div><span>Shielded on Arkade</span><span>An experimental privacy pool for Bitcoin, running on Mutinynet.</span>{!missing&&<MotionToggle still={still} onToggle={()=>setStill(value=>!value)}/>}</div></footer>
  </div>;
 }

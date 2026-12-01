@@ -67,6 +67,12 @@ test('an unknown address shows Page not found in the landing\'s dress, with a wa
  assert.deepEqual([...main.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map(m=>m[1]),['/','/wallet']);
  assert.doesNotMatch(html,/class="sh-hero"|id="download"|href="#privacy"/);
  assert.match(html,/<footer class="sh-footer">/);
+ assert.match(html,/^<div class="shielded-home sh-missing-page">/);
+ assert.doesNotMatch(html,/sh-motion|Pause motion/,'nothing moves here, so there is nothing to pause');
+ assert.match(renderToStaticMarkup(createElement(ShieldedHome,{downloadOnly:true})),/^<div class="shielded-home sh-download-page">[\s\S]*class="sh-motion">Pause motion</,'/download keeps it: its footer ribbon loops');
+ const css=readFileSync('app/src/shielded-home.css','utf8');
+ assert.ok(css.includes('.sh-missing-page{display:flex;flex-direction:column;min-height:100dvh}.sh-missing-page>.sh-footer{margin-top:auto}'),'the footer sits at the bottom of a short page');
+ assert.ok(css.includes('.sh-missing-page .sh-ribbon svg{animation:none}'),'the footer ribbon, the one loop left on this page, holds still');
 });
 
 test('the landing status line always says something',()=>{
