@@ -33,7 +33,7 @@ import {createLockedPageWallet,isWindowsBrowser,lockedRecordOf,revealSource,unlo
 import WalletOnboarding from './WalletOnboarding.tsx';
 import PasskeyFallbackSheet from './PasskeyFallbackSheet.tsx';
 import WalletEntrance from './WalletEntrance.tsx';
-import WalletSyncStatus from './WalletSyncStatus.tsx';
+import WalletSyncStatus,{ActivityEmpty} from './WalletSyncStatus.tsx';
 import {createWalletOpeningProgress} from './wallet-opening-progress.ts';
 import {AppUpdateNotice} from './AppUpdates.tsx';
 import {CopyButton,Icon,WalletBalanceNotice} from './components.tsx';
@@ -121,7 +121,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  // Committed state, never a discarded render, and a layout effect because the reveal reads it in the same tick a click or a publish arrives.
  useLayoutEffect(()=>{phraseCurrent.current=!suspended&&viewActive&&!hidden;},[suspended,viewActive,hidden]);
  const [wallet,setWallet]=useState<ShieldedWallet>(),[tick,setTick]=useState(0);
- const [coins,setCoins]=useState<ArkCoin[]>([]),[coinsRead,setCoinsRead]=useState(false),[arkAvailable,setArkAvailable]=useState<number>(),[arkAddress,setArkAddress]=useState(''),[rows,setRows]=useState<Activity[]>([]);
+ const [coins,setCoins]=useState<ArkCoin[]>([]),[coinsRead,setCoinsRead]=useState(false),[arkAvailable,setArkAvailable]=useState<number>(),[arkAddress,setArkAddress]=useState(''),[rows,setRows]=useState<Activity[]>([]),[historyRead,setHistoryRead]=useState(false),[historyError,setHistoryError]=useState('');
  const [sheet,setSheet]=useState<StepState>(),[busy,setBusy]=useState(false),[revealed,setRevealed]=useState<Record<string,string>>({});
  // Sealed, Lightning needs a server that carries it, which its status says; renewal and the on-chain exit need arkd's batch stream, which no sealed request carries.
  const lightningOn=nativeHost||!PRIVATE||initialPool?.privateLightning===true,batchStreams=nativeHost||!PRIVATE;
@@ -519,12 +519,13 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(!wallet)return;
   // Per session, so a late read from a replaced wallet cannot reseed this one into announcing its whole history.
   let seen:ActivitySeen|undefined;
-  setNotice(undefined);
+  setNotice(undefined);setHistoryRead(false);setHistoryError('');
   // Only balance.available is shown, and it comes off the contract snapshot the coins read has just synced; a live balance adds an explorer /utxo read for boarding totals nothing here reads.
   const refresh=pageRefresh({coins:()=>wallet.coins(),balance:(network:boolean)=>network?wallet.getBalance():wallet.getStoredBalance(),address:()=>wallet.getAddress(),history:()=>wallet.getActivityHistory(),lightningHistory:async()=>wallet.swaps?.getActivityHistory()},(data,errors)=>{
    if(restoring.current||!mounted.current)return;
    if(fundsRef.current?.wallet===wallet)fundsRef.current.watch.update(data.coins);
    if(data.coins){setCoins(data.coins);setCoinsRead(true);}if(data.balance)setArkAvailable(data.balance.available);if(data.address!==undefined)setArkAddress(data.address);
+   if(data.history)setHistoryRead(true);setHistoryError(errors.history??'');
    if(data.history||data.lightningHistory){
     const history=pageActivityHistory(data.history??[],data.lightningHistory??[]);setRows(history);
     const moved=pageActivityNotice(history,seen,(data.history?1:0)|(data.lightningHistory?2:0),assetLabel);seen=moved.seen;
@@ -860,7 +861,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
     {revealFor(item,link=>open({kind:'reveal',value:link}))}
    </dl></details></li>;
  });
- const historyContent=(items:typeof historyItems)=>!rows.length?<p className="stock-muted">{synced?'No activity yet.':'Reading the pool…'}</p>:<ul>{items}</ul>;
+ const historyContent=(items:typeof historyItems)=>!rows.length?<ActivityEmpty read={historyRead} error={historyError} onRetry={()=>refreshRef.current?.request(true)}/>:<ul>{items}</ul>;
   const unshielded=arkAvailable??0;
  useEffect(()=>{
   if(!onResumeSnapshot||!synced||!ready||!pageVisible||!viewActive||suspended||hidden)return;
@@ -914,7 +915,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
     <section ref={panelNode} id="stock-panel" className={'stock-card stock-panel'+(docked&&sheetOpen?' is-open':'')+(docked&&tab==='activity'?' is-activity':'')+(docked&&tab==='receive'?' is-receive':'')+(docked&&tab==='send'?' is-send':'')} {...(docked?{role:'dialog','aria-modal':sheetOpen&&tab!=='activity','aria-labelledby':'stock-panel-title',inert:!sheetOpen}:{})}>
     {docked&&<div className="stock-panel-head"><h2 id="stock-panel-title" data-sheet-page="">{titled(tab)}</h2><span className="stock-grabber" aria-hidden="true"/><button type="button" aria-label="Close" onClick={()=>setSheetOpen(false)}><Icon name="close" size={18}/></button></div>}
     {docked&&sheetOpen&&activity&&<div className="stock-sheet-status" role="status" aria-live="polite"><span className={'stock-sheet-status-dot is-'+activity.state} aria-hidden="true"/><span><b>{activity.title}</b>{activity.line&&<> · {activity.line}</>}</span>{activity.state!=='active'&&<button type="button" onClick={()=>sheetOwner.clear()} aria-label="Dismiss wallet status">×</button>}</div>}
-     <div ref={panelBody} className="stock-panel-body" data-sheet-page="">{tab==='home'?(!docked?<div className="stock-home-view">{balanceCard()}{recentPreview}</div>:null):tab==='activity'?<section className="stock-card stock-history stock-history-full">{!docked&&<h2>Activity</h2>}{historyContent(historyItems)}{synced&&!rows.length&&<button type="button" className="stock-primary" onClick={()=>docked?openPanel('receive'):selectTab('receive')}>Receive your first payment</button>}</section>:<>
+     <div ref={panelBody} className="stock-panel-body" data-sheet-page="">{tab==='home'?(!docked?<div className="stock-home-view">{balanceCard()}{recentPreview}</div>:null):tab==='activity'?<section className="stock-card stock-history stock-history-full">{!docked&&<h2>Activity</h2>}{historyContent(historyItems)}{historyRead&&!rows.length&&<button type="button" className="stock-primary" onClick={()=>docked?openPanel('receive'):selectTab('receive')}>Receive your first payment</button>}</section>:<>
      {tab==='receive'?<div className="stock-receive">
        <ReceivePortal active={viewActive&&!suspended&&(!docked||sheetOpen)} unified={lightningOn} mode={receiveMode} payload={receivePayload} onModeChange={setReceiveMode} value={receivePaymentValue??receiveValue} qrValue={receiveQr} amount={amountNow} onAmount={typed=>{setLnAmount(typed);setLnAmountFor(requestAsset);}} request={{options:requestOptions,assetId:requestAsset,onAsset:id=>{setRequestAsset(id);setLnAmount('');}}} loading={receiveLoading} description={receiveDescription} action={receiveAction}>
 
