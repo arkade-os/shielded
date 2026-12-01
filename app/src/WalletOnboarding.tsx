@@ -97,7 +97,7 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,pha
      :(!setup||waiting)&&<p className="wallet-onboarding-phase" role="status">{(busy||waiting)&&<span className="wallet-onboarding-spinner" aria-hidden="true"/>}{phase||(native?(direct?'Connecting directly':tor?'Connecting to Tor':'Opening Shielded'):'Opening your wallet')}</p>}
     {error&&<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>}
     {opening&&error&&<div className="wallet-onboarding-actions"><button className="wallet-onboarding-primary" type="button" disabled={busy} onClick={onReconnect}>{busy?'Please wait…':'Reload wallet'}</button></div>}
-    {!opening&&(restore?<form className="wallet-onboarding-restore-form" onSubmit={event=>{event.preventDefault();if(!disabled&&phrase.trim())onRestore();}}>
+    {!opening&&(restore?<form className="wallet-onboarding-restore-form" onSubmit={event=>{event.preventDefault();if(!disabled&&phrase.trim()){setPasskeyAction(undefined);onRestore();}}}>
      <label htmlFor={phraseId}>Recovery phrase</label>
      <textarea id={phraseId} value={phrase} onChange={event=>onPhraseChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={disabled} autoFocus rows={4} placeholder="Enter your recovery phrase" aria-invalid={!!error||undefined} aria-describedby={error?`${errorId} ${warningId}`:warningId}/>
      <p id={warningId} className="wallet-onboarding-restore-warning">Keep the original app data for outstanding Lightning swaps. The phrase alone cannot recover every pending swap.</p>
