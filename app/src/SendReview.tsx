@@ -43,7 +43,7 @@ export function SendReview({review,expired,busy=false,started=false,sendDisabled
   {review.memo&&<><dt>Invoice memo</dt><dd>{review.memo}</dd></>}
   <dt className="stock-review-line">Fee</dt><dd className="stock-review-line">{review.fee===0?'None':`${sats(review.fee)} sats`}</dd>
   <dt className="stock-review-line">Total</dt><dd className="stock-review-line">{!review.asset?`${sats(review.total)} sats`:review.total>0?`${review.amount} and ${sats(review.total)} sats`:review.amount}</dd>
-  {review.expiresAt!==undefined&&<><dt className="stock-review-line">Valid until</dt><dd className="stock-review-line">{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'})}</dd></>}
+  {review.expiresAt!==undefined&&!expired&&<><dt className="stock-review-line">Valid until</dt><dd className="stock-review-line">{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'})}</dd></>}
   <dt>Route</dt><dd><b>{route.title}</b><small>{route.detail}</small></dd></dl>
   {expired&&<p className="stock-caution" role="alert">{expired}</p>}
   {expired?<button type="button" className="stock-primary" onClick={onReviewAgain}>Review again</button>

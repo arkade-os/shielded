@@ -370,3 +370,9 @@ test('a link review belongs to the exact amount it opened for: once that changes
  assert.ok(wallet.includes('useEffect(()=>{if(linkReview&&!keptLinkReview(linkReview,linkNow))setLinkReview(undefined);},[linkReview,linkNow?.key,linkNow?.amount]);'),'and dropped the moment it does not');
  assert.ok(wallet.includes("linkNow=linkAmount===undefined?undefined:{amount:linkAmount,key:assetId?`${assetId}:${units}`:`btc:${sendSats}`}"),'the atomic amount the mint reads, not only its text');
 });
+
+test('an expired review drops its Valid until row; the caution already says it expired',()=>{
+ const review=paymentReview(quote({meta:{expiresAt:1_900_000_000}}),{to:ADDRESS});
+ assert.ok(rows(view({review})).includes('Valid until'));
+ assert.deepEqual(rows(view({review,expired:'This quote expired. Review again for a new one.'})),['You send','To','Fee','Total','Route']);
+});
