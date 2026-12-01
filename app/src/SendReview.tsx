@@ -18,11 +18,11 @@ export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:s
  return typed.trim();
 }
 export const LINK_LINE='Anyone with this link can claim it until it is claimed; you can take it back before then.';
-export type PaymentReview={amount:string;send:string;to:string;name?:string;memo?:string;fee:number;total:number;expiresAt?:number;railId:string};
+export type PaymentReview={amount:string;send:string;asset?:boolean;to:string;name?:string;memo?:string;fee:number;total:number;expiresAt?:number;railId:string};
 /** A snapshot of the quote, kept for the expired, sending and result states after the quote itself is gone. */
 export function paymentReview(quote:Pick<RouteQuote,'railId'|'amount'|'fee'|'total'|'meta'>,o:{to:string;raw?:string;name?:(to:string)=>string|undefined;asset?:string}):PaymentReview{
  const typed=o.to.trim(),to=o.raw===undefined?typed:paidTo(quote,o.raw,typed),amount=o.asset??`${sats(quote.amount)} sats`;
- return {amount,send:o.asset&&quote.amount>0?`${amount} with ${sats(quote.amount)} sats`:amount,to,name:o.name?.(to),memo:isInvoice(to)?invoiceDescription(to.replace(/^lightning:/i,'')):undefined,
+ return {amount,asset:!!o.asset,send:o.asset&&quote.amount>0?`${amount} with ${sats(quote.amount)} sats`:amount,to,name:o.name?.(to),memo:isInvoice(to)?invoiceDescription(to.replace(/^lightning:/i,'')):undefined,
   fee:quote.fee,total:quote.total,expiresAt:(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,railId:quote.railId};
 }
 export function sendMax({synced,maxSend,asset,decimals,to}:{synced:boolean;maxSend:bigint;asset?:HeldAsset;decimals:number;to:string}):string|undefined{
@@ -39,7 +39,7 @@ export function SendReview({review,expired,busy=false,started=false,sendDisabled
   <dt>To</dt><dd>{review.name&&<b>{review.name}</b>}<code>{isInvoice(review.to)?shortTo(review.to):review.to}</code></dd>
   {review.memo&&<><dt>Invoice memo</dt><dd>{review.memo}</dd></>}
   <dt className="stock-review-line">Fee</dt><dd className="stock-review-line">{review.fee===0?'None':`${sats(review.fee)} sats`}</dd>
-  <dt className="stock-review-line">Total</dt><dd className="stock-review-line">{sats(review.total)} sats</dd>
+  <dt className="stock-review-line">Total</dt><dd className="stock-review-line">{!review.asset?`${sats(review.total)} sats`:review.total>0?`${review.amount} and ${sats(review.total)} sats`:review.amount}</dd>
   {review.expiresAt!==undefined&&<><dt className="stock-review-line">Valid until</dt><dd className="stock-review-line">{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'})}</dd></>}
   <dt>Route</dt><dd><b>{route.title}</b><small>{route.detail}</small></dd></dl>
   {expired&&<p className="stock-caution" role="alert">{expired}</p>}

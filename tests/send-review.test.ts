@@ -330,3 +330,12 @@ test('a link paid over Lightning shows its invoice, shortened, and that invoice\
  assert.ok(html.includes(`<code>${bolt11.slice(0,8)}…${bolt11.slice(-4)}</code>`)&&!html.includes('bitcoin:'));
  assert.equal(paidTo({railId:'lnurl-lightning'},'alice@example.com','alice@example.com'),'alice@example.com','a Lightning address stays as typed');
 });
+
+test('an asset send totals the asset, with the sats that leave beside it, and never a bare 0 sats',()=>{
+ const withSats=view({review:paymentReview(quote({amount:330,fee:12,total:342}),{to:ADDRESS,asset:'1.5 USDT'})});
+ assert.ok(withSats.includes(line('Total','1.5 USDT and 342 sats')));
+ const alone=view({review:paymentReview(quote({amount:0,total:0}),{to:'shrol21x',asset:'1.5 USDT'})});
+ assert.ok(alone.includes(line('Total','1.5 USDT')));
+ assert.doesNotMatch(alone,/0 sats/);
+ assert.ok(view().includes(line('Total','1,000 sats')),'a sats payment is unchanged');
+});
