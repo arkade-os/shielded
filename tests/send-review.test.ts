@@ -5,11 +5,16 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {bech32} from '@scure/base';
 import {registerHooks} from 'node:module';
-import {FetchError} from '@arkade-os/sdk';
-import {SendResult,SendReview,paymentReview,sendMax} from '../app/src/SendReview.tsx';
+import {ArkAddress,FetchError,PaymentRouter,arkRail} from '@arkade-os/sdk';
+import {buildPoseidon} from 'circomlibjs';
+import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
+import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
+import {SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
+import type {ShieldedWallet} from '../src/shielded/wallet.ts';
+import {SendResult,SendReview,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
-import {parseAssetAmount} from '../app/src/wallet-assets.ts';
-import {OFFLINE_TEXT,errorText,outcomeUnknown,pageQuotes,pageRefresh,readErrorText} from '../app/src/shielded-page.ts';
+import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
+import {OFFLINE_TEXT,errorText,outcomeUnknown,pageQuotes,pageRefresh,pageSheet,readErrorText} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {sendAmount}=await import('../app/src/wallet-receive.tsx');
@@ -20,7 +25,8 @@ const compose=()=>{const wallet=page(),start=wallet.indexOf('<form className="st
 const ADDRESS='tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x';
 const quote=(o:Partial<{railId:string;amount:number;fee:number;total:number;meta:Record<string,unknown>}>={})=>({railId:'shielded-withdraw',amount:1000,fee:0,total:1000,...o});
 const view=(props:Partial<Parameters<typeof SendReview>[0]>={})=>renderToStaticMarkup(createElement(SendReview,{review:paymentReview(quote(),{to:ADDRESS}),onSend:()=>{},onEdit:()=>{},onReviewAgain:()=>{},...props}));
-const rows=(html:string)=>[...html.matchAll(/<dt>([^<]+)<\/dt>/g)].map(m=>m[1]);
+const rows=(html:string)=>[...html.matchAll(/<dt[^>]*>([^<]+)<\/dt>/g)].map(m=>m[1]);
+const line=(term:string,value:string)=>`<dt class="stock-review-line">${term}</dt><dd class="stock-review-line">${value}</dd>`;
 const field=(type:number,bytes:Uint8Array)=>{const words=bech32.toWords(bytes);return [type,words.length>>5,words.length&31,...words];};
 const invoiceWith=(memo:string)=>bech32.encode('lntbs21u',[...Array(7).fill(0),...field(1,new Uint8Array(32).fill(1)),...field(13,new TextEncoder().encode(memo)),...Array(104).fill(0)],false);
 
@@ -49,36 +55,37 @@ test('the review lists what is paid, to whom and how, each row only when it appl
  const plain=view();
  assert.deepEqual(rows(plain),['You send','To','Fee','Total','Route']);
  assert.ok(plain.includes('<h3 tabindex="-1">Review payment</h3>'));
- assert.ok(plain.includes('<dt>Fee</dt><dd>None</dd>'));
- assert.ok(plain.includes('<dt>Total</dt><dd>1,000 sats</dd>'));
+ assert.ok(plain.includes('<dt>You send</dt><dd class="stock-review-amount">1,000 sats</dd>'),'the amount first, and large');
+ assert.ok(plain.includes(line('Fee','None')+line('Total','1,000 sats')),'short rows on one line each');
  assert.ok(plain.includes('<dt>Route</dt><dd><b>Withdraw from the pool</b><small>The amount and the destination become public.</small></dd>'),'the route\'s own sentence, unchanged');
  assert.ok(plain.includes(`<dt>To</dt><dd><code>${ADDRESS}</code></dd>`),'the recipient in full, never shortened');
  assert.ok(plain.includes('>Send 1,000 sats</button>'));
- const named=view({review:paymentReview(quote({fee:12,total:1012}),{to:` ${ADDRESS} `,name:'Alice'})});
+ const named=view({review:paymentReview(quote({fee:12,total:1012}),{to:` ${ADDRESS} `,name:()=>'Alice'})});
  assert.ok(named.includes(`<dt>To</dt><dd><b>Alice</b><code>${ADDRESS}</code></dd>`));
- assert.ok(named.includes('<dt>Fee</dt><dd>12 sats</dd><dt>Total</dt><dd>1,012 sats</dd>'));
+ assert.ok(named.includes(line('Fee','12 sats')+line('Total','1,012 sats')));
  const at=1_900_000_000,expiring=view({review:paymentReview(quote({meta:{expiresAt:at}}),{to:ADDRESS})});
  assert.deepEqual(rows(expiring),['You send','To','Fee','Total','Valid until','Route']);
- assert.ok(expiring.includes(`<dt>Valid until</dt><dd>${new Date(at*1000).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</dd>`));
+ assert.ok(expiring.includes(line('Valid until',new Date(at*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'}))),'a numeric hour');
  const asset=view({review:paymentReview(quote({amount:330,total:330}),{to:ADDRESS,asset:'1.5 USDT'})});
- assert.ok(asset.includes('<dt>You send</dt><dd>1.5 USDT with 330 sats</dd>'));
+ assert.ok(asset.includes('<dt>You send</dt><dd class="stock-review-amount">1.5 USDT with 330 sats</dd>'));
  assert.ok(asset.includes('>Send 1.5 USDT</button>'));
- assert.ok(view({review:paymentReview(quote({amount:0,total:0}),{to:'shrol21x',asset:'1.5 USDT'})}).includes('<dt>You send</dt><dd>1.5 USDT</dd>'),'no sats claimed when none go');
+ assert.ok(view({review:paymentReview(quote({amount:0,total:0}),{to:'shrol21x',asset:'1.5 USDT'})}).includes('<dt>You send</dt><dd class="stock-review-amount">1.5 USDT</dd>'),'no sats claimed when none go');
 });
 
-test('an invoice shows its own amount, its memo and itself in full',()=>{
+test('an invoice shows its own amount, its memo and itself shortened',()=>{
  const bolt11=invoiceWith('Two coffees'),html=view({review:paymentReview(quote({railId:'lightning',amount:2100,fee:21,total:2121}),{to:'lightning:'+bolt11})});
  assert.deepEqual(rows(html),['You send','To','Memo','Fee','Total','Route']);
- assert.ok(html.includes('<dt>You send</dt><dd>2,100 sats</dd>'));
+ assert.ok(html.includes('<dt>You send</dt><dd class="stock-review-amount">2,100 sats</dd>'));
  assert.ok(html.includes('<dt>Memo</dt><dd>Two coffees</dd>'));
- assert.ok(html.includes(`<code>lightning:${bolt11}</code>`));
+ assert.ok(html.includes(`<code>${bolt11.slice(0,8)}…${bolt11.slice(-4)}</code>`),'shortened, without its lightning: prefix');
+ assert.ok(!html.includes(bolt11));
  assert.ok(!view({review:paymentReview(quote({railId:'lightning'}),{to:'someone@example.com'})}).includes('<dt>Memo</dt>'),'a Lightning address has no memo row');
 });
 
 test('an expired quote offers Review again and never Send',()=>{
  let again=0;
  const html=view({expired:'This quote expired. Get a new one.',onReviewAgain:()=>{again++;}});
- assert.ok(html.includes('<p class="stock-blocked" role="alert">This quote expired. Get a new one.</p>'));
+ assert.ok(html.includes('<p class="stock-caution" role="alert">This quote expired. Get a new one.</p>'),'a condition, not a failure');
  assert.ok(html.includes('>Review again</button>'));
  assert.doesNotMatch(html,/>Send /);
  const live=page();
@@ -138,7 +145,7 @@ test('an expired quote stays readable as expired, while read, confirm and send b
 });
 
 test('a sent payment says what went where, then offers Done and Send another',()=>{
- const html=renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS,name:'Alice'}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
+ const html=renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS,name:()=>'Alice'}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
  assert.ok(html.includes('<h3 tabindex="-1">Sent</h3><p>1,000 sats to Alice</p><p class="stock-muted">Withdraw from the pool</p>'));
  assert.deepEqual([...html.matchAll(/<button type="button"[^>]*>([^<]+)/g)].map(m=>m[1]),['Done','Send another']);
  assert.ok(renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}})).includes('<p>1,000 sats to tark1qqe…qj6x</p>'),'the shortened recipient without a name');
@@ -202,4 +209,28 @@ test('page reads, the startup status read and the pull sync word failures as rea
  assert.equal(wallet.match(/setPullSyncError\(readErrorText\(error\)\)/g)?.length,2);
  assert.doesNotMatch(wallet,/setPullSyncError\(errorText\(/);
  assert.ok(wallet.includes("useEffect(()=>{const online=()=>{void refreshRef.current?.request(true);};addEventListener('online',online);return()=>removeEventListener('online',online);},[]);"));
+});
+
+const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
+const keys=deriveRollupKeys2('11'.repeat(32),'mutinynet'),SHROL=rollupAddressOf(rollupRecipientOf(hash,keys.ask,keys.nk,keys.viewSecret));
+const POOL='tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf84ckejct66mcfz88xtqfr9pxprckm7tkha23m0d0tnqzpw0r8gqtwfz8ete',pool=ArkAddress.decode(POOL);
+const ELSEWHERE=new ArkAddress(pool.serverPubKey,new Uint8Array(32).fill(7),pool.hrp).encode(),UNIFIED=`bitcoin:?ark=${ELSEWHERE}&shielded=${SHROL}`;
+const paid:string[]=[];
+const fakeWallet=(canWithdraw:boolean)=>({poolAddress:POOL,canWithdraw:()=>canWithdraw,pay:async(to:string)=>{paid.push(to);return {id:'h'};},withdraw:async(to:string)=>{paid.push(to);return {id:'h'};}} as unknown as ShieldedWallet);
+const route=(raw:string,amount:number)=>{const wallet=fakeWallet(true);return new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never).use(shieldedRail(wallet)).use(shieldedWithdrawRail(wallet)).use(arkRail()).route({raw,amount});};
+
+test('To is the leg the quoted route pays, not the link that carried it',async()=>{
+ const pays=async(raw:string,amount:number,typed=raw)=>{const quoted=await route(raw,amount);await quoted.send();return {railId:quoted.railId,shown:paymentReview(quoted,{to:typed,raw}).to,paid:paid.at(-1)};};
+ assert.deepEqual(await pays(sendTarget(undefined,UNIFIED,1000n,5000n),1000,UNIFIED),{railId:'shielded',shown:SHROL,paid:SHROL});
+ assert.deepEqual(await pays(sendTarget(undefined,UNIFIED,9000n,5000n),9000,UNIFIED),{railId:'shielded-withdraw',shown:ELSEWHERE,paid:ELSEWHERE},'above the private limit the link goes out on its Arkade leg');
+ assert.equal((await pays(ELSEWHERE,1000)).shown,ELSEWHERE,'a plain address is unchanged');
+ assert.equal(paidTo({railId:'ark'},UNIFIED,'typed'),ELSEWHERE,'the SDK Arkade rail pays arkTarget');
+ const btc='tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx';
+ for(const railId of ['onchain','shielded-exit'])assert.equal(paidTo({railId},`bitcoin:${btc}?ark=${ELSEWHERE}`,'typed'),btc,railId);
+ assert.equal(paidTo({railId:'lnurl-lightning'},'alice@example.com',' alice@example.com '),'alice@example.com','a Lightning address is unchanged');
+ assert.equal(paidTo({railId:'something-new'},UNIFIED,UNIFIED),UNIFIED,'a rail it cannot map shows what was typed');
+ assert.equal(paidTo({railId:'shielded'},'not an address',' typed '),'typed','a leg that will not parse falls back too');
+ const named=paymentReview({railId:'shielded',amount:1,fee:0,total:1},{to:UNIFIED,raw:UNIFIED,name:to=>to===SHROL?'Bob':undefined});
+ assert.deepEqual([named.to,named.name],[SHROL,'Bob'],'the contact is looked up by the destination');
+ assert.ok(page().includes('paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),'),'the same raw the request carries');
 });

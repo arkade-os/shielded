@@ -1,16 +1,26 @@
-import type {RouteQuote} from '@arkade-os/sdk';
+import {arkTarget,btcTarget,type RouteQuote} from '@arkade-os/sdk';
 import {invoiceDescription} from '../../src/shielded/lightning-receipt.ts';
+import {shieldedTargetOf} from '../../src/shielded/rails.ts';
 import {invoiceCarriesAmount,isInvoice,routeCopy} from './rollup-client.ts';
 import {formatAssetAmount,type HeldAsset} from './wallet-assets.ts';
 
-const sats=(value:bigint|number)=>Number(value).toLocaleString('en-US'),shortTo=(to:string)=>to.length>13?`${to.slice(0,8)}…${to.slice(-4)}`:to;
+const sats=(value:bigint|number)=>Number(value).toLocaleString('en-US'),shortTo=(to:string)=>{const bare=to.replace(/^lightning:/i,'');return bare.length>13?`${bare.slice(0,8)}…${bare.slice(-4)}`:bare;};
 const focusOnMount=(el:HTMLElement|null)=>{el?.focus();};
 
+/** The destination the quoted rail pays, read from the request the way that rail reads it; anything unmapped shows what was typed. */
+export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:string):string{
+ const id=quote.railId;
+ try{
+  const found=id==='shielded'?shieldedTargetOf(raw):id==='shielded-withdraw'?(quote.meta as {to?:string}|undefined)?.to:id==='ark'||id==='ark-asset'?arkTarget(raw):id==='onchain'||id==='shielded-exit'?btcTarget(raw):undefined;
+  if(found)return found;
+ }catch{}
+ return typed.trim();
+}
 export type PaymentReview={amount:string;send:string;to:string;name?:string;memo?:string;fee:number;total:number;expiresAt?:number;railId:string};
 /** A snapshot of the quote, kept for the expired, sending and result states after the quote itself is gone. */
-export function paymentReview(quote:Pick<RouteQuote,'railId'|'amount'|'fee'|'total'|'meta'>,o:{to:string;name?:string;asset?:string}):PaymentReview{
- const to=o.to.trim(),amount=o.asset??`${sats(quote.amount)} sats`;
- return {amount,send:o.asset&&quote.amount>0?`${amount} with ${sats(quote.amount)} sats`:amount,to,name:o.name,memo:isInvoice(to)?invoiceDescription(to.replace(/^lightning:/i,'')):undefined,
+export function paymentReview(quote:Pick<RouteQuote,'railId'|'amount'|'fee'|'total'|'meta'>,o:{to:string;raw?:string;name?:(to:string)=>string|undefined;asset?:string}):PaymentReview{
+ const typed=o.to.trim(),to=o.raw===undefined?typed:paidTo(quote,o.raw,typed),amount=o.asset??`${sats(quote.amount)} sats`;
+ return {amount,send:o.asset&&quote.amount>0?`${amount} with ${sats(quote.amount)} sats`:amount,to,name:o.name?.(to),memo:isInvoice(typed)?invoiceDescription(typed.replace(/^lightning:/i,'')):undefined,
   fee:quote.fee,total:quote.total,expiresAt:(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,railId:quote.railId};
 }
 export function sendMax({synced,maxSend,asset,decimals,to}:{synced:boolean;maxSend:bigint;asset?:HeldAsset;decimals:number;to:string}):string|undefined{
@@ -21,14 +31,14 @@ export function sendMax({synced,maxSend,asset,decimals,to}:{synced:boolean;maxSe
 export function SendReview({review,expired,busy=false,sendDisabled=false,onSend,onEdit,onReviewAgain}:{review:PaymentReview;expired?:string;busy?:boolean;sendDisabled?:boolean;onSend:()=>void;onEdit:()=>void;onReviewAgain:()=>void}){
  const route=routeCopy(review.railId);
  return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Review payment</h3><dl>
-  <dt>You send</dt><dd>{review.send}</dd>
-  <dt>To</dt><dd>{review.name&&<b>{review.name}</b>}<code>{review.to}</code></dd>
+  <dt>You send</dt><dd className="stock-review-amount">{review.send}</dd>
+  <dt>To</dt><dd>{review.name&&<b>{review.name}</b>}<code>{isInvoice(review.to)?shortTo(review.to):review.to}</code></dd>
   {review.memo&&<><dt>Memo</dt><dd>{review.memo}</dd></>}
-  <dt>Fee</dt><dd>{review.fee===0?'None':`${sats(review.fee)} sats`}</dd>
-  <dt>Total</dt><dd>{sats(review.total)} sats</dd>
-  {review.expiresAt!==undefined&&<><dt>Valid until</dt><dd>{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</dd></>}
+  <dt className="stock-review-line">Fee</dt><dd className="stock-review-line">{review.fee===0?'None':`${sats(review.fee)} sats`}</dd>
+  <dt className="stock-review-line">Total</dt><dd className="stock-review-line">{sats(review.total)} sats</dd>
+  {review.expiresAt!==undefined&&<><dt className="stock-review-line">Valid until</dt><dd className="stock-review-line">{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'})}</dd></>}
   <dt>Route</dt><dd><b>{route.title}</b><small>{route.detail}</small></dd></dl>
-  {expired&&<p className="stock-blocked" role="alert">{expired}</p>}
+  {expired&&<p className="stock-caution" role="alert">{expired}</p>}
   {expired?<button type="button" className="stock-primary" onClick={onReviewAgain}>Review again</button>
    :<button type="button" className="stock-primary" disabled={sendDisabled||busy} aria-busy={busy||undefined} onClick={onSend}>{busy?<><span className="stock-spinner" aria-hidden="true"/>Preparing…</>:`Send ${review.amount}`}</button>}
   <button type="button" className="stock-ghost" disabled={busy} onClick={onEdit}>Edit</button></div>;
