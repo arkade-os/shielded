@@ -48,7 +48,8 @@ export function payTarget(raw:string):{to:string;amount?:number;asset?:{assetId:
  const required=[...legs.keys()].filter(key=>key.startsWith('req-'));
  if(required.length)throw new Error(`This payment link requires ${required.join(', ')}, which this wallet does not support.`);
  // Both a private and an Arkade leg: the router reads the link whole and picks, as it does for one typed in. It cannot read an arkade: link whole.
- const link=scheme==='bitcoin'&&legs.get('shielded')&&legs.get('ark')?(/[a-z]/.test(text)?text:text.toLowerCase()):undefined;
+ // The router reads leg names case-sensitively, so they are lowercased; values pass as written.
+ const link=scheme==='bitcoin'&&legs.get('shielded')&&legs.get('ark')?`bitcoin:${rawPath}?${text.slice(text.indexOf('?')+1).split('&').map(pair=>{const at=pair.indexOf('=');return at<0?pair.toLowerCase():pair.slice(0,at).toLowerCase()+pair.slice(at);}).join('&')}`:undefined;
  const to=link??(legs.get('ark')||(scheme==='arkade'?legs.get('address'):undefined)||legs.get('shielded')||legs.get('lightning')||path);
  if(!to)throw new Error('This payment link names no destination.');
  const btc=legs.get('amount');

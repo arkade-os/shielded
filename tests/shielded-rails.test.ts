@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {ArkAddress,PaymentRouter,SingleKey,arkRail,isValidArkAddress,onchainRail,type PaymentRail,type PaymentRequest} from '@arkade-os/sdk';
+import {ArkAddress,PaymentRouter,SingleKey,arkRail,arkTarget,isValidArkAddress,onchainRail,type PaymentRail,type PaymentRequest} from '@arkade-os/sdk';
 import {createLnurlClient,type PaymentOption} from '@arkade-os/lnurl-client';
 import {buildPoseidon} from 'circomlibjs';
-import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
+import {parseRollupAddress,rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
 import {lightningRails,lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {markSealedFetch} from '../src/shielded/network-privacy.ts';
@@ -289,7 +289,14 @@ test('a scanned or pasted link with a shielded and an Arkade leg reaches the rou
  const btc=payTarget(`${unified}&amount=0.000005`);
  assert.deepEqual(btc,{to:`${unified}&amount=0.000005`,amount:500});
  assert.equal((await routerOf(fake()).route({raw:btc.to,amount:btc.amount})).railId,'shielded');
- assert.deepEqual(payTarget(unified.toUpperCase()),{to:unified.toLowerCase()},'a QR in capitals reaches the router in the case its legs are read in');
+ const legs=`ark=${ELSEWHERE}&shielded=${SHROL}`;
+ for(const [shape,expected] of [[`bitcoin:?ARK=${ELSEWHERE}&SHIELDED=${SHROL}`,`bitcoin:?${legs}`],[`bitcoin:?ark=${ELSEWHERE}&Shielded=${SHROL}`,`bitcoin:?${legs}`],
+  [`BITCOIN:?ARK=${ELSEWHERE.toUpperCase()}&SHIELDED=${SHROL.toUpperCase()}`,`bitcoin:?ark=${ELSEWHERE.toUpperCase()}&shielded=${SHROL.toUpperCase()}`],[`bitcoin:?${legs}&message=Caf%C3%A9%20au%20lait`,`bitcoin:?${legs}&message=Caf%C3%A9%20au%20lait`]]){
+  const {to}=payTarget(shape);assert.equal(to,expected,shape);
+  paid.length=0;await (await (await routerOf(fake()).route({raw:to,amount:500})).send()).settled?.();
+  assert.deepEqual([paid.length,parseRollupAddress(paid[0]!.to)],[1,parseRollupAddress(SHROL)],`${shape} pays the same shielded payee`);
+  assert.deepEqual(ArkAddress.decode(arkTarget(to)!).pkScript,ArkAddress.decode(ELSEWHERE).pkScript,`${shape} keeps the same Arkade leg`);
+ }
  const other=rollupAddressOf(rollupRecipientOf(hash,...(k=>[k.ask,k.nk,k.viewSecret] as const)(deriveRollupKeys2('22'.repeat(32),'mutinynet'))));
  const repeated=payTarget(`${unified}&shielded=${other}`);
  assert.equal((await routerOf(fake()).route({raw:repeated.to,amount:500})).railId,'shielded-withdraw','a repeated shielded leg is read by neither, so the Arkade leg pays, never the last shielded value');
