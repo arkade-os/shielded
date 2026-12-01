@@ -391,14 +391,16 @@ type QuoteContext={wallet:object;revision:number;key:string};
 export function pageQuotes(render:()=>void){
  let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean}|undefined;
  const matches=(a:QuoteContext,b:QuoteContext)=>a.wallet===b.wallet&&a.revision===b.revision&&a.key===b.key;
- const clear=()=>{generation++;selected=undefined;};
+ let expiry:ReturnType<typeof setTimeout>|undefined;const clear=()=>{generation++;selected=undefined;clearTimeout(expiry);};
  return {
   clear,
   invalidate(context:QuoteContext){if(selected&&!matches(selected.context,context))clear();},
   read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean}{return selected&&matches(selected.context,context)?selected:{};},
   load(context:QuoteContext,route:()=>Promise<RouteQuote>){
-   const mine=++generation;selected={context,pending:true};render();
-   void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote};render();}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
+   const mine=++generation;clearTimeout(expiry);selected={context,pending:true};render();
+   void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote};render();
+    const at=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,wait=at===undefined?NaN:at*1000-Date.now();
+    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'This quote expired. Get a new one.'};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
    return()=>{if(mine===generation)clear();};
   },
   async send(context:QuoteContext,quote:RouteQuote){
