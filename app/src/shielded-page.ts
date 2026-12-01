@@ -341,7 +341,7 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
 export function pageSheet(render:(state:StepState|undefined)=>void){
  type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
  let generation=0,active:Owner|undefined,state:StepState|undefined;
- const watched=new WeakMap<PaymentHandle,Owner>();
+ const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
  function begin(title:string):Owner{
   let off=()=>{},dismissed=false;active?.attach(()=>{});const mine=++generation;
   const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=next;render(next);};
@@ -359,8 +359,11 @@ export function pageSheet(render:(state:StepState|undefined)=>void){
  }
  return {
   begin,
+  /** While a user action owns the sheet, a wallet-announced handle only keeps its title, for the watch() that run() makes if the handle is its own. */
+  announce(next:PaymentHandle,title:string,owned:boolean){if(owned)announced.set(next,title);else this.watch(next,title);},
   watch(next:PaymentHandle,title:string){
    const previous=watched.get(next);if(previous)return previous;
+   title=announced.get(next)??title;
    const selected=begin(title);watched.set(next,selected);
    selected.attach(watchHandle(next,title,s=>selected.update(()=>s)));
    // StepState keeps only the message, and a handle the wallet started (auto-shield) has no run() to word its failure.

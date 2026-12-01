@@ -799,3 +799,14 @@ test('a quote cannot be confirmed in the first moment it is shown, so a double a
  clock+=page.QUOTE_SETTLE_MS-1;submit();await flush();assert.equal(sends,0);
  clock+=1;submit();await flush();assert.equal(sends,1);
 });
+
+test('an action the wallet announces while a user payment owns the sheet leaves that payment\'s progress and failure on it',()=>{
+ const states:any[]=[],fake=()=>({subscribe:(cb:(s:{status:'pending'})=>void)=>{cb({status:'pending'});return()=>{};}}) as never;
+ const sheet=pageSheet(s=>states.push(s)),payment=fake();
+ sheet.begin('Private payment');sheet.announce(payment,'Sending 500 sats',true);
+ const owner=sheet.watch(payment,'Private payment');assert.equal(states.at(-1).title,'Sending 500 sats','the handle keeps its own title');
+ sheet.announce(fake(),'Shielding 330 sats',true);
+ owner.fail(new Error('The payment changed. Review its route again.'));
+ assert.equal(states.at(-1).title,'Sending 500 sats');assert.equal(states.at(-1).error,'The payment changed. Review its route again.');
+ sheet.announce(fake(),'Merging two notes',false);assert.equal(states.at(-1).title,'Merging two notes','with no user action running, a wallet action still shows');
+});

@@ -152,3 +152,10 @@ test('Send ignores a confirm in the quote\'s first moment and its route always r
  assert.match(route,/<small>Amount \{assetId\?assetText\(units!,assetId,sendMeta\):`\$\{sats\(quote\.amount\)\} sats`\} · To \{contactNameOf\(names,to\.trim\(\)\)\?\?\(to\.trim\(\)\.length>13\?short\(to\.trim\(\)\):to\.trim\(\)\)\}<\/small>/);
  assert.doesNotMatch(route.split('<small>Amount')[0]!,/quote\.fee>0/,'not only when there is a fee');
 });
+
+test('a wallet-announced action takes the sheet only when no user action owns it',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('created.onAction(handle=>{if(current()){actions.current!.track(handle);funds.update();quotes.clear();sheetOwner.announce(handle,handle.title,busyRef.current);}})'));
+ assert.doesNotMatch(wallet,/sheetOwner\.watch\(handle,handle\.title\)/);
+});
