@@ -1369,6 +1369,22 @@ test('in native and sealed modes a lost POST answer and a 404 on its id still fa
  }
 });
 
+test('a spend rebuilt after a stale anchor onto fewer notes releases the note it no longer spends once it lands and syncs',async()=>{
+ const wallet=await open();let builds=0,posts=0;
+ try{
+  const pool=await fundPrivate(wallet,[{amount:400n},{amount:500n}]),reserved=wallet.account.notes().map(n=>n.nullifier),pay=wallet.account.pay.bind(wallet.account);
+  wallet.prover={...prover,joinReady:()=>true};
+  wallet.account.pay=((to,amount,...rest)=>pay(to,++builds===1?amount:300n,...rest)) as typeof wallet.account.pay;
+  wallet.api=(async(path:string,body?:EpochSpendBody)=>{
+   if(path==='/spends'){if(++posts===1)throw Object.assign(new Error('stale anchor'),{status:400,code:'stale-anchor'});pool.land('spend',[fromBody(body!)]);return {};}
+   if(path.startsWith('/spends/'))return {status:'included',txid:pool.records.at(-1)!.txid};
+   return pool.api(path);
+  }) as never;
+  await (await wallet.pay(recipient.address,800n)).settled();await flush();
+  assert.deepEqual([builds,posts,reserved.filter(nf=>wallet.account.owns(nf)).length,wallet.inFlight.size],[2,2,1,0]);
+ }finally{await wallet.dispose();}
+});
+
 test('a landed spend whose sync fails is reported sent and its notes stay held until a sync shows them spent',async()=>{
  const wallet=await open();let down=true;
  try{
