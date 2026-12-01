@@ -210,14 +210,14 @@ test('notes in flight say they update once the pool confirms the batch',()=>{
  assert.equal(soundbarItem({recovering:false,inFlight:true,recoveryLine:''})?.line,'They update once the pool confirms the batch.');
 });
 
-test('a read that could not reach the pool says so plainly; every other error keeps its words',()=>{
+test('a read that could not reach the wallet servers says so plainly; every other error keeps its words',()=>{
  class StatusError extends Error {constructor(message:string,readonly status?:number){super(message);}}
  for(const message of ['Failed to fetch','Load failed','NetworkError when attempting to fetch resource.']){
   assert.equal(readErrorText(new TypeError(message)),OFFLINE_TEXT,message);
   assert.equal(readErrorText(new StatusError(message)),OFFLINE_TEXT,`${message}, copied into a status-less pool error`);
   assert.equal(errorText(new TypeError(message)),message,'errorText itself is unchanged, so a failed write keeps its message');
  }
- assert.equal(OFFLINE_TEXT,'Can’t reach the pool. Check your connection.');
+ assert.equal(OFFLINE_TEXT,'Can’t reach the wallet’s servers. Check your connection.','true for the pool, the Arkade server and the swap provider alike');
  assert.equal(readErrorText(new StatusError('Failed to fetch',503)),'Failed to fetch','an answer with a status is not offline');
  assert.equal(readErrorText(new FetchError('Failed to fetch',{method:'GET',url:'https://example.com/v1/indexer/x'})),errorText(new FetchError('Failed to fetch',{method:'GET',url:'https://example.com/v1/indexer/x'})));
  assert.equal(readErrorText(new SealedFetchError('outcome-unknown','The request went out and no answer came back, so it may have run.')),'The request went out and no answer came back, so it may have run.');

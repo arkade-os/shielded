@@ -43,7 +43,7 @@ const inChain=(error:unknown,found:(e:{release?:unknown})=>boolean)=>{for(let e=
 /** May still land unless proven otherwise once the payment exists (`started`): only the wallet's released verdict (ReservationFailure.release) proves nothing went in, and an unreleased one anywhere means it may have. */
 export const outcomeUnknown=(error:unknown,started:boolean)=>rejected(error,'outcome-unknown')||error instanceof FetchError&&!['GET','HEAD'].includes((error.method??'GET').toUpperCase())||inChain(error,e=>e.release===false)||started&&!inChain(error,e=>e.release===true);
 export const failedSend=(error:unknown,started:boolean)=>{const unknown=outcomeUnknown(error,started);return {unknown,error:unknown&&rejected(error,'outcome-unknown')?'':errorText(error)};};
-export const OFFLINE_TEXT='Can’t reach the pool. Check your connection.';
+export const OFFLINE_TEXT='Can’t reach the wallet’s servers. Check your connection.';
 /** Reads only: a write that failed this way may still have landed, so it keeps errorText's words. */
 export const readErrorText=(error:unknown)=>error instanceof Error&&!(error instanceof FetchError)&&(error as {status?:unknown}).status===undefined&&/^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/.test(error.message)?OFFLINE_TEXT:errorText(error);
 export const activityReceived=(item:Activity)=>item.amount!==0?item.amount>0:item.txs.at(-1)?.type===TxType.TxReceived;
