@@ -25,7 +25,7 @@ const amounts=[
 test('the shared amount form covers every receive tab',()=>{
  for(const mode of ['unified','shielded','arkade'] as const){
   const rendered=renderToStaticMarkup(createElement(ReceivePortal,{mode,payload:mode,value:'placeholder',description:'Test receive',amount:'330',onAmount:()=>{},onModeChange:()=>{}}));
-  assert.match(rendered,/aria-label="Receive amount in sats"/);
+  assert.match(rendered,/aria-label="Exact amount in sats"/);
  }
 });
 
@@ -91,10 +91,10 @@ test('an exact amount stays behind a request control until it is asked for or al
  const base={mode:'shielded',payload:'shielded',value:'shrol_example',description:'Test receive',onModeChange:()=>{}} as const;
  const collapsed=renderToStaticMarkup(createElement(ReceivePortal,{...base,amount:'',onAmount:()=>{}}));
  assert.match(collapsed,/<button type="button" class="receive-amount-toggle">Request an exact amount<\/button>/);
- assert.doesNotMatch(collapsed,/Receive amount in sats|Remove amount/);
+ assert.doesNotMatch(collapsed,/Exact amount in sats|Remove amount/);
  const set=renderToStaticMarkup(createElement(ReceivePortal,{...base,amount:'330',onAmount:()=>{}}));
- assert.match(set,/aria-label="Receive amount in sats"/);assert.match(set,/aria-label="Remove amount"/);assert.doesNotMatch(set,/Request an exact amount/);
- assert.doesNotMatch(renderToStaticMarkup(createElement(ReceivePortal,base)),/Request an exact amount|Receive amount in sats/);
+ assert.match(set,/aria-label="Exact amount in sats"/);assert.match(set,/aria-label="Remove amount"/);assert.doesNotMatch(set,/Request an exact amount/);
+ assert.doesNotMatch(renderToStaticMarkup(createElement(ReceivePortal,base)),/Request an exact amount|Exact amount in sats/);
 });
 
 test('asking for an amount focuses the field that replaces the request, and removing it clears the amount and focuses the request again',()=>{
@@ -120,8 +120,8 @@ test('asking for an amount focuses the field that replaces the request, and remo
 
 test('copy and share form one group whose copy names what it copies, a payment link once an amount is set',()=>{
  const base={mode:'shielded',payload:'shielded',description:'Test receive',onModeChange:()=>{}} as const;
- assert.match(renderToStaticMarkup(createElement(ReceivePortal,{...base,value:'shrol_example'})),/<div class="receive-controls"><button[^>]*>Copy address<\/button><\/div>/);
- assert.match(renderToStaticMarkup(createElement(ReceivePortal,{...base,value:'bitcoin:?shielded=shrol_example&amount=0.00000330',amount:'330',onAmount:()=>{}})),/<div class="receive-controls"><button[^>]*>Copy payment link<\/button><\/div>/);
+ assert.match(renderToStaticMarkup(createElement(ReceivePortal,{...base,value:'shrol_example'})),/<div class="receive-controls"><button[^>]*>Copy address<\/button><span class="visually-hidden" role="status"><\/span><\/div>/);
+ assert.match(renderToStaticMarkup(createElement(ReceivePortal,{...base,value:'bitcoin:?shielded=shrol_example&amount=0.00000330',amount:'330',onAmount:()=>{}})),/<div class="receive-controls"><button[^>]*>Copy payment link<\/button><span class="visually-hidden" role="status"><\/span><\/div>/);
 });
 
 test('nothing on the receive sheet moves the QR: copy feedback overlays it, a mode change only fades, and the docked sheet keeps one height',()=>{
@@ -195,13 +195,13 @@ test('an asset request labels, validates and reads its amount in the asset\'s un
  const html=(...args:Parameters<typeof props>)=>renderToStaticMarkup(createElement(ReceivePortal,props(...args)));
  const valid=html('12.5');
  assert.ok(valid.includes(`<select aria-label="Asset to request"><option value="">Bitcoin</option><option value="${id}" selected="">Tether USD (USDT) · Unverified</option></select>`));
- for(const part of ['aria-label="Receive amount in USDT"','placeholder="Amount in USDT"','inputMode="decimal"','aria-hidden="true">USDT</span>','class="stock-qr"'])assert.ok(valid.includes(part),part);
+ for(const part of ['aria-label="Exact amount in USDT"','placeholder="Amount in USDT"','inputMode="decimal"','aria-hidden="true">USDT</span>','class="stock-qr"'])assert.ok(valid.includes(part),part);
  assert.doesNotMatch(valid,/aria-invalid/);
  const invalid=html('12.555');
  assert.match(invalid,/aria-invalid="true"/);
  assert.ok(invalid.includes('role="alert">Enter an amount of USDT above zero, with at most 2 decimal places.</p>'));
  assert.doesNotMatch(invalid,/class="stock-qr"/);
- assert.match(html('330',''),/aria-label="Receive amount in sats"/);
+ assert.match(html('330',''),/aria-label="Exact amount in sats"/);
  assert.ok(html('12.5','').includes('role="alert">Enter a whole number from 1 to 9,999,999,999 sats, without leading zeros.</p>'));
  assert.doesNotMatch(html('330','',[]),/<select/,'nothing to pick, no picker');
  let view:ReactNode;
@@ -228,4 +228,52 @@ test('asset request QRs roundtrip through the payment decoder',()=>{
   assert.equal(target.amount,undefined);
   assert.equal(parseAssetAmount(target.asset!.amount!,decimals),parseAssetAmount(amount,decimals));
  }
+});
+
+test('Send keeps what was typed and reads sats by Receive\'s rule, accepting only digit grouping as extra',async()=>{
+ const {sendAmount}=await import('../app/src/wallet-receive.tsx');
+ for(const [typed,sats] of [['1000',1000n],['1,000',1000n],['1 000',1000n],[' 12 ',12n],['1,234,567',1234567n]] as const)assert.equal(sendAmount(typed),sats,typed);
+ for(const typed of ['0.5','1.5','0','-1','+1','12abc','1,5','10,00','0,500','1e3','12345678901234567890',''])assert.equal(sendAmount(typed),undefined,typed);
+});
+
+test('the Send amount field keeps raw text, ties its error to the field, and every sats reader goes through the parsed value',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes(`onChange={e=>setAmount(e.target.value)}`),'nothing typed is dropped');
+ assert.doesNotMatch(wallet,/setAmount\([^)]*replace\(/);
+ assert.ok(wallet.includes('sendSats=assetId?undefined:sendAmount(amount)'));
+ assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined&&'),'an invalid amount blocks the quote, the button and the claim link');
+ assert.ok(wallet.includes('{amount:Number(sendSats)}')&&wallet.includes('wallet!.mintLink(assetId?units!:sendSats!,assetId||undefined)'));
+ assert.doesNotMatch(wallet,/Number\(amount\)|BigInt\(amount\)/);
+ assert.match(wallet,/aria-invalid=\{!!amountError\|\|undefined\} aria-describedby=\{amountError\?'stock-amount-error':undefined\}/);
+ assert.match(wallet,/\{amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">\{amountError\}<\/p>\}/);
+});
+
+test('Sats with an asset keeps what was typed, may stay empty for the dust default, and otherwise reads by the amount rule',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('onChange={e=>setWithSats(e.target.value)}'));assert.doesNotMatch(wallet,/setWithSats\([^)]*replace\(/);
+ assert.ok(wallet.includes(`carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:''`));
+ assert.ok(wallet.includes('{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'));assert.doesNotMatch(wallet,/Number\(carrier\|\|DUST\)/);
+ assert.match(wallet,/name="with-sats"[^>]*aria-invalid=\{!!carrierError\|\|undefined\} aria-describedby=\{carrierError\?'stock-with-sats-error':undefined\}/);
+ assert.ok(wallet.includes('{carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}'));
+ assert.match(wallet,/if\(!wallet\|\|tab!=='send'[^\n]*\|\|!!carrierError\|\|/,'no quote');
+ assert.match(wallet,/<button className="stock-primary" disabled=\{[^}]*\|\|!!carrierError\}/,'no button');
+});
+
+test('an invoice that carries its own amount is neither blocked nor flagged by leftover text in the amount field',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined&&!invoiceCarriesAmount(to))'),'the request ignores the field for such an invoice');
+ assert.ok(wallet.includes(`amountError=!amount||(!assetId&&invoiceCarriesAmount(to))?'':`));
+});
+
+test('Sats with an asset that holds only spaces is empty, so it means the dust default rather than an error',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes(`carrier=arkAssetRecipient?withSats.trim():''`),'carrierSats and carrierError read the trimmed text');
+ assert.ok(wallet.includes(`carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:''`));
+});
+
+test('Send reads 1,000 with each accepted separator, and its source names them as escapes',async()=>{
+ const {sendAmount}=await import('../app/src/wallet-receive.tsx');
+ for(const sep of [',',' ','\u00a0','\u202f'])assert.equal(sendAmount(`1${sep}000`),1000n,JSON.stringify(sep));
+ const source=readFileSync(new URL('../app/src/wallet-receive.tsx',import.meta.url),'utf8');
+ assert.ok(source.includes(String.raw`([, \u00a0\u202f])`),'no invisible characters in the separator class');assert.doesNotMatch(source,/[\u00a0\u202f]/);
 });

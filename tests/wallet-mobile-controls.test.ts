@@ -143,3 +143,77 @@ test('Paste uses the native clipboard adapter, and Send keeps its sheet and spin
  assert.match(submit,/\}finally\{if\(mounted\.current\)setSheetOpen\(false\);\}/);
  assert.match(wallet,/aria-busy=\{busy\|\|quoting\}>\{busy\|\|quoting\?<><span className="stock-spinner" aria-hidden="true"\/>/);
 });
+
+test('Send ignores a confirm in the quote\'s first moment and its route always restates the amount and recipient',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.match(wallet,/const submit=\(\)=>\{if\(quote\)\{if\(!quotes\.confirmable\(quoteContext\)\)return;const dest=to\.trim\(\);void run\(/,'returns before run(), so no failed sheet opens');
+ const route=/\{quote&&<div className="stock-route">([\s\S]*?)<\/div>\}/.exec(wallet)?.[1]??'';
+ assert.match(route,/<small>Amount \{assetId\?assetText\(units!,assetId,sendMeta\):`\$\{sats\(quote\.amount\)\} sats`\}(?:\{assetId&&quote\.amount>0&&<> · with \{sats\(quote\.amount\)\} sats<\/>\})? · To \{contactNameOf\(names,to\.trim\(\)\)\?\?\(to\.trim\(\)\.length>13\?short\(to\.trim\(\)\):to\.trim\(\)\)\}<\/small>/);
+ assert.doesNotMatch(route.split('<small>Amount')[0]!,/quote\.fee>0/,'not only when there is a fee');
+});
+
+test('a wallet-announced action takes the sheet only when no user action owns it',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('created.onAction(handle=>{if(current()){actions.current!.track(handle);funds.update();quotes.clear();sheetOwner.announce(handle,handle.title,busyRef.current);}})'));
+ assert.doesNotMatch(wallet,/sheetOwner\.watch\(handle,handle\.title\)/);
+});
+
+test('the wallet view has exactly one, visually hidden, h1',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.equal(wallet.match(/<h1\b/g)?.length,1);assert.ok(wallet.includes('<header className="stock-header"><h1 className="visually-hidden">Shielded wallet</h1>'));
+ assert.match(glass,/^\.visually-hidden\{position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/m);
+});
+
+test('a stopped pool is a terminal state: no spinner and no aria-busy',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8');
+ assert.ok(wallet.includes(`{!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped'`));
+ assert.match(stock,/\.stock-loading>:only-child\{grid-column:1\/-1\}/,'the text keeps the full row without the spinner');
+});
+
+test('the desktop section switcher is an honest navigation of buttons with aria-current, not a keyless tablist',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const nav=/\{!docked&&<nav ref=\{mainTabsNode\}[\s\S]*?<\/nav>\}/.exec(wallet)?.[0]??'';
+ assert.match(nav,/aria-label="Wallet sections"/);assert.match(nav,/aria-current=\{tab===name\?'page':undefined\}/);
+ assert.doesNotMatch(nav,/role=|aria-selected|aria-controls/);
+});
+
+test('Send To and the restore phrase field are tied to the errors about them',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),onboarding=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes(`spellCheck={false} aria-invalid={!!(codeError||recipientError)||undefined} aria-describedby={[codeError&&'stock-to-error',recipientError&&'stock-recipient-error'].filter(Boolean).join(' ')||undefined}/>`));
+ assert.ok(wallet.includes('{codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}'));
+ assert.ok(wallet.includes('{recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}'));
+ assert.ok(onboarding.includes('{error&&<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>}'));
+ assert.ok(onboarding.includes('aria-invalid={!!error||undefined} aria-describedby={error?`${errorId} ${warningId}`:warningId}'));
+});
+
+test('copy buttons keep a polite live region and a denied clipboard is caught, not left unhandled',async t=>{
+ const {CopyButton}=await import('../app/src/components.tsx');
+ for(const props of [{value:'x'},{value:'x',label:'Copy address'}]){
+  const html=renderToStaticMarkup(createElement(CopyButton,props));
+  assert.match(html,/<\/button><span class="visually-hidden" role="status"><\/span>$/,'a sibling, since a button\'s children are presentational');
+ }
+ let calls=0;clipboard(t,async()=>{calls++;throw new Error('Permission denied');});
+ let click:(()=>Promise<void>)|undefined;
+ function Capture(){const view=CopyButton({value:'x'});click=find(view,node=>node.type==='button')?.props.onClick;return view;}
+ renderToStaticMarkup(createElement(Capture));assert.ok(click);
+ await assert.doesNotReject(click());assert.equal(calls,1);
+});
+
+test('every end of a user action releases the sheet, including the busy flag cleared after a created wallet opens',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('useEffect(()=>{if(!busy)sheetOwner.release();},[busy]);'));
+ assert.equal(wallet.match(/busyRef\.current=false;/g)?.length,wallet.match(/busyRef\.current=false;setBusy\(false\);/g)?.length,'busy mirrors busyRef wherever it clears');
+});
+
+test('an asset quote restates the sats its route carries with the asset',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("<small>Amount {assetId?assetText(units!,assetId,sendMeta):`${sats(quote.amount)} sats`}{assetId&&quote.amount>0&&<> · with {sats(quote.amount)} sats</>} · To {"),'the withdraw rail carries the typed sats or dust; the shielded rail carries none, so says nothing');
+});
