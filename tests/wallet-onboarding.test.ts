@@ -234,3 +234,11 @@ test('the first screen fits 360x640 and Options shows that it opens',()=>{
  assert.match(css,/@media\(max-height:720px\) and \(max-width:799px\) \{[^@]*\.wallet-onboarding-passkey-entry \{margin-top:-6px\}/,'measured: 4px over at 360x640 without it');
  assert.match(css,/\.wallet-onboarding-options>summary::after \{content:'\+'/);
 });
+
+test('the phrase form reached from an unlock or a lost vault offers no passkey restore beside the wallet already here',()=>{
+ const passkey={onCreate:()=>{},onRestore:()=>{}};
+ const unlocked=flow({passkey,unlock:{label:'k',onUnlock:()=>{},onUsePhrase:()=>{}}},['Use recovery phrase instead','Enter recovery phrase']);
+ assert.match(unlocked,/<textarea/);assert.doesNotMatch(unlocked,/Restore with a passkey/);
+ const lost=flow({passkey,transport:'tor',torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'},lost:{detail:'gone',onErase:()=>{}}},['Restore with recovery phrase','Enter recovery phrase']);
+ assert.match(lost,/<textarea/);assert.doesNotMatch(lost,/Restore with a passkey/);
+});
