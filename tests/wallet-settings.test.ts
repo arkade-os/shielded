@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {Icon,WalletBalanceNotice,maskAmount} from '../app/src/components.tsx';
-import {WalletBackupCard,WalletSecurityMenu} from '../app/src/WalletSecurityMenu.tsx';
+import {WalletBackupCard,WalletSecurityMenu,clearNeedsBackup} from '../app/src/WalletSecurityMenu.tsx';
 import WalletSettings from '../app/src/WalletSettings.tsx';
 
 const page=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
@@ -142,4 +142,15 @@ test('the balance card, Home holdings and activity rows mask; transaction detail
  assert.ok(wallet.includes("if(e.key===null||e.key===HIDE_BALANCE)setBalanceHidden(storage.getItem(HIDE_BALANCE)==='1');"),'another tab updates it');
  assert.ok(wallet.includes("const toggleBalance=()=>{const next=!balanceHidden;try{if(next)storage.setItem(HIDE_BALANCE,'1');else storage.removeItem(HIDE_BALANCE);}catch{}setBalanceHidden(next);};"));
  assert.ok(wallet.includes('balanceHidden={balanceHidden} onBalanceHidden={toggleBalance}'));
+});
+
+test('Clear wallet asks for the recovery phrase first until it is saved or seen this session',()=>{
+ assert.equal(clearNeedsBackup('secret',false,false),true);
+ assert.equal(clearNeedsBackup('secret',false,true),false,'revealed this session');
+ assert.equal(clearNeedsBackup('secret',true,false),false,'backed up');
+ assert.equal(clearNeedsBackup('',false,false),false,'nothing in this browser to back up');
+ const wallet=page();
+ assert.ok(wallet.includes("{clearNeedsBackup(secret,backedUp,phraseSeen)?<button type=\"button\" className=\"stock-ghost\" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type=\"button\" className=\"stock-danger\" disabled={busy||handleBusy.current||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}"));
+ assert.ok(wallet.includes('useEffect(()=>{if(reveal)setPhraseSeen(true);},[reveal]);'));
+ assert.doesNotMatch(wallet.slice(wallet.indexOf('const leaveSecurity='),wallet.indexOf('const openSettings=')),/setPhraseSeen/,'leaving the phrase keeps what was seen');
 });
