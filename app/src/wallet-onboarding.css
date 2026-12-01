@@ -143,9 +143,16 @@
  .wallet-onboarding-restore-form {margin-top:21px}
 }
 @media(max-width:799px) {
- .wallet-onboarding:has(.wallet-onboarding-passkey) {--onboarding-hero:clamp(96px,calc(100dvh - 742px),290px)}
- .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-description {margin-top:clamp(10px,1.4dvh,16px)}
- .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-actions {margin-top:clamp(16px,2.2dvh,27px)}
+ .wallet-onboarding:has(.wallet-onboarding-passkey) {--onboarding-hero:clamp(96px,calc(100vh - 742px),290px)}
+ .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-description {margin-top:clamp(10px,1.4vh,16px)}
+ .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-actions {margin-top:clamp(16px,2.2vh,27px)}
+}
+@supports (height:100dvh) {
+ @media(max-width:799px) {
+  .wallet-onboarding:has(.wallet-onboarding-passkey) {--onboarding-hero:clamp(96px,calc(100dvh - 742px),290px)}
+  .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-description {margin-top:clamp(10px,1.4dvh,16px)}
+  .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-actions {margin-top:clamp(16px,2.2dvh,27px)}
+ }
 }
 .wallet-onboarding-stage.has-more {-webkit-mask-image:linear-gradient(#000 calc(100% - 48px),transparent);mask-image:linear-gradient(#000 calc(100% - 48px),transparent)}
 @media(prefers-reduced-motion:reduce) {

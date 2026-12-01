@@ -88,7 +88,9 @@ test('with passkeys, a narrow onboarding scales its shield and gaps by height, a
  const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),view=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
  assert.match(css,/\.wallet-onboarding \{\r?\n --onboarding-hero:clamp\(210px,34vh,290px\);/,'unchanged without passkeys');
  assert.match(css,/\.wallet-onboarding-art \{height:var\(--onboarding-hero\);/);
- assert.match(css,/@media\(max-width:799px\) \{\r?\n \.wallet-onboarding:has\(\.wallet-onboarding-passkey\) \{--onboarding-hero:clamp\(/);
+ assert.match(css,/@media\(max-width:799px\) \{\r?\n \.wallet-onboarding:has\(\.wallet-onboarding-passkey\) \{--onboarding-hero:clamp\(96px,calc\(100vh - 742px\),290px\)\}/,'a vh value first: an unsupported dvh inside a custom property would leave the shield height auto');
+ assert.match(css,/@supports \(height:100dvh\) \{\r?\n @media\(max-width:799px\) \{\r?\n {2}\.wallet-onboarding:has\(\.wallet-onboarding-passkey\) \{--onboarding-hero:clamp\(96px,calc\(100dvh - 742px\),290px\)\}/);
+ assert.doesNotMatch(css.slice(css.indexOf('@media(max-width:799px) {'),css.indexOf('@supports (height:100dvh)')),/dvh/,'the scaling block keeps its dvh behind the support check');
  assert.match(css,/\.wallet-onboarding-stage\.has-more \{-webkit-mask-image:linear-gradient\(#000 calc\(100% - 48px\),transparent\);mask-image:linear-gradient\(#000 calc\(100% - 48px\),transparent\)\}/);
  assert.match(view,/<main ref=\{stage\} className="wallet-onboarding-stage">/);assert.match(view,/bindScrollHint\(/);
 });
