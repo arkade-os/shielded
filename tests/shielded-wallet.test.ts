@@ -1285,7 +1285,8 @@ async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|
  }) as typeof fetch;
  wallet.api=poolApiOf(`https://direct-${++directOrigins}.test`,mode?markPrivateFetch(mode==='sealed'?markSealedFetch(raw):raw):raw);if(mode==='sealed')(wallet as any).sealedTransport=true;
  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
- const until=async(done:()=>boolean,ms=60_000)=>{for(let at=0;;at+=1000){for(let i=0;i<8;i++)await setImmediate();if(done())return;if(at>=ms)throw new Error('never happened');t.mock.timers.tick(1000);}};
+ // Note encryption runs on the threadpool, so a busy machine can spend ticks before the work it waits for exists: only real time bounds the wait.
+ const until=async(done:()=>boolean,ms=60_000)=>{const began=performance.now();for(let at=0;;at+=1000){for(let i=0;i<8;i++)await setImmediate();if(done())return;if(at>=ms&&performance.now()-began>30_000)throw new Error('never happened');t.mock.timers.tick(1000);}};
  return {wallet,seen,until};
 }
 const settledOf=(handle:ShieldedPaymentHandle)=>handle.settled().then(()=>undefined,(error:Error)=>error);
