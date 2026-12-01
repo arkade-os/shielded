@@ -175,8 +175,8 @@ export default function NativeWallet(){
    const {secret,status}=opened;
    const {pending,lost}=nativeVaultState(localStorage,secret,!!read.locked);setSetupIntent(pending);
    if(lost!==undefined&&!resume){connectionPending.current=false;setupAllowed.current=true;setSetup(true);setLost(lost);return;}
-   if(secret===null||lost!==undefined){
-    if(resume)throw new Error(lost??'The native wallet secret is unavailable. Keep the app data and restore access to its vault.');
+   if(secret===null){
+    if(resume)throw new Error('The native wallet secret is unavailable. Keep the app data and restore access to its vault.');
     connectionPending.current=false;setupAllowed.current=true;setSetup(true);setPhase('Create or restore your wallet');return;
    }
    if(resume&&resume.cache.storage.getItem('shielded-rollup-wallet-secret-v1')!==secret)throw new Error('The native vault changed. Lock and reopen the wallet before continuing.');

@@ -139,6 +139,14 @@ test('a native wallet whose vault lost its key offers Try again, restore and era
  flow(props,['Erase this device’s wallet data','Erase wallet data']);assert.equal(erased,1);assert.equal(retried,1);
 });
 
+test('a vault that still holds a secret beside an unsettled setup record keeps its message and offers only the retry',()=>{
+ for(const error of ['The vault secret does not match the pending setup. Keep the app data.','The native setup record is invalid. Keep the app data.','Invalid native wallet secret.']){
+  const html=render({transport:'tor',setup:false,busy:false,error,torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'}});
+  assert.ok(html.includes(`role="alert">${error}</p>`),error);assert.match(html,/>Unlock and reconnect<\/button>/);
+  assert.doesNotMatch(html,/Restore with recovery phrase|Erase|Restore a wallet|Create wallet|<textarea|no longer holds your wallet/,error);
+ }
+});
+
 test('browser onboarding offers passkeys as a beta beside the phrase actions, at 12 words unless asked for 24',()=>{
  const created:number[]=[];let restored=0;
  const passkey={onCreate:(words:number)=>{created.push(words);},onRestore:()=>{restored++;}};

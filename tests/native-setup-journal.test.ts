@@ -101,16 +101,18 @@ test('reconcile sets the lock marker only for a locked vault, and drops it for a
  assert.deepEqual(JSON.parse(base.getItem(NATIVE_LOCK)!),{version:1,words:24});
 });
 
-test('an open whose vault lost the wallet, or whose setup record cannot settle, gets the lost-vault verdict and keeps every record',()=>{
+test('only an empty vault under a wallet marker gets the lost-vault verdict; a vault that still holds a secret throws as before and keeps every record',()=>{
  assert.deepEqual(nativeVaultState(memory(),null,false),{pending:undefined},'a first run is setup, not loss');
  assert.deepEqual(nativeVaultState(memory(),secret,false),{pending:undefined});
  const marked=memory();marked.setItem('shielded-native-wallet','1');marked.setItem(BORN,'kept');
  assert.equal(nativeVaultState(marked,null,false).lost,'The native wallet secret is unavailable. Keep the app data and restore access to its vault.');
  assert.equal(marked.getItem('shielded-native-wallet'),'1');assert.equal(marked.getItem(BORN),'kept');
- const mismatch=memory();prepareNativeSetup(mismatch,secret,{created:1});const raw=mismatch.getItem(NATIVE_SETUP);
- assert.equal(nativeVaultState(mismatch,other,false).lost,'The vault secret does not match the pending setup. Keep the app data.');assert.equal(mismatch.getItem(NATIVE_SETUP),raw);
- const invalid=memory();invalid.setItem(NATIVE_SETUP,'{');
- assert.equal(nativeVaultState(invalid,secret,false).lost,'The native setup record is invalid. Keep the app data.');assert.equal(invalid.getItem(NATIVE_SETUP),'{');
+ const mismatch=memory();prepareNativeSetup(mismatch,secret,{created:1});mismatch.setItem('shielded-native-wallet','1');const raw=mismatch.getItem(NATIVE_SETUP);
+ assert.throws(()=>nativeVaultState(mismatch,other,false),{message:'The vault secret does not match the pending setup. Keep the app data.'});assert.equal(mismatch.getItem(NATIVE_SETUP),raw);
+ const invalid=memory();invalid.setItem(NATIVE_SETUP,'{');invalid.setItem('shielded-native-wallet','1');
+ assert.throws(()=>nativeVaultState(invalid,secret,false),{message:'The native setup record is invalid. Keep the app data.'});assert.equal(invalid.getItem(NATIVE_SETUP),'{');
+ const malformed=memory();prepareNativeSetup(malformed,secret,{created:1});
+ assert.throws(()=>nativeVaultState(malformed,'not-a-secret',false),{message:'Invalid native wallet secret.'});assert.ok(malformed.getItem(NATIVE_SETUP));
  const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
  assert.match(native,/const \{pending,lost\}=nativeVaultState\(localStorage,secret,!!read\.locked\);setSetupIntent\(pending\);/);
  assert.match(native,/if\(lost!==undefined&&!resume\)\{connectionPending\.current=false;setupAllowed\.current=true;setSetup\(true\);setLost\(lost\);return;\}/);
