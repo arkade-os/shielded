@@ -72,6 +72,8 @@ export type RollupTick={txid:string;batch:number;timings?:RollupTimings}|{blocke
 
 /** How long an unresolved submission is left alone between exact re-sends, and before it may be abandoned. */
 export const ROLLUP_RESEND_GRACE_MS=120_000;
+/** A follow of the operator's own batch waits this long after it landed for the network to confirm its plan, then gives up the plan's note records rather than block the pool for good. */
+export const OWN_FOLLOW_GRACE_MS=30*60_000;
 /** A refusal this quick is the emulator's own answer, not a finalize that hung: its grace only covers indexer lag. */
 export const ROLLUP_QUICK_REFUSAL_MS=15_000;
 /** How long the first member of a group waits for the rest before the group is dropped. */
@@ -467,14 +469,17 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
       if(s.ciphertext&&ctDigestOf(hex.decode(s.ciphertext))!==BigInt(s.ctDigest))throw new Error(`Slot ${i}'s note record does not match its digest.`);
      });
     }
+    const waitOrGiveUp=(plan:string,until:string)=>{
+     if(now()-external.at<=OWN_FOLLOW_GRACE_MS)throw new Error(`Transaction ${tx.id} is this operator's ${plan} batch ${archive.batches}; ${until} once the network shows it.`);
+     console.warn(`[rollup] Transaction ${tx.id} landed over ${OWN_FOLLOW_GRACE_MS/60_000} minutes ago and the network still does not confirm this operator's ${plan} plan for batch ${archive.batches}; giving up that plan's note records and following the transaction as posted.`);
+    };
     if(journal.status().pending){
      if(Transaction.fromPSBT(base64.decode(journal.pendingPlan()!.request.arkTx)).id===tx.id){
       // Only the plan holds this batch's note records. Without `sent`, reconcile cannot abandon a plan whose transaction landed.
       const was=sent;let r:{receipt?:StockNativeReceipt}={};sent=undefined;
       try{r=await journal.reconcile() as {receipt?:StockNativeReceipt};}finally{if(!r.receipt)sent=was;}
-      if(!r.receipt)throw new Error(`Transaction ${tx.id} is this operator's own batch ${archive.batches}; it settles from its plan once the network shows it.`);
-      inflight=[];inflightPadding=[];
-      return {batch:archive.batches,txid:r.receipt.txid};
+      if(r.receipt){inflight=[];inflightPadding=[];return {batch:archive.batches,txid:r.receipt.txid};}
+      waitOrGiveUp('own','it settles from its plan');
      }
      journal.discard();sent=undefined;
      if(state.batchCount>archive.batches)state.undoLast();
@@ -483,7 +488,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
     if(existsSync(join(kept,`${tx.id}.json`))){
      const adopted=await adopt(tx.id);
      if(adopted&&'txid' in adopted)return {batch:adopted.batch,txid:adopted.txid};
-     if(adopted!==false)throw new Error(`Transaction ${tx.id} is this operator's abandoned batch ${archive.batches}; it is adopted from its kept plan once the network shows it.`);
+     if(adopted!==false)waitOrGiveUp('abandoned','it is adopted from its kept plan');
     }
     if(facts.kind==='recover')for(const s of slots??[])if(s.origin!==undefined)preload(s.origin,' (restore it, or follow this batch chain-only, without slots)');
     const replica=state.clone();
