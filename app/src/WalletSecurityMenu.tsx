@@ -20,8 +20,8 @@ export function WalletPhrase({phrase}:{phrase:string}){
  return <><ol className="stock-words">{phrase.split(' ').map((word,i)=><li key={i}>{word}</li>)}</ol><CopyButton value={phrase}/></>;
 }
 
-export function WalletBackupCard({words,phrase,reveal,error,onReveal,onSaved}:{words:number;phrase:string;reveal:boolean;error?:string;onReveal:()=>void;onSaved:()=>void}){
- return <section className="stock-card stock-recovery"><h2>Save your recovery phrase</h2><p className="stock-muted">{`These ${words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds.`}</p><details className="stock-more"><summary>Before you switch devices</summary><p className="stock-muted">Keep this browser&apos;s data until pending Lightning swaps and their payouts have finished. The phrase alone does not restore every outstanding swap.</p></details>{reveal&&<WalletPhrase phrase={phrase}/>}{error&&<p className="stock-blocked" role="alert">{error}</p>}<div className="stock-actions">{!reveal&&<button onClick={onReveal}>Show phrase</button>}<button className="stock-ghost" onClick={onSaved}>I saved it</button></div></section>;
+export function WalletBackupCard({words,onReveal,onSaved}:{words:number;onReveal:()=>void;onSaved:()=>void}){
+ return <section className="stock-card stock-recovery"><h2>Save your recovery phrase</h2><p className="stock-muted">{`These ${words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds.`}</p><details className="stock-more"><summary>Before you switch devices</summary><p className="stock-muted">Keep this browser&apos;s data until pending Lightning swaps and their payouts have finished. The phrase alone does not restore every outstanding swap.</p></details><div className="stock-actions"><button onClick={onReveal}>Show phrase</button><button className="stock-ghost" onClick={onSaved}>I saved it</button></div></section>;
 }
 
 export function WalletCreatedNotice({created}:{created:number}){

@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {Icon} from '../app/src/components.tsx';
-import {WalletSecurityMenu} from '../app/src/WalletSecurityMenu.tsx';
+import {WalletBackupCard,WalletSecurityMenu} from '../app/src/WalletSecurityMenu.tsx';
 import WalletSettings from '../app/src/WalletSettings.tsx';
 
 const page=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
@@ -86,4 +86,14 @@ test('the sheet reuses the transaction sheet layer and the readable sheet materi
  assert.match(style,/\.stock-page \.stock-card\.stock-settings\{--sheet-veil:1;--sheet-blur:24px;[^}]*backdrop-filter:blur\(var\(--sheet-blur\)\)/);
  assert.match(style,/@media\(min-width:761px\)\{\.stock-page \.tx-sheet-layer\[open\],\.stock-page \.stock-settings-layer\[open\]\{align-items:center;padding:24px\}/);
  assert.match(style,/prefers-reduced-transparency:reduce\)\{\r?\n [^\n]*\.stock-page \.stock-card\.stock-settings[,{]/);
+});
+
+test('the backup card on Home never shows the words; Show phrase opens Settings at the phrase',()=>{
+ const html=renderToStaticMarkup(createElement(WalletBackupCard,{words:12,onReveal:()=>{},onSaved:()=>{}}));
+ assert.match(html,/These 12 words restore your pool notes/);
+ assert.match(html,/<button>Show phrase<\/button><button class="stock-ghost">I saved it<\/button>/);
+ assert.doesNotMatch(html,/<ol|<li/);
+ const wallet=page();
+ assert.match(wallet,/<WalletBackupCard words=\{phraseWords\} onReveal=\{\(\)=>openSettings\('phrase'\)\} onSaved=\{/);
+ assert.ok(wallet.includes('menu={<WalletSecurityMenu canReveal={true} unsaved={!backedUp&&!!secret} '),'the phrase row stays reachable before the backup, carrying its badge');
 });
