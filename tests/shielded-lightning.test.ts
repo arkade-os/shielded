@@ -141,7 +141,7 @@ test('through the real swap library, a mistyped invoice is refused without any p
  try{
   for(const raw of [INVOICE.slice(0,-3),INVOICE.slice(0,-1)+(INVOICE.endsWith('q')?'p':'q')]){
    const message=await refusal(raw);
-   assert.equal(message,'This Lightning invoice is not valid. Check that all of it was copied.');
+   assert.equal(message,'This Lightning invoice cannot be paid. Check that all of it was copied.');
    for(let i=0;i+12<=raw.length;i+=6)assert.ok(!message.includes(raw.slice(i,i+12)),message);
   }
   assert.match(await refusal(INVOICE),/^This Lightning invoice cannot be paid: the invoice expired \d+s ago\.$/);
