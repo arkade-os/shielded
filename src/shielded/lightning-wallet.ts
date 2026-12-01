@@ -8,7 +8,7 @@ import {DUST} from './pool.ts';
 import {PRIVATE_PAYOUT_WINDOW,cacheVtxoSync,isSealedFetch} from './network-privacy.ts';
 import type {LightningArtifact,LightningPayout,LightningRepository} from './lightning-repository.ts';
 import {feeRefused} from './lightning-spend.ts';
-import type {ShieldedWallet} from './wallet.ts';
+import {PAYOUT_FLOOR_MS,needsRenewal,type ShieldedWallet} from './wallet.ts';
 import {createLightningRecovery,recoveryLock,type LightningRecovery} from './lightning-recovery.ts';
 import {LightningSwapRepository,ReceiptStoreCompatibilityError,invoiceDescription,repairLightningReceipt} from './lightning-receipt.ts';
 
@@ -88,6 +88,9 @@ export async function artifactWallet(companion:Wallet,artifact:LightningArtifact
 }
 /** Held by the one tab running an exit, so another tab's payout scan leaves that script alone. Never persisted. */
 export const exitReservation=(owner:string,script:string)=>`shielded-exit-${owner}-payout-${script}`;
+const STALE_ALLOCATION_MS=10*60_000;
+/** Within the floor the pool drops the deposit, so a new shield attempt would only be proved, posted and dropped again. */
+const tooLate=(coin:{txid:string;vout:number;value:number;expiresAt?:Date},now:number)=>coin.expiresAt instanceof Date&&needsRenewal([{txid:coin.txid,vout:coin.vout,value:coin.value,expiresAt:coin.expiresAt.getTime()}],now,PAYOUT_FLOOR_MS);
 const terminal=new Set(['paid','claimed','refunded','lapsed','failed','cancelled','filled']);
 const artifactEnded=(artifact:LightningArtifact)=>artifact.state==='ended';
 const biggestNote=(wallet:ShieldedWallet)=>{try{return Number(wallet.account.spendableNotes(BTC_ASSET,wallet.inFlight).reduce((max,n)=>n.amount>max?n.amount:max,0n));}catch{return 0;}};
@@ -166,7 +169,8 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
     const recoveryState=await recovery.get(outpoint),source=artifacts.find(a=>a.script===contract.script);
     // A completed exit spent its payout on-chain and left no shield attempt behind; the SDK's own history carries that spend.
     if(source?.kind==='exit'&&isVtxoSpent(coin)&&!attempts.length&&!recoveryState)continue;
-    const outcome=recoveryState?.state==='complete'?'onchain-recovered':recoveryState?.state==='shielded'?'shielded':recoveryState?'onchain-recovery':attempts.some(r=>r.state==='included')?'shielded':attempts.some(r=>r.state==='prepared')||shielding.has(outpoint)?'shielding':BigInt(coin.value)-feeOn(wallet,BigInt(coin.value),coin,feeRefused(attempts,outpoint))<BigInt(DUST)?'below-minimum':attempts.length?'retrying':'received';
+    const now=Date.now(),aged=isVtxoSpent(coin)?undefined:coin.isSwept?'swept':coin.expiresAt instanceof Date&&coin.expiresAt.getTime()<=now?'expired':tooLate(coin,now)?'expiring':undefined;
+    const outcome=recoveryState?.state==='complete'?'onchain-recovered':recoveryState?.state==='shielded'?'shielded':recoveryState?'onchain-recovery':attempts.some(r=>r.state==='included')?'shielded':attempts.some(r=>r.state==='prepared')||shielding.has(outpoint)?'shielding':aged?aged:BigInt(coin.value)-feeOn(wallet,BigInt(coin.value),coin,feeRefused(attempts,outpoint))<BigInt(DUST)?'below-minimum':attempts.length?'retrying':'received';
     const id=`shielded-lightning:receive:${outpoint}`,createdAt=coin.createdAt.getTime(),settled=!coin.isPreconfirmed,shieldTxid=attempts.find(r=>r.state==='included'&&r.txid)?.txid;
     rows.set(id,{id,amount:coin.value,createdAt,settled,intent:{kind:'lightning-receive',label:source?.kind==='send'?'Lightning refund':source?.kind==='exit'?'On-chain exit payout':'Received via Lightning',outcome,metadata:{outpoint,...(shieldTxid?{shieldTxid}:{})}},
      txs:[{key:{boardingTxid:'',commitmentTxid:'',arkTxid:coin.txid},type:TxType.TxReceived,amount:coin.value,createdAt,settled}]});
@@ -208,7 +212,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(shielding.has(outpoint))continue;
    const fee=feeOn(wallet,BigInt(coin.value),coin,feeRefused(attempts,outpoint)),below=BigInt(coin.value)-fee<BigInt(DUST);
    // A saved attempt goes on regardless, since only the pool's verdict frees its payout. A new one waits out a pause unreported: the page's banner says why.
-   if((below||wallet.depositFeePaused)&&!attempts.some(r=>r.state==='prepared')){
+   if((below||tooLate(coin,Date.now())||wallet.depositFeePaused)&&!attempts.some(r=>r.state==='prepared')){
     if(below)report(new Error(`This individual Lightning payout is below the pool minimum of ${DUST} sats${fee?` after its ${fee}-sat deposit fee`:''} and cannot be shielded alone.`));
     continue;
    }
@@ -391,7 +395,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   if(amount===undefined||amount<=0n||amount>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('Lightning needs a valid whole-sat amount');
   const fee=receive?feeOn(wallet,amount):0n;
   if(receive&&amount-fee<BigInt(DUST))throw new Error(`Each individual Lightning payout needs at least ${DUST} sats to enter the shielded pool${fee?`, plus the pool's ${fee}-sat deposit fee`:''}.`);
-  if(send&&!wallet.canWithdraw(amount))throw new Error('No single unreserved pool note covers this Lightning payment');
+  if(send&&!wallet.canWithdraw(amount))throw new Error(amount<BigInt(DUST)?`Lightning payments from the pool start at ${DUST} sats.`:'No single unreserved pool note covers this Lightning payment');
   // Swap refuses an unserved route only in the session quote below, after the artifact is allocated and watched, and nothing ends it.
   // Discovery keeps its snapshot up to 10 minutes while a session quote loads afresh, so a miss is confirmed on a fresh client first.
   if(resolution.market===undefined&&(await freshResolve(input)).market===undefined){const [from,to]=[resolution.give,resolution.take].map(e=>`${e.corridor}:${isBtcAssetLenient(e.asset)?'btc':e.asset}`);throw new UnsupportedRoute(`no market serves ${from} -> ${to} on the active discovery snapshot`,{give:resolution.give.corridor,take:resolution.take.corridor});}
@@ -406,7 +410,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(send&&!wallet.canWithdraw(quoted.give.amount))throw new Error('No single unreserved pool note covers this Lightning payment and its fee');
    artifact.state='quoted';artifact.quoteId=quoted.id;artifact.expiresAt=quoted.expiresAt;await journal.updateArtifact(owner,pool,artifact);session.quote=quoted;
    return quoted;
-  }catch(error){await close(session);throw error;}
+  }catch(error){artifact.state='ended';artifact.unaccepted=true;await journal.updateArtifact(owner,pool,artifact).catch(report);await close(session);throw error;}
  };
  // On the session's own artifact: accept and bind save that object again, which would drop a copy saved apart.
  const recordLightning=async(quoteId:string,lightning:string)=>{const session=[...sessions.values()].find(s=>s.artifact.quoteId===quoteId);if(session){session.artifact.lightning=lightning;await journal.updateArtifact(owner,pool,session.artifact);}};
@@ -435,10 +439,19 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  // An accepted swap nobody here drives: opened at startup, and on each tick once a sibling tab holding it closes.
  // A failed payout watch is retried on every pass and reported once; only a swap that fails to open or start is parked.
  const unopenable=new Set<string>(),unwatched=new Set<string>();
+ const stale=(artifact:LightningArtifact)=>artifact.kind!=='exit'&&(artifact.state==='quoted'&&(artifact.expiresAt??0)*1000<=Date.now()||artifact.state==='allocated'&&Date.now()-artifact.createdAt>STALE_ALLOCATION_MS);
+ // The one place an unpaid quote is ended, once no session holds it. A tab still quoting holds the lock, or is inside the age bound between allocating and opening.
+ const endStale=async(artifact:LightningArtifact)=>{
+  if(!stale(artifact)||sessions.has(artifact.id))return;
+  const release=await acquireSession(`${namespace}-${artifact.id}`).catch(()=>undefined);if(!release)return;
+  try{const current=(await journal.artifacts(owner,pool)).find(a=>a.id===artifact.id);if(current&&stale(current)){current.state='ended';current.unaccepted=true;await journal.updateArtifact(owner,pool,current);artifact.state='ended';artifact.unaccepted=true;}}
+  catch(error){report(error);}finally{await release();}
+ };
  const takeOver=async(startup:boolean)=>{
    for(const artifact of await waitForStartup(journal.artifacts(owner,pool))){
     if(stopped||signal?.aborted)return;
    if(artifact.kind==='exit'||unopenable.has(artifact.id))continue;
+   await waitForStartup(endStale(artifact));
    // A swap a sibling started after this tab did, even one that has ended, has no payout watch here yet, so its payout would never be shielded.
     if(artifact.descriptor&&!payouts.has(artifact.script!))try{await waitForStartup(registerPayouts([await waitForStartup(watchArtifact(artifact,signal))],false,signal));}catch(error){if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}continue;}
    if(artifact.state!=='accepted'||sessions.has(artifact.id))continue;
@@ -450,11 +463,13 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  };
  try{
    const artifacts=await waitForStartup(journal.artifacts(owner,pool)),restoredPayouts=await waitForStartup(journal.payouts(owner,pool));
+   // Before the retire() below, which is the only one until the first tick.
+   for(const artifact of artifacts)await waitForStartup(endStale(artifact));
    for(const artifact of artifacts)if(artifact.descriptor){restoredPayouts.push(await watchArtifact(artifact,signal));if(artifact.kind==='exit')exitScripts.add(artifact.script!);}
    await waitForStartup(registerPayouts(restoredPayouts,true,signal));void retire();
    taking=takeOver(true);await waitForStartup(taking);
   for(const artifact of artifacts){
-   if(artifact.state==='ended'&&artifact.kind==='send'&&artifact.quoteId){
+   if(artifact.state==='ended'&&artifact.kind==='send'&&artifact.quoteId&&!artifact.unaccepted){
     try{
       const release=await acquireStartupSession(`${namespace}-${artifact.id}`);
       try{const repository=repositoryFor(`${namespace}-${artifact.id}`);try{await waitForStartup(repairReceipt(artifact,repository));}finally{await repository[Symbol.asyncDispose]?.();}}

@@ -1,23 +1,31 @@
-import {isLnurl,type PaymentRail,type PaymentRequest,type RouteQuote,type RouterContext} from '@arkade-os/sdk';
+import {invoiceTarget,isLnurl,type PaymentRail,type PaymentRequest,type RouteQuote,type RouterContext} from '@arkade-os/sdk';
 import {LnurlError,LnurlTransportError,createLnurlClient,toPayRequestUrl,type LnurlClient,type PayRequest} from '@arkade-os/lnurl-client';
 import {lnurlRails} from '@arkade-os/lnurl-client/arkade';
-import {lightningRail,type SwapClient,type SwapRailClient} from '@arkade-os/swap';
+import {AmbiguousDestination,lightningRail,type SwapClient,type SwapRailClient} from '@arkade-os/swap';
 import {LNURL_BASE,isSealedFetch} from './network-privacy.ts';
+import {DUST} from './pool.ts';
 import {shieldedRail,shieldedTargetOf,shieldedWithdrawRail} from './rails.ts';
 import type {ShieldedWallet} from './wallet.ts';
 
 export {LNURL_BASE};
 export const FOREIGN_LNURL=`With private networking on, this wallet pays only Lightning addresses at ${new URL(LNURL_BASE).host} for now. Ask the payee for a Lightning invoice instead.`;
-const sats=(value:number)=>value.toLocaleString('en-US');
+const sats=(value:number)=>value.toLocaleString('en-US'),POOL_FLOOR=`Lightning payments from the pool start at ${DUST} sats.`;
 // A network blip is not a refusal: falling back on one would charge a swap fee for a payment the pool could make free.
 const transient=(error:unknown)=>error instanceof LnurlTransportError||(error instanceof LnurlError&&(error.retryable||(error.httpStatus??0)>=500));
 
 export function poolFunded(wallet:ShieldedWallet,rail:PaymentRail):PaymentRail{
  return {...rail,async quote(req,ctx){
   await wallet.restoreLightningSpends();
-  if(req.amount!==undefined&&(!Number.isSafeInteger(req.amount)||req.amount<=0||!wallet.canWithdraw(BigInt(req.amount))))throw new Error('No single unreserved pool note covers this Lightning payment.');
-  const quote=await rail.quote(req,ctx);
-  const check=()=>{if(!Number.isSafeInteger(quote.total)||quote.total<=0||!wallet.canWithdraw(BigInt(quote.total)))throw new Error(`No single unreserved pool note covers the ${sats(quote.total)} sats this Lightning payment needs.`);};
+  if(req.amount!==undefined&&(!Number.isSafeInteger(req.amount)||req.amount<=0||!wallet.canWithdraw(BigInt(req.amount))))throw new Error(req.amount!>0&&req.amount!<DUST?POOL_FLOOR:'No single unreserved pool note covers this Lightning payment.');
+  let quote:RouteQuote;
+  try{quote=await rail.quote(req,ctx);}
+  catch(error){
+   if(!(error instanceof AmbiguousDestination))throw error;
+   const detail=error.message.slice(`cannot route ${JSON.stringify(error.destination)}: `.length).replace(/^lightning: /,'');
+   // A decoder error quotes the invoice back, whole or in part.
+   throw new Error(detail.includes(error.destination)||/[a-z0-9]{20,}/i.test(detail)?'This Lightning invoice cannot be paid. Check that all of it was copied.':`This Lightning invoice cannot be paid: ${detail}.`);
+  }
+  const check=()=>{if(!Number.isSafeInteger(quote.total)||quote.total<=0||!wallet.canWithdraw(BigInt(quote.total)))throw new Error(quote.total>0&&quote.total<DUST?POOL_FLOOR:`No single unreserved pool note covers the ${sats(quote.total)} sats this Lightning payment needs.`);};
   check();return {...quote,send:async()=>{await wallet.restoreLightningSpends();check();const expiresAt=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt;if(expiresAt!==undefined&&expiresAt*1000<=Date.now())throw new Error('This Lightning quote expired. Request a new quote before paying.');return quote.send();}};
  }};
 }
@@ -57,7 +65,12 @@ export function lnurlShieldedRail(wallet:ShieldedWallet,client:LnurlClient):Paym
 export function lightningRails(wallet:ShieldedWallet,swaps:SwapRailClient&Pick<SwapClient,'markets'>&{recordLightning?:(quoteId:string,lightning:string)=>Promise<void>},fetcher?:typeof fetch):PaymentRail[]{
  const base=lightningRail(swaps);
  // `available` resolves offline against the cached registry, which nothing has fetched on a fresh page.
- const lightning=poolFunded(wallet,{...base,available:async(req,ctx)=>{await swaps.markets().catch(()=>{});return base.available!(req,ctx);}});
+ const lightning=poolFunded(wallet,{...base,available:async(req,ctx)=>{
+  await swaps.markets().catch(()=>{});if(await base.available!(req,ctx))return true;
+  // Only a bare invoice reaches quote to show its refusal: a link may carry another leg that a lower rail pays.
+  const invoice=invoiceTarget(req.raw);
+  return !!invoice&&!link(req)&&!req.assets?.length&&swaps.resolve({to:invoice}).then(()=>false,error=>error instanceof AmbiguousDestination);
+ }});
  const client=createLnurlClient(fetcher?{fetchImpl:fetcher}:undefined);
  const [arkade,lnurlLightning]=lnurlRails({client,arkade:shieldedWithdrawRail(wallet),lightning}) as [PaymentRail,PaymentRail];
  // The swap is funded inside its session, which never sees the address, so the quote's artifact takes it first.

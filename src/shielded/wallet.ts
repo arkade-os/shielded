@@ -102,6 +102,8 @@ export async function loadAccount(hash:Hash,keys:{ask:bigint;nk:bigint;viewSecre
 }
 
 export const SHIELD_FLOOR_MS=25*3600_000,RETRY_MS=60_000,MERGE_WAIT_MS=10*60_000;
+/** The pool's DEPOSIT_FLOOR_MS (src/rollup/service.ts) plus time to prove and wait for a batch: a payout cannot be renewed, so it keeps the hour SHIELD_FLOOR_MS leaves for renewal. */
+export const PAYOUT_FLOOR_MS=24*3600_000+10*60_000;
 export const shieldedSteps={
  shield:['Prepare the deposit coin','Prove the deposit on this device','Submit to the pool','Wait for the next batch','Sign your deposit','Included'],
  send:['Pick notes','Prove the payment on this device','Submit to the pool','Wait for the next batch','Included'],
@@ -252,10 +254,16 @@ export class ShieldedWallet extends Wallet {
   return owed>0n?{recipient:parseRollupAddress(fee!.address),amount:owed}:undefined;
  }
  router():PaymentRouter{
-  const feeInfo=walletFeeSource(this);
+  const feeInfo=walletFeeSource(this),ark=arkRail();
+  // Checked at quote, not in `available`: a payment the pool cannot make still routes here, and is refused with the reason.
+  const fundedArk={...ark,quote:async(...args:Parameters<typeof ark.quote>)=>{
+   const quote=await ark.quote(...args),have=(await this.getSpendableVtxos({withRecoverable:false,genericallySpendableOnly:true})).reduce((sum,coin)=>sum+coin.value,0);
+   if(have<quote.total)throw new Error(this.canWithdraw(BigInt(quote.amount))?`Your Arkade balance holds only ${sats(have)} sats.`:`No single note in the pool covers this amount, and your Arkade balance holds only ${sats(have)} sats.`);
+   return quote;
+  }};
   const router=new PaymentRouter({wallet:this,prefs:{priority:SHIELDED_PRIORITY}})
    .use(shieldedRail(this)).use(shieldedWithdrawRail(this))
-   .use(arkRail()).use(unshieldedAssetRail(this)).use(poolFundedExit(this,onchainRail({feeInfo}),feeInfo));
+   .use(fundedArk).use(unshieldedAssetRail(this)).use(poolFundedExit(this,onchainRail({feeInfo}),feeInfo));
   for(const rail of this.swaps?lightningRails(this,this.swaps,this.lnurlFetch):[])router.use(rail);
   return router;
  }
