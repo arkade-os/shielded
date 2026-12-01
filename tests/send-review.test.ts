@@ -29,6 +29,13 @@ const rows=(html:string)=>[...html.matchAll(/<dt[^>]*>([^<]+)<\/dt>/g)].map(m=>m
 const line=(term:string,value:string)=>`<dt class="stock-review-line">${term}</dt><dd class="stock-review-line">${value}</dd>`;
 const field=(type:number,bytes:Uint8Array)=>{const words=bech32.toWords(bytes);return [type,words.length>>5,words.length&31,...words];};
 const invoiceWith=(memo:string)=>bech32.encode('lntbs21u',[...Array(7).fill(0),...field(1,new Uint8Array(32).fill(1)),...field(13,new TextEncoder().encode(memo)),...Array(104).fill(0)],false);
+const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
+const keys=deriveRollupKeys2('11'.repeat(32),'mutinynet'),SHROL=rollupAddressOf(rollupRecipientOf(hash,keys.ask,keys.nk,keys.viewSecret));
+const POOL='tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf84ckejct66mcfz88xtqfr9pxprckm7tkha23m0d0tnqzpw0r8gqtwfz8ete',pool=ArkAddress.decode(POOL);
+const ELSEWHERE=new ArkAddress(pool.serverPubKey,new Uint8Array(32).fill(7),pool.hrp).encode(),UNIFIED=`bitcoin:?ark=${ELSEWHERE}&shielded=${SHROL}`;
+const paid:string[]=[];
+const fakeWallet=(canWithdraw:boolean)=>({poolAddress:POOL,canWithdraw:()=>canWithdraw,pay:async(to:string)=>{paid.push(to);return {id:'h'};},withdraw:async(to:string)=>{paid.push(to);return {id:'h'};}} as unknown as ShieldedWallet);
+const route=(raw:string,amount:number)=>{const wallet=fakeWallet(true);return new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never).use(shieldedRail(wallet)).use(shieldedWithdrawRail(wallet)).use(arkRail()).route({raw,amount});};
 
 test('compose can never send: its only handlers ask for a review, edit fields, scan, paste, pick, combine, Max or mint a link',()=>{
  const form=compose();
@@ -115,7 +122,11 @@ test('Max fills the largest amount the form says can be sent, and only when ther
  assert.equal(max({asset:{assetId:'a',shielded:0n,unshielded:0n},maxSend:0n}),undefined);
  assert.equal(max({synced:false}),undefined);
  assert.equal(max({to:invoiceWith('x')}),undefined,'an invoice with its own amount');
- assert.equal(max({to:'lntbs1pfoo'}),'1234567','an invoice without an amount still takes one');
+ assert.equal(max({to:'lntbs1pfoo'}),undefined,'an invoice without an amount pays from one note, so the private limit is not its limit');
+ assert.equal(max({to:SHROL}),'1234567','a shielded address: the private limit');
+ assert.equal(max({to:UNIFIED}),'1234567','a link with a shielded leg pays it at that limit');
+ for(const to of [ELSEWHERE,'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx','alice@example.com'])assert.equal(max({to}),undefined,`no Max for ${to}`);
+ assert.equal(max({to:ELSEWHERE,asset:{assetId:'a',shielded:0n,unshielded:2_500_000n},maxSend:0n,decimals:6}),'2.5','an asset held only on Arkade keeps its Arkade figure');
  const form=compose();
  assert.ok(form.includes('<div className="stock-amount">{maxText&&<button type="button" className="stock-textlink stock-max" onClick={()=>setAmount(maxText!)}>Max</button>}'));
  assert.ok(form.indexOf('stock-max')<form.indexOf('<label>Amount'),'outside the label, so the field keeps its name');
@@ -225,14 +236,6 @@ test('page reads, the startup status read and the pull sync word failures as rea
  assert.doesNotMatch(wallet,/setPullSyncError\(errorText\(/);
  assert.ok(wallet.includes("useEffect(()=>{const online=()=>{void refreshRef.current?.request(true);};addEventListener('online',online);return()=>removeEventListener('online',online);},[]);"));
 });
-
-const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
-const keys=deriveRollupKeys2('11'.repeat(32),'mutinynet'),SHROL=rollupAddressOf(rollupRecipientOf(hash,keys.ask,keys.nk,keys.viewSecret));
-const POOL='tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf84ckejct66mcfz88xtqfr9pxprckm7tkha23m0d0tnqzpw0r8gqtwfz8ete',pool=ArkAddress.decode(POOL);
-const ELSEWHERE=new ArkAddress(pool.serverPubKey,new Uint8Array(32).fill(7),pool.hrp).encode(),UNIFIED=`bitcoin:?ark=${ELSEWHERE}&shielded=${SHROL}`;
-const paid:string[]=[];
-const fakeWallet=(canWithdraw:boolean)=>({poolAddress:POOL,canWithdraw:()=>canWithdraw,pay:async(to:string)=>{paid.push(to);return {id:'h'};},withdraw:async(to:string)=>{paid.push(to);return {id:'h'};}} as unknown as ShieldedWallet);
-const route=(raw:string,amount:number)=>{const wallet=fakeWallet(true);return new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never).use(shieldedRail(wallet)).use(shieldedWithdrawRail(wallet)).use(arkRail()).route({raw,amount});};
 
 test('To is the leg the quoted route pays, not the link that carried it',async()=>{
  const pays=async(raw:string,amount:number,typed=raw)=>{const quoted=await route(raw,amount);await quoted.send();return {railId:quoted.railId,shown:paymentReview(quoted,{to:typed,raw}).to,paid:paid.at(-1)};};

@@ -26,8 +26,10 @@ export function paymentReview(quote:Pick<RouteQuote,'railId'|'amount'|'fee'|'tot
   fee:quote.fee,total:quote.total,expiresAt:(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,railId:quote.railId};
 }
 export function sendMax({synced,maxSend,asset,decimals,to}:{synced:boolean;maxSend:bigint;asset?:HeldAsset;decimals:number;to:string}):string|undefined{
- const max=asset?.shielded===0n?asset.unshielded:maxSend;
- return synced&&max>0n&&!invoiceCarriesAmount(to)?formatAssetAmount(max,decimals,false):undefined;
+ const arkadeOnly=asset?.shielded===0n,max=arkadeOnly?asset.unshielded:maxSend;
+ // maxSend is what the private route can combine; withdraw, Lightning and exits pay from one note, so it is no limit of theirs.
+ const private_=!to.trim()||shieldedTargetOf(to)!==undefined;
+ return synced&&max>0n&&(arkadeOnly||private_)&&!invoiceCarriesAmount(to)?formatAssetAmount(max,decimals,false):undefined;
 }
 
 export function SendReview({review,expired,busy=false,started=false,sendDisabled=false,onSend,onEdit,onReviewAgain}:{review:PaymentReview;expired?:string;busy?:boolean;started?:boolean;sendDisabled?:boolean;onSend:()=>void;onEdit:()=>void;onReviewAgain:()=>void}){
