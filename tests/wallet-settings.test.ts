@@ -187,3 +187,10 @@ test('a hidden balance masks the amounts on Home\'s claim-links card',()=>{
  const wallet=page(),card=wallet.slice(wallet.indexOf('<h2>Your claim links</h2>'),wallet.indexOf('{LINK_STATE[link.state]}'));
  assert.ok(card.includes('<span>{maskAmount(holdingsText([{asset:BigInt(link.asset),amount:BigInt(link.amount)}],field=>wallet?.assetIdOf(field),assetLabel),balanceHidden)}</span>'));
 });
+
+test('the native resume screen gets masked figures while the balance is hidden',()=>{
+ const wallet=page(),snapshot=wallet.slice(wallet.indexOf('onResumeSnapshot({balance:'),wallet.indexOf('},[onResumeSnapshot,'));
+ assert.ok(snapshot.includes("onResumeSnapshot({balance:maskAmount(`${sats(balance)} sats`,balanceHidden,'••••• sats'),unshielded:unshielded>0?maskAmount(`${sats(unshielded)} sats`,balanceHidden):undefined,"));
+ assert.match(snapshot,/amount:maskAmount\(`[^\n]*`,balanceHidden\)\};/);
+ assert.ok(wallet.includes('},[onResumeSnapshot,synced,ready,pageVisible,viewActive,suspended,hidden,balance,unshielded,rows,metadata,assetRevision,balanceHidden]);'));
+});
