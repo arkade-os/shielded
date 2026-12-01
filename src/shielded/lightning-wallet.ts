@@ -88,6 +88,7 @@ export async function artifactWallet(companion:Wallet,artifact:LightningArtifact
 }
 /** Held by the one tab running an exit, so another tab's payout scan leaves that script alone. Never persisted. */
 export const exitReservation=(owner:string,script:string)=>`shielded-exit-${owner}-payout-${script}`;
+const STALE_ALLOCATION_MS=10*60_000;
 const terminal=new Set(['paid','claimed','refunded','lapsed','failed','cancelled','filled']);
 const artifactEnded=(artifact:LightningArtifact)=>artifact.state==='ended';
 const biggestNote=(wallet:ShieldedWallet)=>{try{return Number(wallet.account.spendableNotes(BTC_ASSET,wallet.inFlight).reduce((max,n)=>n.amount>max?n.amount:max,0n));}catch{return 0;}};
@@ -406,7 +407,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(send&&!wallet.canWithdraw(quoted.give.amount))throw new Error('No single unreserved pool note covers this Lightning payment and its fee');
    artifact.state='quoted';artifact.quoteId=quoted.id;artifact.expiresAt=quoted.expiresAt;await journal.updateArtifact(owner,pool,artifact);session.quote=quoted;
    return quoted;
-  }catch(error){await close(session);throw error;}
+  }catch(error){artifact.state='ended';await journal.updateArtifact(owner,pool,artifact).catch(report);await close(session);throw error;}
  };
  // On the session's own artifact: accept and bind save that object again, which would drop a copy saved apart.
  const recordLightning=async(quoteId:string,lightning:string)=>{const session=[...sessions.values()].find(s=>s.artifact.quoteId===quoteId);if(session){session.artifact.lightning=lightning;await journal.updateArtifact(owner,pool,session.artifact);}};
@@ -435,10 +436,19 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  // An accepted swap nobody here drives: opened at startup, and on each tick once a sibling tab holding it closes.
  // A failed payout watch is retried on every pass and reported once; only a swap that fails to open or start is parked.
  const unopenable=new Set<string>(),unwatched=new Set<string>();
+ const stale=(artifact:LightningArtifact)=>artifact.kind!=='exit'&&(artifact.state==='quoted'&&(artifact.expiresAt??0)*1000<=Date.now()||artifact.state==='allocated'&&Date.now()-artifact.createdAt>STALE_ALLOCATION_MS);
+ // Unpaid quotes a closed tab left behind. A tab still quoting holds the lock, or is inside the age bound between allocating and opening.
+ const endStale=async(artifact:LightningArtifact)=>{
+  if(!stale(artifact)||sessions.has(artifact.id))return;
+  const release=await acquireSession(`${namespace}-${artifact.id}`).catch(()=>undefined);if(!release)return;
+  try{const current=(await journal.artifacts(owner,pool)).find(a=>a.id===artifact.id);if(current&&stale(current)){current.state='ended';await journal.updateArtifact(owner,pool,current);artifact.state='ended';}}
+  finally{await release();}
+ };
  const takeOver=async(startup:boolean)=>{
    for(const artifact of await waitForStartup(journal.artifacts(owner,pool))){
     if(stopped||signal?.aborted)return;
    if(artifact.kind==='exit'||unopenable.has(artifact.id))continue;
+   await waitForStartup(endStale(artifact));
    // A swap a sibling started after this tab did, even one that has ended, has no payout watch here yet, so its payout would never be shielded.
     if(artifact.descriptor&&!payouts.has(artifact.script!))try{await waitForStartup(registerPayouts([await waitForStartup(watchArtifact(artifact,signal))],false,signal));}catch(error){if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}continue;}
    if(artifact.state!=='accepted'||sessions.has(artifact.id))continue;
@@ -450,6 +460,8 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  };
  try{
    const artifacts=await waitForStartup(journal.artifacts(owner,pool)),restoredPayouts=await waitForStartup(journal.payouts(owner,pool));
+   // Before the retire() below, which is the only one until the first tick.
+   for(const artifact of artifacts)await waitForStartup(endStale(artifact));
    for(const artifact of artifacts)if(artifact.descriptor){restoredPayouts.push(await watchArtifact(artifact,signal));if(artifact.kind==='exit')exitScripts.add(artifact.script!);}
    await waitForStartup(registerPayouts(restoredPayouts,true,signal));void retire();
    taking=takeOver(true);await waitForStartup(taking);
@@ -474,7 +486,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(event.type!=='connection_reset'&&!payouts.has(event.contractScript))return;
    wallet.changed();if(event.type==='vtxo_received'||event.type==='connection_reset')void scan().catch(report);
   });
-  const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now())await close(session);else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
+  const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now()){session.artifact.state='ended';await journal.updateArtifact(owner,pool,session.artifact);await close(session);}else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
   timer=setTimeout(()=>void tick(),20_000);
   return {resolve:input=>discovery.resolve(input),markets:()=>discovery.markets(),quote,accept,receive,exitPayout,registerPayouts:(records,signal)=>registerPayouts(records,true,signal),getActivityHistory,recordLightning,quoteRecovery,getRecovery:recovery.get,prepareRecovery:recovery.prepare,repairRecovery:recovery.repair,startRecovery:recovery.start,pauseRecovery:recovery.pause,
    onUpdate(listener){for(const update of updates.values())listener(update);listeners.add(listener);return()=>listeners.delete(listener);},[Symbol.asyncDispose]:dispose};
