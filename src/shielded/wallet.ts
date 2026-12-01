@@ -741,7 +741,7 @@ export class ShieldedWallet extends Wallet {
  }
  private hold(nullifiers:readonly bigint[],handle:{settled():Promise<unknown>},onFail?:()=>void){
   const release=(free=nullifiers)=>{this.notes.release(free);this.changed();};
-  // A landed spend whose sync failed still lists its notes: they stay held until a later sync spends them, which leaves them inert.
+  // A landed spend whose sync failed keeps every note the account still lists held; the next sync begun after it that succeeds frees them all, the spent ones gone from the account by then and any the spend did not use spendable again.
   void handle.settled().then(result=>{if(!(result as {unsynced?:unknown}|undefined)?.unsynced)return release();for(const n of nullifiers)(this.heldUntilSync??=new Set()).add(n);release(nullifiers.filter(n=>!this.account.owns(n)));},error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
  }
  private assertOpen(){if(this.stopped)throw new Error('The wallet was closed.');}
