@@ -28,6 +28,7 @@ import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
 import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
 import type {SyncProgressObserver} from '../src/shielded/sync-progress.ts';
 import {NATIVE_GRACE_MS,REFUSED_CODES,TRACKED_MS} from '../src/native/mutations.ts';
+import {markPrivateFetch,markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {batchWitnessOutput} from './fixtures/batch-witness.ts';
 
 const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
@@ -1271,17 +1272,18 @@ test('every pre-admission refusal releases its notes, and a double-spend refusal
 
 let directOrigins=0;
 /** A funded wallet on a real default-mode poolApiOf: `post` answers each attempt at POST /spends (undefined: its answer is lost), `read` each GET of that id. */
-async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response){
+async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response,mode?:'native'|'sealed'){
  const wallet=await open();clearTimeout((wallet as any).timer);
  const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,body:undefined as EpochSpendBody|undefined};
  const land=()=>{pool.land('spend',[fromBody(seen.body!)]);return pool.records.at(-1)!.txid!;};
- wallet.api=poolApiOf(`https://direct-${++directOrigins}.test`,(async(url:string,init?:RequestInit)=>{
+ const raw=(async(url:string,init?:RequestInit)=>{
   const {pathname,search}=new URL(url),path=pathname.replace('/api/rollup','');
   if(path==='/spends'){seen.body??=JSON.parse(String(init!.body));const answer=await post(++seen.posts);if(!answer)throw new TypeError('Failed to fetch');return answer;}
   if(path.endsWith('/sign')){seen.signs++;return Response.json({});}
   if(path===`/spends/${seen.body?.id}`)return read(++seen.reads,land);
   return up(path+search);
- }) as typeof fetch);
+ }) as typeof fetch;
+ wallet.api=poolApiOf(`https://direct-${++directOrigins}.test`,mode?markPrivateFetch(mode==='sealed'?markSealedFetch(raw):raw):raw);if(mode==='sealed')(wallet as any).sealedTransport=true;
  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
  const until=async(done:()=>boolean,ms=60_000)=>{for(let at=0;;at+=1000){for(let i=0;i<8;i++)await setImmediate();if(done())return;if(at>=ms)throw new Error('never happened');t.mock.timers.tick(1000);}};
  return {wallet,seen,until};
@@ -1332,6 +1334,39 @@ test('a spend POST the pool never saw reads as pending for the grace, then as no
   await until(()=>handle.status!=='pending',30*60_000);await flush();
   assert.doesNotMatch((await done)!.message,/never received/);assert.equal(wallet.inFlight.size,1);
  }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+const admissionLimit=()=>Response.json({error:'Too many requests from this address; try again in a minute.',code:'admission-rate-limit'},{status:429,headers:{'Retry-After':'1'}});
+test('a spend POST refused by the admission limit after a lost copy is resolved by its id',async t=>{
+ const {wallet,seen,until}=await directPool(t,attempt=>attempt<5?undefined:admissionLimit(),(round,land)=>Response.json(round===1?{status:'pending'}:{status:'included',txid:land()}));
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>seen.reads===1||handle.status!=='pending');
+  assert.deepEqual([seen.posts,handle.status,wallet.inFlight.size],[5,'pending',1]);
+  await until(()=>handle.status!=='pending');
+  assert.equal(await done,undefined);await flush();
+  assert.deepEqual([wallet.inFlight.size,wallet.shieldedHistory().at(-1)!.kind],[0,'withdraw']);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+test('an admission limit as the first answer fails at once, releases the notes and never reads the id',async t=>{
+ const {wallet,seen,until}=await directPool(t,admissionLimit,unknownSpend);
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>handle.status!=='pending');await flush();
+  assert.deepEqual([(await done)?.message,seen.posts,seen.reads,wallet.inFlight.size],['Too many requests from this address; try again in a minute.',5,0,0]);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+test('in native and sealed modes a lost POST answer and a 404 on its id still fail at once, and stay held',async t=>{
+ for(const mode of ['native','sealed'] as const)for(const [post,error] of [[()=>undefined,'Failed to fetch'],[()=>Response.json({status:'pending'},{status:202}),'Unknown spend; it may have expired or the server restarted.']] as const){
+  const {wallet,seen,until}=await directPool(t,post,unknownSpend,mode);
+  try{
+   const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+   await until(()=>handle.status!=='pending',10*60_000);await flush();
+   assert.deepEqual([(await done)?.message,seen.posts,wallet.inFlight.size],[error,1,1],`${mode}: ${error}`);
+  }finally{t.mock.timers.reset();await wallet.dispose();}
+ }
 });
 
 test('a landed spend whose sync fails is reported sent and its notes stay held until a sync shows them spent',async()=>{

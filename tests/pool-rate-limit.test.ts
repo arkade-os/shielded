@@ -337,3 +337,20 @@ test('a direct spend keeps its one-second poll and its backoff',async t=>{
  const final=await waitForSpend('a',async()=>{},(async()=>++reads>6?{status:'included'}:{status:'pending'}) as never);
  assert.equal(final.status,'included');assert.equal(reads,7);assert.deepEqual(delays,[1000,2000,4000,5000,5000,5000]);
 });
+
+test('a thrown write is marked lost only when an earlier attempt of it got no readable answer',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ const refusal=()=>Response.json({error:'definitive refusal'},{status:400}),limit=()=>Response.json({error:'Too many requests from this address; try again in a minute.',code:'admission-rate-limit'},{status:429,headers:{'Retry-After':'1'}}),gone=()=>undefined;
+ const cases:[string,string,unknown,(()=>Response|undefined)[],true|undefined][]=[
+  ['lost, then refused','/spends',{},[gone,refusal],true],['502, then refused','/spends',{},[()=>new Response('',{status:502}),refusal],true],
+  ['refused at once','/spends',{},[refusal],undefined],['rate-limited throughout','/spends',{},Array(5).fill(limit),undefined],
+  ['lost four times, then rate-limited','/spends',{},[gone,gone,gone,gone,limit],true],['a read lost, then refused','/spends/ab',undefined,[gone,refusal],undefined]];
+ for(const [name,path,body,answers,lost] of cases){
+  let n=0;
+  const fetcher=(async()=>{const answer=answers[n++]!();if(!answer)throw new TypeError('Failed to fetch');return answer;}) as typeof fetch;
+  const pending=outcome(rollupApi(path,body,fetcher,1000,`https://lost-mark-${name.replace(/\W+/g,'-')}.test`));
+  for(let i=0;i<10;i++){await flush();t.mock.timers.tick(1000);}
+  const {error}=await pending;
+  assert.deepEqual([n,(error as {lost?:boolean}|undefined)?.lost],[answers.length,lost],name);
+ }
+});

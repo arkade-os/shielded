@@ -34,7 +34,9 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
  const privateMutation=body!==undefined&&isPrivateFetch(fetcher);
  const admission=body!==undefined&&!/^\/spends\/[^/]+\/sign(?:\?|$)/.test(path);
  const request:RequestInit={method:body===undefined?'GET':'POST',cache:'no-store',headers:body===undefined?{}:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})};
- for(let attempt=0;;attempt++){
+ // lost: an earlier copy of this write got no readable answer and may have been admitted, so a refusal of a later copy proves nothing.
+ let lost=false;
+ try{for(let attempt=0;;attempt++){
   for(let remaining;(remaining=Math.max(rateLimitedUntil.get(key)??0,admission?admissionLimitedUntil.get(key)??0:0)-Date.now())>0;){
    if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'waiting',request:progressRequest,attempt:attempt+1,retryInMs:remaining,status:429});
    await sleep(Math.min(remaining,2_147_483_647));
@@ -65,8 +67,9 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   // Only the browser's sealed fetch: a private native fetch is not the gateway, and keeps its retries.
   if(privateMutation||attempt>=4||response?.status===502&&isSealedFetch(fetcher))throw new PoolRequestError(`The pool did not answer (${response?.status??'network error'}).`,response?.status);
   if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'waiting',request:progressRequest,attempt:attempt+2,retryInMs:pauseMs,...(response?{status:response.status}:{})});
+  if(body!==undefined)lost=true;
   await sleep(pauseMs);
- }
+ }}catch(error){if(lost&&error instanceof PoolRequestError)Object.assign(error,{lost:true});throw error;}
 }
 
 /** First batch a wallet opens: a fresh ('new') wallet skips older ones; kept per pool, as a new genesis restarts the count. */

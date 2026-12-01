@@ -688,20 +688,20 @@ export class ShieldedWallet extends Wallet {
  /** Every held note of `assets` but `mine`, as an in-flight set: a rebuild can then choose only the notes its action already holds. */
  private others(mine:readonly bigint[],assets:readonly bigint[]){return new Set(assets.flatMap(asset=>this.account.notes(asset)).map(n=>n.nullifier).filter(nf=>!mine.includes(nf)));}
  private async submit(members:SubmitMember[],step:(n:number)=>void,deadlineMs=30*60_000,rebuild?:(cause:unknown)=>Promise<SubmitMember[]>){
-  const unresolved=new Set<string>(),sentAt=new Map<string,number>(),endedAt=new Map<string,number>();
+  const unresolved=new Set<string>(),sentAt=new Map<string,number>(),endedAt=new Map<string,number>(),direct=!isPrivatePoolApi(this.api);
   const api:PoolApi=async<T,>(path:string,body?:unknown)=>{
    const id=path==='/spends'?(body as {id:string}).id:undefined,read=body===undefined&&path.startsWith('/spends/')?path.slice('/spends/'.length):undefined;
    if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,Date.now());}
    // The pool refuses a stale anchor before admitting the spend, so it holds nothing; a fee refusal comes on a unit's last member and drops the whole unit.
    const result=await this.api<T>(path,body).finally(()=>{if(id!==undefined)endedAt.set(id,Date.now());}).catch((error:unknown)=>{
     if(id!==undefined){
-     const settled=rejected(error,'unavailable')||rejected(error,'too-large')||refusedBeforeAdmission(error);
-     if(settled||rejected(error,'stale-anchor'))unresolved.delete(id);if(rejected(error,'fee-missing'))unresolved.clear();
-     // A copy may have been admitted, so its id decides, as for an unreadable 202.
-     if(!settled&&uncertainAnswer(error))return {} as T;
+     const lost=(error as {lost?:unknown})?.lost===true,settled=!lost&&(rejected(error,'unavailable')||rejected(error,'too-large')||refusedBeforeAdmission(error));
+     if(settled||!lost&&rejected(error,'stale-anchor'))unresolved.delete(id);if(!lost&&rejected(error,'fee-missing'))unresolved.clear();
+     // A copy may have been admitted, so its id decides, as for an unreadable 202. Private modes keep failing here: their journal is the authority on an unanswered POST.
+     if(direct&&(lost||!settled&&uncertainAnswer(error)))return {} as T;
     }
     // The pool forgets an id an hour after admitting it, and a default POST has no time bound, so only a 404 past the grace after the POST ended and inside that hour proves it never arrived.
-    if(read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){const at=Date.now();return (at-endedAt.get(read)!>NATIVE_GRACE_MS&&at-sentAt.get(read)!<TRACKED_MS-NATIVE_GRACE_MS?{status:'dropped',reason:'The pool never received this, so nothing was sent.'}:{status:'pending'}) as T;}
+    if(direct&&read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){const at=Date.now();return (at-endedAt.get(read)!>NATIVE_GRACE_MS&&at-sentAt.get(read)!<TRACKED_MS-NATIVE_GRACE_MS?{status:'dropped',reason:'The pool never received this, so nothing was sent.'}:{status:'pending'}) as T;}
     throw error;
    });
    if(body===undefined&&path.startsWith('/spends/')&&(result as SpendStatus).status==='dropped')unresolved.delete(path.slice('/spends/'.length));
