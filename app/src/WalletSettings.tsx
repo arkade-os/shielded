@@ -5,15 +5,15 @@ import type {WalletSecurityView} from './WalletSecurityMenu.tsx';
 const TITLE:Record<WalletSecurityView,string>={phrase:'Recovery phrase',contacts:'Contacts',viewing:'Viewing access',network:'Network',details:'Wallet details',clear:'Clear wallet'};
 
 /** Settings as a modal dialog over the wallet, opened and closed the way TxSheet is. `onClose` must be stable: a new one reopens the dialog. */
-export default function WalletSettings({view,title='Settings',menu,children,onBack,onClose}:{view:WalletSecurityView|null;title?:string;menu?:ReactNode;children?:ReactNode;onBack?:()=>void;onClose:()=>void}){
+export default function WalletSettings({view,title='Settings',returnTo,menu,children,onBack,onClose}:{view:WalletSecurityView|null;title?:string;returnTo?:string;menu?:ReactNode;children?:ReactNode;onBack?:()=>void;onClose:()=>void}){
  const layer=useRef<HTMLDialogElement>(null),close=useRef<HTMLButtonElement>(null),from=useRef(view);
  useEffect(()=>{
-  const node=layer.current,previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined,gear=node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open');
+  const node=layer.current,previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined,gear=returnTo?document.querySelector<HTMLElement>(returnTo):node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open');
   // Safari never focuses a tapped button, so the opener may be body.
   const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.stopPropagation();event.preventDefault();onClose();}};
   if(node&&!node.open)node.showModal();close.current?.focus();addEventListener('keydown',key,true);
   return()=>{removeEventListener('keydown',key,true);node?.close();(previous&&previous!==document.body&&previous.isConnected?previous:gear)?.focus();};
- },[onClose]);
+ },[onClose,returnTo]);
  useEffect(()=>{
   const node=layer.current;
   if(view)node?.querySelector<HTMLElement>('.stock-security-subview h3')?.focus();

@@ -165,7 +165,7 @@ test('an empty Home says so and offers Receive; the Activity sheet keeps its own
 
 test('closing Settings returns focus to the gear when the opener never took focus',()=>{
  const sheet=readFileSync(new URL('../app/src/WalletSettings.tsx',import.meta.url),'utf8');
- assert.ok(sheet.includes("gear=node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open')"));
+ assert.ok(sheet.includes(":node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open')"));
  assert.ok(sheet.includes('(previous&&previous!==document.body&&previous.isConnected?previous:gear)?.focus();'));
 });
 

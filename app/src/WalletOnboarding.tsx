@@ -121,7 +121,7 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,pha
        <small>Anyone who can use this passkey, including through the account it syncs with, can spend from this wallet.</small>
       </div>}{passkeys&&!pendingSetup&&<p className="wallet-onboarding-passkey-entry"><button className="wallet-onboarding-text" type="button" disabled={disabled} onClick={()=>{if(!disabled)setPasskeyStep(true);}}>Use a passkey instead</button><span className="wallet-onboarding-beta">Beta</span></p>}{passkeyUnavailable&&<small role="status">{passkeyUnavailable}</small>}</>:<button className="wallet-onboarding-primary" type="button" disabled={busy||transportBusy} onClick={()=>{if(!busy&&!transportBusy)onReconnect();}}>{busy?'Please wait…':reconnectLabel??(native?'Unlock and reconnect':'Reload wallet')}</button>}
     </div>)}
-    {onShowPhrase&&!setup&&!unlock&&!lost&&<button className="wallet-onboarding-text" type="button" onClick={onShowPhrase}>Show recovery phrase</button>}
+    {onShowPhrase&&!setup&&!unlock&&!lost&&<button className="wallet-onboarding-text" type="button" data-show-phrase="" onClick={onShowPhrase}>Show recovery phrase</button>}
     {!opening&&waiting&&!busy&&!transportBusy&&<button className="wallet-onboarding-secondary" type="button" onClick={onReconnect}>Retry connection</button>}
    </section>
   </main>

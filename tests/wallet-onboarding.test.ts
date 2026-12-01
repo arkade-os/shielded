@@ -185,7 +185,7 @@ test('native transport changes disable creation, restore and the Tor switch',()=
 test('a wallet that cannot open offers its recovery phrase, and only then',()=>{
  let shown=0;const onShowPhrase=()=>{shown++;};
  const failed=render({setup:false,error:'The pool is not ready.',onShowPhrase});
- assert.match(failed,/<button class="wallet-onboarding-text" type="button">Show recovery phrase<\/button>/);
+ assert.match(failed,/<button class="wallet-onboarding-text" type="button" data-show-phrase="">Show recovery phrase<\/button>/);
  assert.match(render({setup:false,opening:true,busy:true,error:'Pool unreachable',onShowPhrase}),/>Show recovery phrase</);
  assert.doesNotMatch(render({setup:true,onShowPhrase}),/Show recovery phrase/,'setup: no secret here');
  assert.doesNotMatch(render({setup:true,onShowPhrase,unlock:{label:'k',onUnlock:()=>{},onUsePhrase:()=>{}}}),/Show recovery phrase/,'unlock');

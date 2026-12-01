@@ -149,7 +149,7 @@ test('before the wallet opens, the phrase sits in a dialog of its own, offered o
  assert.match(html,/>Reveal recovery phrase</);assert.doesNotMatch(html,/<ol/);
  const wallet=page();
  assert.ok(wallet.includes('onShowPhrase={secret&&(startupError||startupFailure)&&!restoring.current?()=>{phraseEarly.current=true;openSettings(\'phrase\');}:undefined}'));
- assert.ok(wallet.includes("{settingsOpen&&securityView==='phrase'&&viewActive&&!suspended&&!hidden&&<div className=\"stock-page stock-phrase-host\"><WalletSettings view=\"phrase\" title=\"Recovery phrase\" onClose={closeSettings}>{phrasePanel()}</WalletSettings></div>}"),'the same panel, no check, closed by the same path');
+ assert.ok(wallet.includes("{settingsOpen&&securityView==='phrase'&&viewActive&&!suspended&&!hidden&&<div className=\"stock-page stock-phrase-host\"><WalletSettings view=\"phrase\" title=\"Recovery phrase\" returnTo=\"[data-show-phrase]\" onClose={closeSettings}>{phrasePanel()}</WalletSettings></div>}"),'the same panel, no check, closed by the same path');
  assert.ok(wallet.includes("{securityView==='phrase'&&phrasePanel(backedUp?undefined:phraseSaved)}"));
 });
 
@@ -167,4 +167,12 @@ test('Hide forgets the words it showed, so the next Reveal asks the passkey agai
  assert.ok(wallet.includes('const phrase=wordBackup&&secret?recoveryPhraseOf(secret):phraseWords===12?passkeyPhrase:'),'with both cleared a 12-word passkey wallet has no phrase in memory');
  assert.match(wallet,/const showPhrase=\(\)=>\{[\s\S]*?if\(phrase\)\{setReveal\(true\);return;\}[\s\S]*?passkeyWords\(storage,/,'so Reveal takes the prompt path');
  assert.ok(wallet.includes('createdHere.current=true;setPasskeyPhrase(made.words);setSecret(made.secret);'),'a wallet made this session still opens its words once without a prompt');
+});
+
+test('closing the early dialog returns focus to Show recovery phrase even when the click never focused it',()=>{
+ const sheet=readFileSync(new URL('../app/src/WalletSettings.tsx',import.meta.url),'utf8');
+ assert.ok(sheet.includes("gear=returnTo?document.querySelector<HTMLElement>(returnTo):node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open')"));
+ assert.ok(sheet.includes('(previous&&previous!==document.body&&previous.isConnected?previous:gear)?.focus();'));
+ assert.ok(page().includes('<WalletSettings view="phrase" title="Recovery phrase" returnTo="[data-show-phrase]" onClose={closeSettings}>'));
+ assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('<button className="wallet-onboarding-text" type="button" data-show-phrase="" onClick={onShowPhrase}>Show recovery phrase</button>'));
 });
