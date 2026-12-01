@@ -426,8 +426,8 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   }
  };
 
- const adopt=async():Promise<RollupTick>=>{
-  for(const name of readdirSync(kept)){
+ const adopt=async(txid?:string):Promise<RollupTick>=>{
+  for(const name of txid?[`${txid}.json`]:readdirSync(kept)){
    const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan,archive=journal.status().archive,head=headOf(plan);
    if(head.txid!==archive.head.txid||head.vout!==archive.head.vout){rmSync(join(kept,name));continue;}
    if(!await o.transport.lookup(plan.request))continue;
@@ -473,6 +473,11 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
      journal.discard();sent=undefined;
      if(state.batchCount>archive.batches)state.undoLast();
      padding[inflightKind].unshift(...inflightPadding);pending[inflightKind].unshift(...inflight);inflight=[];inflightPadding=[];
+    }
+    if(existsSync(join(kept,`${tx.id}.json`))){
+     const adopted=await adopt(tx.id);
+     if(!adopted||!('txid' in adopted))throw new Error(`Transaction ${tx.id} is this operator's abandoned batch ${archive.batches}; it is adopted from its kept plan once the network shows it.`);
+     return {batch:adopted.batch,txid:adopted.txid};
     }
     if(facts.kind==='recover')for(const s of slots??[])if(s.origin!==undefined)preload(s.origin,' (restore it, or follow this batch chain-only, without slots)');
     const replica=state.clone();

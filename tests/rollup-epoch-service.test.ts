@@ -230,11 +230,15 @@ test('a deposit the abandon path reported dropped reads included once its batch 
  }finally{answering(false);}
 });
 
-test('a followed batch settles that deposit too, as the adopted one does',async()=>{
- const {net,id,publish,copy}=await abandonedThatLanded(),receipt=await publish(),service=await reopen(net,copy('rollup-epoch-followed-'));
- assert.deepEqual(await service.external(receipt.txid),{batch:0,txid:receipt.txid},'followed chain-only, from the transaction alone');
- assert.deepEqual(service.spend(id),{status:'included',batch:0,txid:receipt.txid});
- service.close();
+test('a followed batch whose plan was kept is adopted from that plan, not followed chain-only, and settles that deposit too',async()=>{
+ const {net,id,nullifier,publish,answering,copy}=await abandonedThatLanded(),receipt=await publish(),service=await reopen(net,copy('rollup-epoch-followed-'));
+ await assert.rejects(service.external(receipt.txid),/abandoned batch 0/,'refused while the network does not show it, never followed over the kept plan');
+ answering(true);
+ try{
+  assert.deepEqual(await service.external(receipt.txid),{batch:0,txid:receipt.txid});
+  assert.deepEqual(service.spend(id),{status:'included',batch:0,txid:receipt.txid});
+  assert.deepEqual(batchesOf(service,0,1).map(r=>[chainOnly(r),r.slots.some(s=>s.nullifiers.includes(nullifier))]),[[false,true]]);
+ }finally{answering(false);service.close();}
 });
 
 test('/external waits for the batch in flight, then follows the winner though that batch is unresolved',async t=>{
