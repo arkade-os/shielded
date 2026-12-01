@@ -145,7 +145,7 @@ export class ShieldedWallet extends Wallet {
  self!:RollupRecipient;
  // Unchecked notes may anchor on a stale or drifted root, so nothing is built from them until tick() checks the wallet.
  /** Notes of a landed spend whose sync failed: the next sync that succeeds frees them, as hold() would have. */
- private readonly heldUntilSync=new Set<bigint>();
+ private heldUntilSync?:Set<bigint>;
  readonly notes=new NoteReservation(async()=>{if(this.offline)throw new Error(this.repositoryError??'The pool has not checked this wallet yet.');await this.restoreLightningSpends();});
  repository?:ShieldedNoteRepository;
  /** Set by the page once the wallet exists (the client needs it); adds the Lightning rails, and is disposed first. */
@@ -449,9 +449,9 @@ export class ShieldedWallet extends Wallet {
  async sync():Promise<number>{
   if(this.offline)return 0;
   // Only a sync begun after a hold was left can have seen its spend land.
-  const due=[...this.heldUntilSync];
+  const due=[...this.heldUntilSync??[]];
   const applied=await epochCatchUp(this.account,this.api,(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),()=>this.save(),()=>this.openLinkNullifiers(),this.onSyncProgress);
-  for(const n of due)this.heldUntilSync.delete(n);this.notes.release(due);
+  if(due.length){for(const n of due)this.heldUntilSync!.delete(n);this.notes.release(due);}
   if(applied||due.length)this.changed();
   return applied;
  }
@@ -734,7 +734,7 @@ export class ShieldedWallet extends Wallet {
  private hold(nullifiers:readonly bigint[],handle:{settled():Promise<unknown>},onFail?:()=>void){
   const release=(free=nullifiers)=>{this.notes.release(free);this.changed();};
   // A landed spend whose sync failed still lists its notes: they stay held until a later sync spends them, which leaves them inert.
-  void handle.settled().then(result=>{if(!(result as {unsynced?:unknown}|undefined)?.unsynced)return release();for(const n of nullifiers)this.heldUntilSync.add(n);release(nullifiers.filter(n=>!this.account.owns(n)));},error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
+  void handle.settled().then(result=>{if(!(result as {unsynced?:unknown}|undefined)?.unsynced)return release();for(const n of nullifiers)(this.heldUntilSync??=new Set()).add(n);release(nullifiers.filter(n=>!this.account.owns(n)));},error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
  }
  private assertOpen(){if(this.stopped)throw new Error('The wallet was closed.');}
  assertBatchSwaps(){if(this.batchSwaps===false)throw new Error('Renewal and on-chain exits need Arkade\'s live batch stream, which this private transport cannot carry.');}
