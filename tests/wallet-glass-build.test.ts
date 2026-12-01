@@ -32,7 +32,8 @@ test('production CSS preserves standard and Safari glass backdrops',async()=>{
   }
  }
  for(const [selector,filter] of [
-  ['.stock-page.has-dock .stock-panel',/^blur\(/],
+  ['.stock-page.has-dock .stock-panel',/^blur\(var\(--sheet-blur\)\) saturate\(/],
+  ['.stock-panel.has-liquid-refraction',/^var\(--wallet-glass-filter\) blur\(var\(--sheet-blur\)\) saturate\(/],
   ['.stock-panel.has-liquid-refraction',/^var\(--wallet-glass-filter\)/],
   ['.wallet-glass-lens',/^blur\(/],
   ['.wallet-glass-lens.has-liquid-refraction',/^var\(--wallet-glass-filter\)/],
@@ -44,4 +45,36 @@ test('production CSS preserves standard and Safari glass backdrops',async()=>{
  ] as const){
   assert.ok(rules.some(rule=>rule.selector.split(',').some(part=>part.endsWith(selector))&&filter.test(rule.value)),`${selector} emits ${filter} backdrops`);
  }
+});
+test('an open sheet is a readable surface whose veil and blur are one knob each',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const sheet=/\.stock-page\.has-dock \.stock-panel\{([^}]*)\}/.exec(css)?.[1]??'';
+ assert.match(sheet,/--sheet-veil:1;--sheet-blur:24px/);
+ assert.match(sheet,/background:linear-gradient\(150deg,rgba\(249,253,255,calc\(\.9\*var\(--sheet-veil\)\)\),rgba\(246,249,248,calc\(\.84\*var\(--sheet-veil\)\)\) 65%,rgba\(247,241,230,calc\(\.88\*var\(--sheet-veil\)\)\)\)/);
+ assert.doesNotMatch(css,/\.stock-panel\.has-liquid-refraction\{[^}]*blur\(4px\)/,'the refraction path keeps the same blur');
+});
+test('wallet checkboxes stay a 20px box on their label row instead of a full-width field',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.match(stock,/\.stock-card input:not\(:where\(\[type=checkbox\],\[type=radio\]\)\),\.stock-card select\{width:100%;min-height:44px;/,'specificity-neutral, so no other input rule changes');
+ assert.match(glass,/\.stock-page \.stock-card label:has\(>input\[type=checkbox\]\)\{display:flex;align-items:center;[^}]*min-height:44px/);
+ assert.match(glass,/\.stock-page \.stock-card input\[type=checkbox\]\{[^}]*width:20px;height:20px;min-height:0;[^}]*accent-color:var\(--navy\)/);
+ assert.match(glass,/\.stock-page \.stock-card input\[type=checkbox\]:focus-visible\{outline:2px solid/);
+});
+test('Receive Copy and Share draw their focus ring inside the clipped pill',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:focus-visible\{outline-offset:-4px\}/);
+ assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:first-child:focus-visible\{outline-color:var\(--receive-gold-fill\)\}/,'gold on navy is under 3:1');
+ assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:first-child\{border-top-left-radius:999px;border-bottom-left-radius:999px\}/);
+ assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:last-of-type\{border-top-right-radius:999px;border-bottom-right-radius:999px\}/,'Copy\'s live region follows it');
+ const receive=readFileSync(new URL('../app/src/wallet-receive.css',import.meta.url),'utf8');
+ for(const css of [glass,receive])assert.match(css,/\.receive-portal \.receive-controls button~button\{border-left:/);
+});
+test('a failed status line in an open sheet wraps instead of truncating',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const clip=glass.indexOf('.stock-page .stock-sheet-status>span:nth-child(2){'),wrap=glass.indexOf('.stock-page .stock-sheet-status-dot.is-failed+span{white-space:normal;overflow:visible}');
+ assert.ok(clip>0&&wrap>clip,'same specificity, so it must come after the one-line rule');
 });

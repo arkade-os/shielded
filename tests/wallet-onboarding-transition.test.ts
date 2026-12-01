@@ -77,3 +77,28 @@ test('privacy describes its separate named popover without replacing the connect
  assert.match(html,/Wallet traffic uses Tor|It does not start Tor/);
  assert.match(html,/Browser connection/);
 });
+
+test('the restore phrase field draws its whole focus ring inside the horizontally clipped stage',()=>{
+ const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ assert.match(css,/\.wallet-onboarding-stage \{[^}]*overflow-x:hidden/);
+ assert.match(css,/\.wallet-onboarding-restore-form>textarea:focus-visible \{outline-offset:-2px\}/);
+});
+
+test('with passkeys, a narrow onboarding scales its shield and gaps by height, and fades a stage that still scrolls',()=>{
+ const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),view=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
+ assert.match(css,/\.wallet-onboarding \{\r?\n --onboarding-hero:clamp\(210px,34vh,290px\);/,'unchanged without passkeys');
+ assert.match(css,/\.wallet-onboarding-art \{height:var\(--onboarding-hero\);/);
+ assert.match(css,/@media\(max-width:799px\) \{\r?\n \.wallet-onboarding:has\(\.wallet-onboarding-passkey\) \{--onboarding-hero:clamp\(96px,calc\(100vh - 742px\),290px\)\}/,'a vh value first: an unsupported dvh inside a custom property would leave the shield height auto');
+ assert.match(css,/@supports \(height:100dvh\) \{\r?\n @media\(max-width:799px\) \{\r?\n {2}\.wallet-onboarding:has\(\.wallet-onboarding-passkey\) \{--onboarding-hero:clamp\(96px,calc\(100dvh - 742px\),290px\)\}/);
+ assert.doesNotMatch(css.slice(css.indexOf('@media(max-width:799px) {'),css.indexOf('@supports (height:100dvh)')),/dvh/,'the scaling block keeps its dvh behind the support check');
+ assert.match(css,/\.wallet-onboarding-stage\.has-more \{-webkit-mask-image:linear-gradient\(#000 calc\(100% - 48px\),transparent\);mask-image:linear-gradient\(#000 calc\(100% - 48px\),transparent\)\}/);
+ assert.match(view,/<main ref=\{stage\} className="wallet-onboarding-stage">/);assert.match(view,/bindScrollHint\(/);
+});
+
+test('a disabled brass primary is a legible ghost of the primary, not a faded fill',()=>{
+ const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ assert.match(css,/\.wallet-onboarding \.wallet-onboarding-primary:disabled \{opacity:1;background:rgba\(210,174,117,\.14\);border-color:rgba\(210,174,117,\.22\);color:rgba\(222,192,141,\.62\);box-shadow:none\}/);
+ const shared=css.indexOf('.wallet-onboarding button:disabled {'),ghost=css.indexOf('.wallet-onboarding .wallet-onboarding-primary:disabled {');
+ assert.ok(shared>=0&&ghost>shared,'it overrides the shared .48 fade, which keeps the not-allowed cursor');
+ assert.match(css,/\.wallet-onboarding-primary:hover:not\(:disabled\)/,'hover never reaches a disabled primary');
+});

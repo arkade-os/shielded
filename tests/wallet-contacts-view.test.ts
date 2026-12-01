@@ -16,7 +16,7 @@ const card=(props:{contacts?:{address:string;name:string;at:number}[];recents?:{
 test('the empty card explains contacts stay local and recents are off',()=>{
  const html=card({});
  assert.match(html,/Contacts/);assert.ok(html.includes(CONTACT_PRIVACY));assert.match(html,/No contacts yet\./);
- assert.match(html,/<input type="checkbox"\/>Remember recent payees/);assert.doesNotMatch(html,/Clear recents/);
+ assert.match(html,/<input type="checkbox" name="remember-recents"\/>Remember recent payees/);assert.doesNotMatch(html,/Clear recents/);
 });
 
 test('the card lists each contact with its short address',()=>{
@@ -27,7 +27,7 @@ test('the card lists each contact with its short address',()=>{
 
 test('recents on shows the line and Clear recents',()=>{
  const html=card({recentsOn:true,recents:[{address:SH,at:1}]});
- assert.match(html,/<input type="checkbox" checked=""\/>Remember recent payees/);
+ assert.match(html,/<input type="checkbox" name="remember-recents" checked=""\/>Remember recent payees/);
  assert.ok(html.includes(RECENTS_LINE));assert.match(html,/Clear recents/);
 });
 
@@ -57,4 +57,13 @@ test('the offer names the address it would save',()=>{
  const html=renderToStaticMarkup(createElement(SaveContactOffer,{address:LN,storage,onSaved:()=>{},onDismiss:()=>{}}));
  assert.ok(html.includes(`Save ${shortValue(LN)} as a contact?`));assert.match(html,/aria-label="Contact name"/);
  assert.match(html,/>Save<\/button>/);assert.match(html,/>Not now<\/button>/);
+});
+
+test('contact fields carry names and are tied to the error that refuses them',()=>{
+ const html=card({});
+ assert.match(html,/<input[^>]* name="contact-name"/);assert.match(html,/<input[^>]* name="contact-address"/);
+ assert.match(renderToStaticMarkup(createElement(SaveContactOffer,{address:SH,storage,onSaved:()=>{},onDismiss:()=>{}})),/<input[^>]* name="contact-name"/);
+ const view=readFileSync(new URL('../app/src/WalletContacts.tsx',import.meta.url),'utf8');
+ assert.equal(view.match(/aria-invalid=\{!!error\|\|undefined\} aria-describedby=\{error\?errorId:undefined\}/g)?.length,3,'Name, Address and the offer\'s name');
+ assert.equal(view.match(/\{error&&<p id=\{errorId\} className="stock-blocked" role="alert">\{error\}<\/p>\}/g)?.length,2);
 });
