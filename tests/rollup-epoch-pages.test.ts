@@ -19,7 +19,7 @@ import type {PoolApi} from '../src/shielded/pool.ts';
 import {epochPool,posted} from './fixtures/epoch-pool.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
-const {default:ShieldedHome,statusLine}=await import('../app/src/ShieldedHome.tsx');
+const {default:ShieldedHome,statusLine,landingStatus}=await import('../app/src/ShieldedHome.tsx');
 
 const poseidon=await buildPoseidon(),hash=(values:bigint[])=>BigInt(poseidon.F.toObject(poseidon(values)));
 const [aliceKeys,bobKeys]=['11','22'].map(byte=>deriveRollupKeys2(byte.repeat(32),'mutinynet')) as [ReturnType<typeof deriveRollupKeys2>,ReturnType<typeof deriveRollupKeys2>];
@@ -65,6 +65,15 @@ test('the landing status line always says something',()=>{
  const line=(pool:object|undefined,error=false)=>statusLine(pool as never,error);
  assert.deepEqual([line(undefined),line(undefined,true),line({phase:'ready',message:''}),line({phase:'genesis',message:'Proving genesis'})],['Checking the pool…','Pool status is unavailable right now.','The test pool is open on Mutinynet.','Proving genesis']);
  for(const pool of [{phase:'starting',message:''},{phase:'blocked',message:' '},{phase:'keys'}])assert.equal(line(pool),'The pool is not open right now.',JSON.stringify(pool));
+});
+
+test('the landing reads the pool status itself, once, uncached and within a deadline',async()=>{
+ const calls:[string,RequestInit][]=[],answer=(response:Response)=>(async(url:string,init:RequestInit)=>{calls.push([url,init]);return response;}) as unknown as typeof fetch;
+ assert.deepEqual(await landingStatus(answer(Response.json({phase:'ready',message:''}))),{phase:'ready',message:''});
+ assert.deepEqual([calls[0]![0],calls[0]![1].cache,calls[0]![1].signal instanceof AbortSignal],['/api/rollup/status','no-store',true]);
+ await assert.rejects(landingStatus(answer(new Response('busy',{status:503}))));
+ const stalled=((_url:string,init:RequestInit)=>new Promise((_resolve,reject)=>init.signal!.addEventListener('abort',()=>reject(init.signal!.reason)))) as unknown as typeof fetch;
+ const started=Date.now();await assert.rejects(landingStatus(stalled,50));assert.ok(Date.now()-started<5_000);
 });
 
 test('the verify page names the pool it checked against, on a verified link and on a refused one',async()=>{

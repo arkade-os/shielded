@@ -1,7 +1,7 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {ARCHIVE_DEPTH,BATCH_SLOTS,EPOCH_NULLIFIER_DEPTH,EPOCH_SLOTS,RECOVERED_DEPTH} from '../../packages/protocol/src/rollup/constants.ts';
 import {Gradient,Seal,spirograph,wave,type Tincture} from './guilloche.tsx';
-import {rollupApi,type RollupPoolStatus} from './rollup-client.ts';
+import type {RollupPoolStatus} from '../../src/shielded/pool.ts';
 import NativeDownloads from './NativeDownloads.tsx';
 import './shielded-home.css';
 
@@ -186,6 +186,8 @@ function Plate(){
  </section>;
 }
 
+// Not rollupApi: its module pulls the Arkade SDK into the landing's first paint. One GET, so a failure reads as unavailable at once.
+export const landingStatus=(fetcher:typeof fetch=fetch,ms=20_000)=>{const read=new AbortController(),timer=setTimeout(()=>read.abort(new Error('The pool did not answer in time.')),ms);return fetcher('/api/rollup/status',{cache:'no-store',signal:read.signal}).then(response=>response.ok?response.json() as Promise<RollupPoolStatus>:Promise.reject(new Error(`The pool answered ${response.status}.`))).finally(()=>clearTimeout(timer));};
 export const statusLine=(pool:RollupPoolStatus|undefined,error:boolean)=>error?'Pool status is unavailable right now.':pool?.phase==='ready'?'The test pool is open on Mutinynet.':!pool?'Checking the pool…':pool.message?.trim()||'The pool is not open right now.';
 export function MotionToggle({still,onToggle}:{still:boolean;onToggle:()=>void}){
  return <button type="button" className="sh-motion" aria-pressed={still} onClick={onToggle}>{still?'Play motion':'Pause motion'}</button>;
@@ -198,7 +200,7 @@ export default function ShieldedHome({downloadOnly=false}:{downloadOnly?:boolean
   return()=>observer.disconnect();
  },[]);
  const [pool,setPool]=useState<RollupPoolStatus>(),[error,setError]=useState(false),[still,setStill]=useState(false);
- useEffect(()=>{if(!downloadOnly)rollupApi<RollupPoolStatus>('/status').then(setPool,()=>setError(true));},[downloadOnly]);
+ useEffect(()=>{if(!downloadOnly)landingStatus().then(setPool,()=>setError(true));},[downloadOnly]);
  const phase=pool?.phase,tone=error||phase==='blocked'?'is-blocked':phase==='ready'?'is-open':'';
  const status=statusLine(pool,error);
  const item=(text:string,n:number)=><li key={text} style={{'--n':n} as React.CSSProperties}>{text}</li>;

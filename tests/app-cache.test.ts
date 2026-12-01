@@ -253,9 +253,9 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const fakeWorker=(state:string)=>Object.assign(new EventTarget(),{state,postMessage:mock.fn()});
 type Fake=ReturnType<typeof fakeWorker>;
 // The page's service worker container: `controller` controls the page and `waiting` is installed behind it.
-function browser(controller:object|null,waiting:Fake|null=null){
+function browser(controller:object|null,waiting:Fake|null=null,existing:boolean=controller!==null){
  const registration=Object.assign(new EventTarget(),{waiting,installing:null as Fake|null});
- const container=Object.assign(new EventTarget(),{controller,register:mock.fn(async(_url:string,_options:object)=>registration)});
+ const container=Object.assign(new EventTarget(),{controller,register:mock.fn(async(_url:string,_options:object)=>registration),getRegistration:mock.fn(async()=>existing?registration:undefined)});
  return {registration,container,navigator:{serviceWorker:container} as unknown as Navigator};
 }
 
@@ -291,6 +291,37 @@ test('a waiting version is offered once and applying it reloads once',async()=>{
  assert.equal(await offered(browser({}),'redundant'),0,'a failed install is not');
  assert.equal(await offered(browser(null),'installed'),0,'the first install is not an update');
  assert.equal(await offered(browser(null,fakeWorker('installed'))),0,'a page no worker controls has nothing to replace');
+});
+
+test('a first visit to a public page registers no worker, so it downloads none of the wallet',async()=>{
+ for(const path of ['/','/download','/download/','/index.html','/no-such-page']){
+  const page=browser(null),offers:(()=>void)[]=[];
+  registerAppCache(apply=>offers.push(apply),{prod:true,navigator:page.navigator,path});await tick();
+  assert.deepEqual([page.container.getRegistration.mock.callCount(),page.container.register.mock.callCount(),offers.length],[1,0,0],path);
+ }
+ const denied=browser(null);denied.container.getRegistration.mock.mockImplementation(async()=>{throw new DOMException('denied','SecurityError');});
+ assert.doesNotThrow(()=>registerAppCache(()=>{},{prod:true,navigator:denied.navigator,path:'/'}));await tick();
+ assert.equal(denied.container.register.mock.callCount(),0);
+});
+
+test('a browser that already has the worker keeps its update prompt on public pages, exactly as on the wallet',async()=>{
+ for(const path of ['/','/download','/wallet']){
+  const waiting=fakeWorker('installed'),page=browser({},waiting),offers:(()=>void)[]=[],reload=mock.fn();
+  registerAppCache(apply=>offers.push(apply),{prod:true,navigator:page.navigator,reload,path});await tick();
+  assert.deepEqual(page.container.register.mock.calls.map(call=>call.arguments),[['/sw.js',{updateViaCache:'none'}]],path);
+  assert.equal(offers.length,1,path);offers[0]!();
+  assert.deepEqual(waiting.postMessage.mock.calls.map(call=>call.arguments),[[{type:'skip-waiting'}]],path);
+  page.container.dispatchEvent(new Event('controllerchange'));assert.equal(reload.mock.callCount(),1,path);
+ }
+ const uncontrolled=browser(null,null,true);registerAppCache(()=>{},{prod:true,navigator:uncontrolled.navigator,path:'/'});await tick();
+ assert.equal(uncontrolled.container.register.mock.callCount(),1,'a registration without a controller, as after a hard reload, still counts');
+});
+
+test('wallet routes register at once, without asking for an existing worker',()=>{
+ for(const path of ['/wallet','/rollup','/claim','/verify','/watch','/wallet/']){
+  const page=browser(null);registerAppCache(()=>{},{prod:true,navigator:page.navigator,path});
+  assert.deepEqual([page.container.register.mock.callCount(),page.container.getRegistration.mock.callCount()],[1,0],path);
+ }
 });
 
 test('tapping Update when no version waits any more reloads once, sharing the once-only reload with controllerchange',async()=>{
