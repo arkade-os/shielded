@@ -49,7 +49,7 @@ test('compose can never send: its only handlers ask for a review, edit fields, s
 });
 
 test('the review step has no editable field and only buttons that do not submit a form',()=>{
- for(const html of [view(),view({expired:'This quote expired. Get a new one.'}),view({busy:true})]){
+ for(const html of [view(),view({expired:'This quote expired. Review again for a new one.'}),view({busy:true})]){
   assert.doesNotMatch(html,/<(input|select|textarea|form)\b/);
   assert.equal(html.match(/<button /g)?.length,html.match(/<button type="button"/g)?.length);
  }
@@ -91,8 +91,8 @@ test('an invoice shows its own amount, its memo and itself shortened',()=>{
 
 test('an expired quote offers Review again and never Send',()=>{
  let again=0;
- const html=view({expired:'This quote expired. Get a new one.',onReviewAgain:()=>{again++;}});
- assert.ok(html.includes('<p class="stock-caution" role="alert">This quote expired. Get a new one.</p>'),'a condition, not a failure');
+ const html=view({expired:'This quote expired. Review again for a new one.',onReviewAgain:()=>{again++;}});
+ assert.ok(html.includes('<p class="stock-caution" role="alert">This quote expired. Review again for a new one.</p>'),'a condition, not a failure');
  assert.ok(html.includes('>Review again</button>'));
  assert.doesNotMatch(html,/>Send /);
  const live=page();
@@ -150,7 +150,7 @@ test('an expired quote stays readable as expired, while read, confirm and send b
  assert.equal(quotes.read(context).expired,undefined);
  t.mock.timers.tick(5_000);
  const read=quotes.read(context);
- assert.deepEqual([read.quote,read.error,read.expired],[undefined,'This quote expired. Get a new one.',expiring]);
+ assert.deepEqual([read.quote,read.error,read.expired],[undefined,'This quote expired. Review again for a new one.',expiring]);
  clock=10_000;assert.equal(quotes.confirmable(context),false);
  await assert.rejects(quotes.send(context,expiring),/The payment changed/);
 });
@@ -270,10 +270,11 @@ test('dismissing the status row removes only what it shows: the failure, never a
  assert.equal((seen.at(-1) as {title:string}).title,'Shielding','a later action shows as before');
 });
 
-test('Max is 13px/600 on the label line with a touch target of at least 38 by 44 px',()=>{
+test('Max is 13px/600 on the label line, its button itself grown to a touch target, and the review amount keeps its gap',()=>{
  const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
- assert.ok(glass.includes('.stock-page .stock-card button.stock-max{position:absolute;top:0;right:0;color:var(--or-ink);font-size:13px;font-weight:600}'));
- assert.ok(glass.includes(".stock-page .stock-card button.stock-max::after{content:'';position:absolute;inset:-14px -8px -5px -14px}"));
+ assert.ok(glass.includes('.stock-page .stock-card button.stock-max{position:absolute;top:-14px;right:-8px;padding:14px 8px 5px 14px;color:var(--or-ink);font-size:13px;font-weight:600}'),'padding offset by the same amounts, so the text does not move');
+ assert.doesNotMatch(glass,/stock-max::after/,'the glass styles hide these pseudo-elements, so a ::after target is dead');
+ assert.ok(glass.includes('.stock-page .stock-review dd.stock-review-amount{margin:2px 0 14px}'),'out-ranks the amount rule\'s margin:0');
 });
 
 test('the review says Preparing… until the payment exists and Sending… after it, disabled in both',()=>{
