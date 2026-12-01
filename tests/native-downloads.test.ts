@@ -110,6 +110,17 @@ test('the landing page offers visible download anchors and retains the web walle
  assert.doesNotMatch(html,/Your keys never leave your browser/);
 });
 
+test('headings on / and /download descend one level at a time, the platform guides a level under the downloads title',()=>{
+ const levels=(html:string)=>[...html.replace(/<dialog[\s\S]*?<\/dialog>/g,'').matchAll(/<h([1-6])\b/g)].map(m=>Number(m[1]));
+ const gaps=(list:number[])=>list.flatMap((level,i)=>i&&level>list[i-1]!+1?[`h${list[i-1]}→h${level}`]:[]);
+ const downloads=renderToStaticMarkup(createElement(NativeDownloadsContent,{release,heading:'h1'})),section=render(release),landing=renderToStaticMarkup(createElement(ShieldedHome));
+ assert.deepEqual([...new Set(levels(downloads))],[1,2,3]);assert.match(downloads,/<h2 id="nd-windows-x86_64">/);
+ assert.deepEqual([...new Set(levels(section))],[2,3,4]);assert.match(section,/<h3 id="nd-windows-x86_64">/);
+ for(const [page,list] of [['/download',levels(downloads)],['the downloads section',levels(section)],['/',levels(landing)],['/download page',levels(renderToStaticMarkup(createElement(ShieldedHome,{downloadOnly:true})))]] as const)assert.deepEqual(gaps(list),[],page);
+ const css=readFileSync('app/src/native-downloads.css','utf8');
+ assert.doesNotMatch(css,/\.nd-platform-heading h3\b|\.nd-checks h4\b/,'styled by both levels, so the two pages look alike');
+});
+
 test('the marketing header never offers a wallet update even when one is available',()=>{
  const html=renderToStaticMarkup(createElement(ShieldedHome)),header=html.match(/<header\b[\s\S]*?<\/header>/)![0];
  assert.doesNotMatch(header,/Update available|app-update-notice/);
