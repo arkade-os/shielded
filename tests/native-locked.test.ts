@@ -136,7 +136,7 @@ test('an interrupted fallback setup reconciles by tag with one prompt',async()=>
  assert.equal(secret,made.master);assert.equal(vault.prompts-prompts,1);
  reconcileNativeSetup(storage,secret,true);
  assert.equal(pendingNativeSetup(storage),undefined);assert.deepEqual(nativeLockOf(storage),{words:24});assert.equal(storage.getItem('shielded-rollup-wallet-created-v1'),'123');
- assert.match(src('NativeWallet.tsx'),/const pending=reconcileNativeSetup\(localStorage,secret,!!read\.locked\);/);
+ assert.match(src('NativeWallet.tsx'),/=nativeVaultState\(localStorage,secret,!!read\.locked\);/);
 });
 
 test('a cancelled lock prompt leaves nothing that blocks a new setup',async()=>{
