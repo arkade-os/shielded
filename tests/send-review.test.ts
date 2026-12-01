@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {bech32} from '@scure/base';
+import {registerHooks} from 'node:module';
+import {SendReview,paymentReview,sendMax} from '../app/src/SendReview.tsx';
+import {parseAssetAmount} from '../app/src/wallet-assets.ts';
+import {pageQuotes} from '../app/src/shielded-page.ts';
+
+registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
+const {sendAmount}=await import('../app/src/wallet-receive.tsx');
+
+const page=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+const compose=()=>{const wallet=page(),start=wallet.indexOf('<form className="stock-send"');return wallet.slice(start,wallet.indexOf('</form>',start));};
+const ADDRESS='tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x';
+const quote=(o:Partial<{railId:string;amount:number;fee:number;total:number;meta:Record<string,unknown>}>={})=>({railId:'shielded-withdraw',amount:1000,fee:0,total:1000,...o});
+const view=(props:Partial<Parameters<typeof SendReview>[0]>={})=>renderToStaticMarkup(createElement(SendReview,{review:paymentReview(quote(),{to:ADDRESS}),onSend:()=>{},onEdit:()=>{},onReviewAgain:()=>{},...props}));
+const rows=(html:string)=>[...html.matchAll(/<dt>([^<]+)<\/dt>/g)].map(m=>m[1]);
+const field=(type:number,bytes:Uint8Array)=>{const words=bech32.toWords(bytes);return [type,words.length>>5,words.length&31,...words];};
+const invoiceWith=(memo:string)=>bech32.encode('lntbs21u',[...Array(7).fill(0),...field(1,new Uint8Array(32).fill(1)),...field(13,new TextEncoder().encode(memo)),...Array(104).fill(0)],false);
+
+test('compose can never send: its only handlers ask for a review, edit fields, scan, paste, pick, combine, Max or mint a link',()=>{
+ const form=compose();
+ assert.ok(form.length>0);
+ assert.ok(form.startsWith('<form className="stock-send" onSubmit={e=>{e.preventDefault();getQuote();}}>'),'Enter and the primary button only ask for a quote');
+ assert.doesNotMatch(form,/submit\(|quotes\.send|quote\.send/);
+ const handlers=[...form.matchAll(/on(?:Click|Submit)=\{/g)].map(m=>{let depth=1,at=m.index+m[0].length;const from=at;while(depth)depth+=form[at]==='{'?1:form[at]==='}'?-1:0,at++;return form.slice(from,at-1);});
+ const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>void run\(\(\)=>wallet!\.merge\(sendField,3\),'Merging two notes'\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>void mintLink\(\)$/];
+ for(const handler of handlers)assert.ok(allowed.some(rule=>rule.test(handler)),`unexpected handler in compose: ${handler}`);
+ assert.equal(handlers.length,allowed.length,'every allowed handler is present once');
+});
+
+test('the review step has no editable field and only buttons that do not submit a form',()=>{
+ for(const html of [view(),view({expired:'This quote expired. Get a new one.'}),view({busy:true})]){
+  assert.doesNotMatch(html,/<(input|select|textarea|form)\b/);
+  assert.equal(html.match(/<button /g)?.length,html.match(/<button type="button"/g)?.length);
+ }
+ const wallet=page();
+ assert.deepEqual(wallet.match(/[^.\w]submit\b.{0,3}/g),[' submit=()','{submit} o'],'submit is defined once and reached from one place');
+ assert.match(wallet,/<SendReview [^>]*onSend=\{submit\}/,'and that is the review\'s Send');
+});
+
+test('the review lists what is paid, to whom and how, each row only when it applies',()=>{
+ const plain=view();
+ assert.deepEqual(rows(plain),['You send','To','Fee','Total','Route']);
+ assert.ok(plain.includes('<h3 tabindex="-1">Review payment</h3>'));
+ assert.ok(plain.includes('<dt>Fee</dt><dd>None</dd>'));
+ assert.ok(plain.includes('<dt>Total</dt><dd>1,000 sats</dd>'));
+ assert.ok(plain.includes('<dt>Route</dt><dd><b>Withdraw from the pool</b><small>The amount and the destination become public.</small></dd>'),'the route\'s own sentence, unchanged');
+ assert.ok(plain.includes(`<dt>To</dt><dd><code>${ADDRESS}</code></dd>`),'the recipient in full, never shortened');
+ assert.ok(plain.includes('>Send 1,000 sats</button>'));
+ const named=view({review:paymentReview(quote({fee:12,total:1012}),{to:` ${ADDRESS} `,name:'Alice'})});
+ assert.ok(named.includes(`<dt>To</dt><dd><b>Alice</b><code>${ADDRESS}</code></dd>`));
+ assert.ok(named.includes('<dt>Fee</dt><dd>12 sats</dd><dt>Total</dt><dd>1,012 sats</dd>'));
+ const at=1_900_000_000,expiring=view({review:paymentReview(quote({meta:{expiresAt:at}}),{to:ADDRESS})});
+ assert.deepEqual(rows(expiring),['You send','To','Fee','Total','Valid until','Route']);
+ assert.ok(expiring.includes(`<dt>Valid until</dt><dd>${new Date(at*1000).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</dd>`));
+ const asset=view({review:paymentReview(quote({amount:330,total:330}),{to:ADDRESS,asset:'1.5 USDT'})});
+ assert.ok(asset.includes('<dt>You send</dt><dd>1.5 USDT with 330 sats</dd>'));
+ assert.ok(asset.includes('>Send 1.5 USDT</button>'));
+ assert.ok(view({review:paymentReview(quote({amount:0,total:0}),{to:'shrol21x',asset:'1.5 USDT'})}).includes('<dt>You send</dt><dd>1.5 USDT</dd>'),'no sats claimed when none go');
+});
+
+test('an invoice shows its own amount, its memo and itself in full',()=>{
+ const bolt11=invoiceWith('Two coffees'),html=view({review:paymentReview(quote({railId:'lightning',amount:2100,fee:21,total:2121}),{to:'lightning:'+bolt11})});
+ assert.deepEqual(rows(html),['You send','To','Memo','Fee','Total','Route']);
+ assert.ok(html.includes('<dt>You send</dt><dd>2,100 sats</dd>'));
+ assert.ok(html.includes('<dt>Memo</dt><dd>Two coffees</dd>'));
+ assert.ok(html.includes(`<code>lightning:${bolt11}</code>`));
+ assert.ok(!view({review:paymentReview(quote({railId:'lightning'}),{to:'someone@example.com'})}).includes('<dt>Memo</dt>'),'a Lightning address has no memo row');
+});
+
+test('an expired quote offers Review again and never Send',()=>{
+ let again=0;
+ const html=view({expired:'This quote expired. Get a new one.',onReviewAgain:()=>{again++;}});
+ assert.ok(html.includes('<p class="stock-blocked" role="alert">This quote expired. Get a new one.</p>'));
+ assert.ok(html.includes('>Review again</button>'));
+ assert.doesNotMatch(html,/>Send /);
+ const live=page();
+ assert.match(live,/onReviewAgain=\{getQuote\}/);
+});
+
+test('Send is disabled with the old guards and spins while the payment is prepared; Edit keeps every field',()=>{
+ assert.match(view({sendDisabled:true}),/<button type="button" class="stock-primary" disabled="">Send 1,000 sats<\/button>/);
+ const busy=view({busy:true});
+ assert.ok(busy.includes('aria-busy="true"')&&busy.includes('Preparing…'));
+ assert.match(busy,/<button type="button" class="stock-ghost" disabled="">Edit<\/button>/);
+ const wallet=page();
+ assert.match(wallet,/sendDisabled=\{busy\|\|restoring\.current\|\|!synced\|\|quoting\|\|!to\.trim\(\)\|\|\(!amount&&!isInvoice\(to\)\)\|\|sendBlocked\|\|!!recipientError\|\|!!carrierError\}/,'the old confirm\'s guards');
+ const edit=/const editPayment=\(\)=>\{([^\n]*?)\};/.exec(wallet)?.[1]??'';
+ assert.ok(edit.includes('quotes.clear()')&&edit.includes('amountNode.current?.focus()'));
+ assert.doesNotMatch(edit,/set(To|Amount|AssetId|WithSats)\(/,'no field is touched');
+});
+
+test('Max fills the largest amount the form says can be sent, and only when there is one',()=>{
+ const max=(o:Partial<Parameters<typeof sendMax>[0]>={})=>sendMax({synced:true,maxSend:1_234_567n,decimals:0,to:'',...o});
+ assert.equal(max(),'1234567');
+ assert.equal(sendAmount(max()!),1_234_567n,'it reads back as the same sats');
+ assert.equal(max({asset:{assetId:'a',shielded:5n,unshielded:9n},maxSend:1_250_000n,decimals:6}),'1.25','an asset in the pool: its private limit');
+ assert.equal(parseAssetAmount(max({asset:{assetId:'a',shielded:5n,unshielded:9n},maxSend:1_250_000n,decimals:6})!,6),1_250_000n);
+ assert.equal(max({asset:{assetId:'a',shielded:0n,unshielded:2_500_000n},maxSend:0n,decimals:6}),'2.5','an asset only on Arkade: the unshielded figure');
+ assert.equal(max({maxSend:0n}),undefined);
+ assert.equal(max({asset:{assetId:'a',shielded:0n,unshielded:0n},maxSend:0n}),undefined);
+ assert.equal(max({synced:false}),undefined);
+ assert.equal(max({to:invoiceWith('x')}),undefined,'an invoice with its own amount');
+ assert.equal(max({to:'lntbs1pfoo'}),'1234567','an invoice without an amount still takes one');
+ const form=compose();
+ assert.ok(form.includes('<div className="stock-amount">{maxText&&<button type="button" className="stock-textlink stock-max" onClick={()=>setAmount(maxText!)}>Max</button>}'));
+ assert.ok(form.indexOf('stock-max')<form.indexOf('<label>Amount'),'outside the label, so the field keeps its name');
+});
+
+test('the compose words: Review, Checking…, Send as a link, and the payment service sentence',()=>{
+ const form=compose();
+ assert.ok(form.includes(`{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Checking…'}</>:'Review'}`));
+ assert.doesNotMatch(form,/Get quote|Getting quote|Create a claim link/);
+ assert.ok(form.includes('onClick={()=>void mintLink()}>Send as a link</button>'));
+ assert.ok(form.includes('<p className="stock-muted">Review contacts the payment service for Lightning invoices and addresses.'));
+ assert.ok(form.includes('<summary>Where each kind of payment goes</summary>'));
+});
+
+test('an expired quote stays readable as expired, while read, confirm and send behave as before',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+ let renders=0,clock=0;
+ const quotes=pageQuotes(()=>{renders++;},()=>clock),context={wallet:{},revision:0,key:'k'};
+ const expiring={...quote(),meta:{expiresAt:5},send:async()=>({})} as never;
+ quotes.load(context,async()=>expiring);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(quotes.read(context).expired,undefined);
+ t.mock.timers.tick(5_000);
+ const read=quotes.read(context);
+ assert.deepEqual([read.quote,read.error,read.expired],[undefined,'This quote expired. Get a new one.',expiring]);
+ clock=10_000;assert.equal(quotes.confirmable(context),false);
+ await assert.rejects(quotes.send(context,expiring),/The payment changed/);
+});

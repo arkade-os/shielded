@@ -431,19 +431,19 @@ type QuoteContext={wallet:object;revision:number;key:string};
 // ponytail: a timing guard until Send gets a separate review step
 export const QUOTE_SETTLE_MS=500;
 export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now()){
- let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number}|undefined;
+ let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number;expired?:RouteQuote}|undefined;
  const matches=(a:QuoteContext,b:QuoteContext)=>a.wallet===b.wallet&&a.revision===b.revision&&a.key===b.key;
  let expiry:ReturnType<typeof setTimeout>|undefined;const clear=()=>{generation++;selected=undefined;clearTimeout(expiry);};
  return {
   clear,
   invalidate(context:QuoteContext){if(selected&&!matches(selected.context,context))clear();},
-  read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean}{return selected&&matches(selected.context,context)?selected:{};},
+  read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean;expired?:RouteQuote}{return selected&&matches(selected.context,context)?selected:{};},
   confirmable(context:QuoteContext){return !!selected?.quote&&matches(selected.context,context)&&now()-selected.at!>=QUOTE_SETTLE_MS;},
   load(context:QuoteContext,route:()=>Promise<RouteQuote>){
    const mine=++generation;clearTimeout(expiry);selected={context,pending:true};render();
    void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote,at:now()};render();
     const expires=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,wait=expires===undefined?NaN:expires*1000-Date.now();
-    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'This quote expired. Get a new one.'};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
+    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'This quote expired. Get a new one.',expired:quote};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
    return()=>{if(mine===generation)clear();};
   },
   async send(context:QuoteContext,quote:RouteQuote){
