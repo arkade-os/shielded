@@ -50,7 +50,7 @@ import {bindPullToRefresh,bindSheetBack,bindSheetGestures,bindSwipeGesture,type 
 import NativeAbout from './NativeAbout.tsx';
 import {WalletBrand} from './WalletHeaderActions.tsx';
 import WalletSettings from './WalletSettings.tsx';
-import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu,clearNeedsBackup,type WalletSecurityView} from './WalletSecurityMenu.tsx';
+import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu,wordBackupOffered,clearNeedsBackup,type WalletSecurityView} from './WalletSecurityMenu.tsx';
 import {isNativeHost,nativeClaimFetch,nativeNetwork,nativeOperationFetch,nativeSessionFetch,nativeSessionGuard,nativeSwapConfig,nativeWalletProviders} from '../../src/native/index.ts';
 import {loadWalletPoseidon} from './wallet-crypto.ts';
 import {forceReleaseNativeJournal,pendingPoolNullifiers,pendingPoolOutpoints,reconcileNativeJournal} from '../../src/native/mutations.ts';
@@ -120,7 +120,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const [startupStage,setStartupStage]=useState('Preparing your private wallet');
  const [initialPool,setInitialPool]=useState<RollupPoolStatus>();
  const [secret,setSecret]=useState(()=>storage.getItem(SECRET)??''),[lockName]=useState(()=>!nativeHost&&revealSource(storage)==='locked'?passkeyUserName(Number(storage.getItem(CREATED))):''),[early,setEarly]=useState<{secret:string;address:string;ark?:string}>(),[backedUp,setBackedUp]=useState(()=>storage.getItem(BACKED_UP)==='1'),[reveal,setReveal]=useState(false),[phraseSeen,setPhraseSeen]=useState(false),[restore,setRestore]=useState('');
- const [prf,setPrf]=useState<'yes'|'no'|'unknown'>(),[passkeyOff,setPasskeyOff]=useState(false),[fallbackName,setFallbackName]=useState(''),fallback=useRef<PasskeyFallback|undefined>(undefined),[passkeyPhrase,setPasskeyPhrase]=useState(setupPhrase??''),[revealError,setRevealError]=useState(''),revealing=useRef(false);
+ const [prf,setPrf]=useState<'yes'|'no'|'unknown'>(),[passkeyOff,setPasskeyOff]=useState(false),[fallbackName,setFallbackName]=useState(''),fallback=useRef<PasskeyFallback|undefined>(undefined),[passkeyPhrase,setPasskeyPhrase]=useState(setupPhrase??''),[revealError,setRevealError]=useState(''),revealing=useRef(false),[wordBackup,setWordBackup]=useState(false);
  const phrasePrompt=useRef(createPasskeyRevealOwner()),phraseForeground=useRef(!document.hidden),phraseActive=useRef(true),phraseCurrent=useRef(true);
  // Committed state, never a discarded render, and a layout effect because the reveal reads it in the same tick a click or a publish arrives.
  useLayoutEffect(()=>{phraseCurrent.current=!suspended&&viewActive&&!hidden;},[suspended,viewActive,hidden]);
@@ -721,7 +721,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(pageVisible&&!was){if(syncRef.current)void syncRef.current().catch(()=>{});else pendingForeground.current=true;}
  },[pageVisible]);
  const source=useMemo(()=>secret?revealSource(storage):undefined,[secret,storage]),nativeLock=useMemo(()=>nativeHost&&secret?nativeLockOf(storage):undefined,[nativeHost,secret,storage]),phraseWords=useMemo(()=>(nativeLock??(source==='locked'?lockedRecordOf(storage):source&&passkeyRecordOf(storage)))?.words??24,[secret,source,storage,nativeLock]);
- const phrase=phraseWords===12?passkeyPhrase:source==='locked'||nativeLock?passkeyPhrase:secret?recoveryPhraseOf(secret):'',created=Number(storage.getItem(CREATED))||0;
+ const phrase=wordBackup&&secret?recoveryPhraseOf(secret):phraseWords===12?passkeyPhrase:source==='locked'||nativeLock?passkeyPhrase:secret?recoveryPhraseOf(secret):'',created=Number(storage.getItem(CREATED))||0;
  useEffect(()=>{if(!reveal&&backedUp)setPasskeyPhrase('');},[reveal,backedUp]);
  useEffect(()=>{if(reveal)setPhraseSeen(true);},[reveal]);
  const showPhrase=()=>{
@@ -818,6 +818,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const openSettings=(view?:WalletSecurityView)=>{if(view)openSecurity(view);else leaveSecurity();setSettingsOpen(true);};
  const phraseSaved=()=>{storage.setItem(BACKED_UP,'1');setBackedUp(true);leaveSecurity();setPhraseChecked(true);};
  useEffect(()=>{if(!settingsOpen||securityView)setPhraseChecked(false);},[settingsOpen,securityView]);
+ useEffect(()=>{if(securityView!=='phrase')setWordBackup(false);},[securityView]);
  useEffect(()=>{if(settingsOpen&&viewActive&&!suspended)return bindSheetBack(window,closeSettings,'shieldedSettings');},[settingsOpen,viewActive,suspended,closeSettings]);
  const clearWallet=async()=>{
   if(!onClearWallet)throw new Error('This host cannot clear its wallet data.');
@@ -983,7 +984,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  {settingsOpen&&viewActive&&!suspended&&!hidden&&<WalletSettings view={securityView} onBack={leaveSecurity} onClose={closeSettings} menu={<WalletSecurityMenu canReveal={true} unsaved={!backedUp&&!!secret} saved={phraseChecked}settled={settled} ready={ready} contacts={contacts.length} balanceHidden={balanceHidden} onBalanceHidden={toggleBalance} native={nativeHost} canClear={!!onClearWallet} onOpen={openSecurity} onAbout={()=>{closeSettings();setAboutOpen(true);}} onAboutLink={e=>{if(e.button!==0||e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!history.state?.shieldedSettings)return;e.preventDefault();location.replace('/');}}/>}>
     {securityView==='contacts'&&<ContactsCard storage={storage} contacts={contacts} recents={recents} recentsOn={recentsEnabled} onChange={()=>setContactsRevision(n=>n+1)}/>}
     {securityView==='network'&&<p className="stock-muted">{NETWORK_NOTE}</p>}
-     {securityView==='phrase'&&<WalletPhrasePanel words={phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={()=>setReveal(false)} onSaved={backedUp?undefined:phraseSaved}/>}
+     {securityView==='phrase'&&<WalletPhrasePanel words={wordBackup?24:phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={()=>setReveal(false)} onSaved={backedUp?undefined:phraseSaved} backup={wordBackup} onBackup={wordBackupOffered(revealError,source,!!nativeLock)?()=>{setRevealError('');setWordBackup(true);}:undefined}/>}
      {securityView==='viewing'&&<>{wallet?<><section className="stock-security-key"><h4>View key · read only</h4>{showView?<><Copyable value={wallet.viewKey()}/><p className="stock-muted">Shows every payment this wallet receives, for an auditor or a second device. It cannot spend and cannot see which notes were spent. <a className="stock-txlink" href={`/watch#${wallet.viewKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={()=>setShowView(true)}>Show view key</button>}</section>
        <section className="stock-security-key"><h4>Full viewing key · sees spends</h4>{showFull?<><Copyable value={wallet.fullViewingKey()}/><p className="stock-muted">Shows every note this wallet received and which ones it spent, so also how much each payment out sent, forever. It cannot spend and cannot freeze your notes. <a className="stock-txlink" href={`/watch#${wallet.fullViewingKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={()=>setShowFull(true)}>Show full viewing key</button>}</section></>:<p className="stock-muted">Viewing access is available when the wallet is ready.</p>}</>}
       {securityView==='clear'&&<><p className="stock-blocked"><strong>This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.</strong> If you have not saved the recovery phrase, you will not be able to recover these funds here.</p>

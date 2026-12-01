@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {Children,createElement,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {WalletBackupCard,WalletPhrase,WalletPhraseCheck,WalletPhrasePanel,WalletSecurityMenu,checkPositions,wrongAnswers} from '../app/src/WalletSecurityMenu.tsx';
+import {WalletBackupCard,WalletPhrase,WalletPhraseCheck,WalletPhrasePanel,WalletSecurityMenu,checkPositions,wordBackupOffered,wrongAnswers} from '../app/src/WalletSecurityMenu.tsx';
 
 const PHRASE='abandon ability able about above absent absorb abstract absurd abuse access accident';
 const panel=(props:Partial<Parameters<typeof WalletPhrasePanel>[0]>={})=>renderToStaticMarkup(createElement(WalletPhrasePanel,{words:12,secret:true,reveal:false,phrase:PHRASE,error:'',created:0,onReveal:()=>{},onHide:()=>{},...props}));
@@ -114,5 +114,29 @@ test('a browser with no secret says so and offers nothing to reveal',()=>{
 });
 
 test('the Settings phrase view is the panel, wired to the reveal state every hiding path clears',()=>{
- assert.ok(page().includes("{securityView==='phrase'&&<WalletPhrasePanel words={phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={()=>setReveal(false)}"));
+ assert.ok(page().includes("{securityView==='phrase'&&<WalletPhrasePanel words={wordBackup?24:phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={()=>setReveal(false)}"));
+});
+
+const BACKUP_LINE='These 24 words are another way of writing this same wallet. They restore it without the passkey.';
+test('a failed passkey reveal of a 12-word passkey wallet offers a 24-word backup, and nothing else does (G-01)',()=>{
+ assert.equal(wordBackupOffered('passkey failed','passkey',false),true);
+ assert.equal(wordBackupOffered('','passkey',false),false,'no failure');
+ for(const source of ['secret','locked',undefined] as const)assert.equal(wordBackupOffered('failed',source,false),false,String(source));
+ assert.equal(wordBackupOffered('failed','passkey',true),false,'a device lock holds the words; the secret must not sidestep it');
+ const offered=panel({error:'That passkey does not open this wallet.',onBackup:()=>{}});
+ assert.ok(offered.includes(`role="alert">That passkey does not open this wallet.</p><p class="stock-muted">${BACKUP_LINE}</p><button type="button" class="stock-ghost">Show a 24-word backup instead</button>`));
+ assert.doesNotMatch(panel({onBackup:()=>{}}),/24-word backup/,'only after a failure');
+ assert.doesNotMatch(panel({error:'failed'}),/24-word backup/,'only where the caller offers it');
+});
+
+test('the 24-word backup sits under the same cover, Hide, copy and check rules',()=>{
+ const covered=panel({words:24,backup:true});
+ assert.ok(covered.includes(BACKUP_LINE));assert.match(covered,/These 24 words restore/);assert.match(covered,/>Reveal recovery phrase</);assert.doesNotMatch(covered,/<ol/);
+ const shown=panel({words:24,backup:true,reveal:true,phrase:PHRASE+' '+PHRASE,onSaved:()=>{}});
+ assert.equal(shown.match(/<li>/g)?.length,24);assert.match(shown,/>Hide</);assert.match(shown,/>Copy instead</);assert.match(shown,/written it down/);
+ const wallet=page();
+ assert.ok(wallet.includes('const phrase=wordBackup&&secret?recoveryPhraseOf(secret):phraseWords===12?passkeyPhrase:'));
+ assert.ok(wallet.includes('words={wordBackup?24:phraseWords}'));
+ assert.ok(wallet.includes("backup={wordBackup} onBackup={wordBackupOffered(revealError,source,!!nativeLock)?()=>{setRevealError('');setWordBackup(true);}:undefined}"));
+ assert.ok(wallet.includes("useEffect(()=>{if(securityView!=='phrase')setWordBackup(false);},[securityView]);"));
 });

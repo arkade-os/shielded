@@ -53,11 +53,16 @@ export function WalletPhraseCheck({positions,wrong=[],onCheck,onShowAgain}:{posi
  </form>;
 }
 
+/** Only a plain 12-word passkey wallet: a handle or device lock is what guards those words, and the secret in memory must not sidestep it. */
+export const wordBackupOffered=(error:string,source:'locked'|'passkey'|'secret'|undefined,deviceLock:boolean)=>!!error&&source==='passkey'&&!deviceLock;
+const BACKUP_LINE='These 24 words are another way of writing this same wallet. They restore it without the passkey.';
+
 /** The words exist in the page only while `reveal` holds, which every hiding path clears. */
-export function WalletPhrasePanel({words,secret,reveal,phrase,error,created,onReveal,onHide,onSaved}:{words:number;secret:boolean;reveal:boolean;phrase:string;error:string;created:number;onReveal:()=>void;onHide:()=>void;onSaved?:()=>void}){
+export function WalletPhrasePanel({words,secret,reveal,phrase,error,created,backup=false,onReveal,onHide,onSaved,onBackup}:{words:number;secret:boolean;reveal:boolean;phrase:string;error:string;created:number;backup?:boolean;onReveal:()=>void;onHide:()=>void;onSaved?:()=>void;onBackup?:()=>void}){
  return <><p className="stock-muted">These {words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds. Keep this browser&apos;s data while Lightning swaps or payouts are pending: the phrase alone does not restore every outstanding swap. A fresh browser recovers your Lightning address on its own; direct swaps also need their stored recovery records.</p>
-  {secret?(reveal?<WalletPhrase phrase={phrase} onHide={onHide} onSaved={onSaved}/>:<div className="stock-phrase-cover"><p>Make sure no one can see your screen.</p><button type="button" className="stock-ghost" onClick={onReveal}>Reveal recovery phrase</button></div>):<p className="stock-muted">No recovery phrase is available in this browser.</p>}
+  {secret?(reveal?<WalletPhrase phrase={phrase} onHide={onHide} onSaved={onSaved}/>:<div className="stock-phrase-cover">{backup&&<p className="stock-muted">{BACKUP_LINE}</p>}<p>Make sure no one can see your screen.</p><button type="button" className="stock-ghost" onClick={onReveal}>Reveal recovery phrase</button></div>):<p className="stock-muted">No recovery phrase is available in this browser.</p>}
   {error&&<p className="stock-blocked" role="alert">{error}</p>}
+  {error&&onBackup&&<><p className="stock-muted">{BACKUP_LINE}</p><button type="button" className="stock-ghost" onClick={onBackup}>Show a 24-word backup instead</button></>}
   {secret&&<WalletCreatedNotice created={created}/>}</>;
 }
 
