@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -81,6 +81,35 @@ test('documents, built files, the worker and API answers all carry the security 
   const response=await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`);
   assert.equal(response.status,200,path);
   assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name=>[name,response.headers.get(name)])),expected,path);
+ }
+});
+
+const pixels=(file:string)=>{const png=readFileSync(file);return `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`;};
+test('the page names its share card, icons and manifest, each a file under app/public, so Vite copies it beside the bundle and the app cache never lists it',()=>{
+ const html=readFileSync('app/index.html','utf8'),tag=(pattern:RegExp)=>pattern.exec(html)?.[1];
+ const description=tag(/<meta name="description" content="([^"]+)"/),theme=tag(/<meta name="theme-color" content="([^"]+)"/);
+ assert.deepEqual([tag(/<meta property="og:title" content="([^"]+)"/),tag(/<meta property="og:description" content="([^"]+)"/),tag(/<meta property="og:type" content="([^"]+)"/),tag(/<meta property="og:image" content="([^"]+)"/),tag(/<meta name="twitter:card" content="([^"]+)"/)],['Shielded',description,'website','/social-card.png','summary_large_image']);
+ assert.deepEqual([tag(/<link rel="apple-touch-icon" href="([^"]+)"/),tag(/<link rel="manifest" href="([^"]+)"/),tag(/<link rel="icon" type="image\/png" sizes="192x192" href="([^"]+)"/)],['/apple-touch-icon.png','/manifest.webmanifest','/icon-192.png']);
+ assert.ok(html.indexOf('type="image/png"')<html.indexOf('type="image/svg+xml"'),'the SVG stays the later, preferred icon');
+ for(const [,file] of html.matchAll(/(?:href|content)="(\/[^"]+\.(?:png|webmanifest))"/g))assert.ok(existsSync(`app/public${file}`),file!);
+ const manifest=JSON.parse(readFileSync('app/public/manifest.webmanifest','utf8'));
+ assert.deepEqual([manifest.name,manifest.short_name,manifest.start_url,manifest.display,manifest.theme_color,manifest.background_color],['Shielded','Shielded','/wallet','browser',theme,theme],'not an installable standalone app: iOS would give it storage apart from Safari\'s');
+ assert.deepEqual(manifest.icons.map((icon:{src:string;sizes:string;purpose?:string})=>[icon.sizes,icon.purpose??'any',pixels(`app/public${icon.src}`)]),[['192x192','any','192x192'],['512x512','any','512x512'],['512x512','maskable','512x512']]);
+ assert.equal(pixels('app/public/social-card.png'),'1200x630');assert.equal(pixels('app/public/apple-touch-icon.png'),'180x180');
+ for(const file of readdirSync('app/public').filter(name=>name.endsWith('.png')))assert.ok(statSync(`app/public/${file}`).size<150_000,file);
+ assert.doesNotMatch(readFileSync('app/vite.config.ts','utf8'),/publicDir/,'app/public is Vite\'s default public dir, copied outside the bundle appCacheManifest reads');
+});
+
+test('the manifest and icons are served with the security headers, their types and revalidation',async t=>{
+ const web=mkdtempSync(join(tmpdir(),'shielded-web-')),data=mkdtempSync(join(tmpdir(),'shielded-data-')),app=express();
+ for(const file of ['manifest.webmanifest','icon-192.png','social-card.png'])writeFileSync(join(web,file),readFileSync(`app/public/${file}`));
+ app.use(securityHeadersMiddleware);serveWeb(app,web,data);
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+ t.after(()=>{server.close();rmSync(web,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});});
+ for(const [file,type] of [['manifest.webmanifest','application/manifest+json'],['icon-192.png','image/png'],['social-card.png','image/png']]){
+  const response=await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/${file}`);
+  assert.deepEqual([response.status,response.headers.get('content-type')?.split(';')[0],response.headers.get('cache-control'),!!response.headers.get('etag')],[200,type,'public, max-age=0',true],file);
+  assert.deepEqual(Object.fromEntries(Object.entries(securityHeaders()).map(([name,value])=>[name,response.headers.get(name)])),securityHeaders(),file);
  }
 });
 
