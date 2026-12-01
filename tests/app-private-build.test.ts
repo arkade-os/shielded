@@ -48,7 +48,8 @@ test('main.tsx imports the app only after the private install has resolved, and 
  assert.equal(main.match(/import\('\.\/(RollupWallet|Disclose)(\.tsx)?'\)/g)?.length,2);
  assert.doesNotMatch(main,/await import\('\.\/(RollupWallet|Disclose)/);
  assert.equal(main.match(/import\('\.\/app(\.tsx)?'\)/g)?.length,1);
- assert.match(main,/const install=__SHIELDED_OHTTP_CONFIG__&&__SHIELDED_NOSTR_GATEWAY__\?\(\)=>import\('\.\/private-install(\.ts)?'\)/,'a ternary on the defines, so an unpinned build folds the transport away');
+ assert.match(main,/const install=__SHIELDED_OHTTP_CONFIG__&&__SHIELDED_NOSTR_GATEWAY__\?\(\)=>codeLoaded\(import\('\.\/private-install(\.ts)?'\)\)\.then\(/,'a ternary on the defines, so an unpinned build folds the transport away; only the download, not the install, reads as a connection problem');
+ assert.match(main,/closed:error=>root\?\.replaceChildren\(closedMessage\(error\)\)/);
 });
 
 test('an early import() of the app is caught in any spelling, not only the one main.tsx uses',()=>{
@@ -137,7 +138,7 @@ test('a private wallet offers no Bitcoin or renewal action its transport cannot 
  assert.match(wallet,/expiring>0&&\(batchStreams\?<button[^\n]*?>Renew expiring sats<\/button>:/);
  assert.match(wallet,/^import \{PRIVATE_FLAG\} from '\.\/private-boot(\.ts)?';$/m);
  assert.ok(wallet.includes('turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address.'));
- assert.ok(read('app/src/main.tsx').includes("To turn private networking off, remove ${PRIVATE_FLAG} from this site's local storage, then open this page again without ?private=1 in its address."),'a link with ?private=1 sets the flag again on reload');
+ assert.ok(read('app/src/private-boot.ts').includes("To turn private networking off, remove ${PRIVATE_FLAG} from this site's local storage, then open this page again without ?private=1 in its address."),'a link with ?private=1 sets the flag again on reload');
 });
 
 const TICK_EFFECT=/useEffect\(\(\)=>\{\s*if\(!wallet\|\|!nativeHost&&!PRIVATE\)return;([\s\S]*?)\},\[([^\]]*)\]\);/;

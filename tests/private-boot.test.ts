@@ -4,7 +4,7 @@ import {NOSTR_RELAYS} from '../packages/protocol/src/nostr-carrier.ts';
 import {generateOhttpKey} from '../src/rollup/ohttp-keys.ts';
 import {isPrivateFetch} from '../src/shielded/network-privacy.ts';
 import {privateTransport,type PrivateTransport} from '../src/shielded/private-transport.ts';
-import {PRIVATE_FLAG,bootInOrder,bootPrivate,privateFlag} from '../app/src/private-boot.ts';
+import {PRIVATE_FLAG,bootInOrder,bootPrivate,closedMessage,codeLoaded,privateFlag} from '../app/src/private-boot.ts';
 import {bootPrivateTransport} from '../app/src/private-install.ts';
 
 const PAGE='http://127.0.0.1:5173',POOL='https://shielded.mutinynet.arkade.sh';
@@ -120,4 +120,16 @@ test('an app that fails to load reports the crash and rethrows',async()=>{
  const s=steps(undefined,()=>Promise.reject(new Error('app chunk failed')));
  await assert.rejects(bootInOrder(()=>undefined,s),/^Error: app chunk failed$/);
  assert.deepEqual(s.log,['screen','app','crashed Error: app chunk failed']);
+});
+
+test('transport code that fails to download reads as a connection problem, with the original error as its cause',async()=>{
+ const cause=new TypeError('Failed to fetch dynamically imported module: https://example/assets/private-install-1.js'),error=await codeLoaded(Promise.reject(cause)).catch((failure:unknown)=>failure as Error);
+ assert.equal(error.cause,cause);
+ assert.equal(closedMessage(error),"Private networking could not start, so the wallet stays closed: its code did not load. Check your connection and reload this page. To turn private networking off, remove shielded-private-transport-v1 from this site's local storage, then open this page again without ?private=1 in its address.");
+ assert.equal(await codeLoaded(Promise.resolve(1)),1);
+});
+
+test('an install that fails after its code loaded keeps its own reason',async()=>{
+ await assert.rejects(codeLoaded(Promise.resolve()).then(()=>{throw new Error('the pinned config does not decode');}),/^Error: the pinned config does not decode$/);
+ assert.equal(closedMessage(new Error('this build has no private gateway pinned.')),"Private networking could not start, so the wallet stays closed: this build has no private gateway pinned. To turn private networking off, remove shielded-private-transport-v1 from this site's local storage, then open this page again without ?private=1 in its address.");
 });

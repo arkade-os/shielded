@@ -28,3 +28,8 @@ export async function bootInOrder(gate:()=>unknown,{closed,screen,app,crashed}:{
  void screen?.()?.catch(()=>{});
  try{await app();}catch(error){crashed(error);throw error;}
 }
+
+export const closedMessage=(error:unknown)=>`Private networking could not start, so the wallet stays closed: ${String(error instanceof Error?error.message:error).replace(/\.$/,'')}. To turn private networking off, remove ${PRIVATE_FLAG} from this site's local storage, then open this page again without ?private=1 in its address.`;
+
+/** Only a failed download, most likely a dropped connection, reads as one; an error while installing keeps its own reason. */
+export const codeLoaded=<T>(loading:Promise<T>):Promise<T>=>loading.catch((cause:unknown)=>{throw new Error('its code did not load. Check your connection and reload this page',{cause});});
