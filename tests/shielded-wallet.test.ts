@@ -1274,13 +1274,13 @@ let directOrigins=0;
 /** A funded wallet on a real default-mode poolApiOf: `post` answers each attempt at POST /spends (undefined: its answer is lost), `read` each GET of that id. */
 async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response,mode?:'native'|'sealed'){
  const wallet=await open();clearTimeout((wallet as any).timer);
- const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,body:undefined as EpochSpendBody|undefined};
+ const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,ids:new Set<string>(),read:new Set<string>(),body:undefined as EpochSpendBody|undefined};
  const land=()=>{pool.land('spend',[fromBody(seen.body!)]);return pool.records.at(-1)!.txid!;};
  const raw=(async(url:string,init?:RequestInit)=>{
   const {pathname,search}=new URL(url),path=pathname.replace('/api/rollup','');
-  if(path==='/spends'){seen.body??=JSON.parse(String(init!.body));const answer=await post(++seen.posts);seen.postedAt=Date.now();if(!answer)throw new TypeError('Failed to fetch');return answer;}
+  if(path==='/spends'){seen.body=JSON.parse(String(init!.body));seen.ids.add(seen.body!.id);const answer=await post(++seen.posts);seen.postedAt=Date.now();if(!answer)throw new TypeError('Failed to fetch');return answer;}
   if(path.endsWith('/sign')){seen.signs++;return Response.json({});}
-  if(path===`/spends/${seen.body?.id}`)return read(++seen.reads,land);
+  if(path===`/spends/${seen.body?.id}`){seen.read.add(seen.body!.id);return read(++seen.reads,land);}
   return up(path+search);
  }) as typeof fetch;
  wallet.api=poolApiOf(`https://direct-${++directOrigins}.test`,mode?markPrivateFetch(mode==='sealed'?markSealedFetch(raw):raw):raw);if(mode==='sealed')(wallet as any).sealedTransport=true;
@@ -1361,8 +1361,39 @@ test('an admission limit as the first answer fails at once, releases the notes a
  }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
+const poolBusy=()=>Response.json({error:'The pool is busy checking other spends; try again in a moment.'},{status:503});
+const staleAnchor=()=>Response.json({error:'Rebuild against the current root.',code:'stale-anchor'},{status:400});
+test('a stale anchor after the pool said it was busy is rebuilt at once, as no copy was admitted',async t=>{
+ const {wallet,seen,until}=await directPool(t,attempt=>attempt===1?poolBusy():attempt===2?staleAnchor():Response.json({status:'pending'},{status:202}),(_,land)=>Response.json({status:'included',txid:land()}));
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>handle.status!=='pending');const [first]=seen.ids;
+  assert.deepEqual([await done,seen.posts,seen.ids.size,seen.read.has(first!)],[undefined,3,2,false]);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+test("five busy answers fail at once in the pool's own words, release the notes and never read the id",async t=>{
+ const {wallet,seen,until}=await directPool(t,poolBusy,unknownSpend);
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>handle.status!=='pending');await flush();
+  assert.deepEqual([(await done)?.message,seen.posts,seen.reads,wallet.inFlight.size],['The pool is busy checking other spends; try again in a moment.',5,0,0]);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+test('a lost copy, then busy, then the admission limit is resolved by its id',async t=>{
+ let landed=false;const {wallet,seen,until}=await directPool(t,attempt=>attempt===1?undefined:attempt===2?poolBusy():admissionLimit(),(_,land)=>Response.json(landed?{status:'included',txid:land()}:{status:'pending'}));
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>seen.reads>=1||handle.status!=='pending');
+  assert.deepEqual([seen.posts,handle.status,wallet.inFlight.size],[5,'pending',1]);
+  landed=true;await until(()=>handle.status!=='pending');
+  assert.equal(await done,undefined);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
 test('in native and sealed modes a lost POST answer and a 404 on its id still fail at once, and stay held',async t=>{
- for(const mode of ['native','sealed'] as const)for(const [post,error] of [[()=>undefined,'Failed to fetch'],[()=>Response.json({status:'pending'},{status:202}),'Unknown spend; it may have expired or the server restarted.']] as const){
+ for(const mode of ['native','sealed'] as const)for(const [post,error] of [[()=>undefined,'Failed to fetch'],[()=>Response.json({status:'pending'},{status:202}),'Unknown spend; it may have expired or the server restarted.'],[poolBusy,'The pool did not answer (503).']] as const){
   const {wallet,seen,until}=await directPool(t,post,unknownSpend,mode);
   try{
    const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);

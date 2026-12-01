@@ -24,7 +24,7 @@ import type {ExitPayout,PrivateLightningService} from './lightning-wallet.ts';
 import type {LightningRepository} from './lightning-repository.ts';
 import {lightningRails} from './lightning.ts';
 import {feeRefused,sameLightningSpendRequest,submitLightningSpend,validateLightningSpend,type LightningSpendRecord,type LightningSpendStore} from './lightning-spend.ts';
-import {DUST,depositFeeFor,pickNote,planFeeOf,poolApiOf,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
+import {DUST,POOL_NOT_ADMITTING,depositFeeFor,pickNote,planFeeOf,poolApiOf,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
 import {SHIELDED_PRIORITY,poolFundedExit,shieldedRail,shieldedWithdrawRail,unshieldedAssetRail} from './rails.ts';
 import type {SentRecord,ShieldedNoteRepository,ShieldedSnapshot} from './repository.ts';
 import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './submit.ts';
@@ -695,7 +695,7 @@ export class ShieldedWallet extends Wallet {
    // The pool refuses a stale anchor before admitting the spend, so it holds nothing; a fee refusal comes on a unit's last member and drops the whole unit.
    const result=await this.api<T>(path,body).finally(()=>{if(id!==undefined)endedAt.set(id,Date.now());}).catch((error:unknown)=>{
     if(id!==undefined){
-     const lost=(error as {lost?:unknown})?.lost===true,settled=!lost&&(rejected(error,'unavailable')||rejected(error,'too-large')||refusedBeforeAdmission(error));
+     const lost=(error as {lost?:unknown})?.lost===true,settled=!lost&&(rejected(error,'unavailable')||rejected(error,'too-large')||refusedBeforeAdmission(error)||direct&&(error as {status?:unknown})?.status===503&&POOL_NOT_ADMITTING.has((error as Error).message));
      if(settled||!lost&&rejected(error,'stale-anchor'))unresolved.delete(id);if(!lost&&rejected(error,'fee-missing'))unresolved.clear();
      // A copy may have been admitted, so its id decides, as for an unreadable 202. Private modes keep failing here: their journal is the authority on an unanswered POST.
      if(direct&&(lost||!settled&&uncertainAnswer(error)))return {} as T;

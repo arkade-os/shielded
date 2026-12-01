@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
 import {test,type TestContext} from 'node:test';
-import {poolApiOf,rollupApi,waitForSpend,type SpendStatus} from '../src/shielded/pool.ts';
+import {readFileSync} from 'node:fs';
+import {POOL_NOT_ADMITTING,poolApiOf,rollupApi,waitForSpend,type SpendStatus} from '../src/shielded/pool.ts';
 import {PRIVATE_SPEND_POLL_MS,PRIVATE_VERDICT_EVERY,markPrivateFetch,markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 
@@ -354,4 +355,31 @@ test('a thrown write is marked lost only when an earlier attempt of it got no re
   const {error}=await pending;
   assert.deepEqual([n,(error as {lost?:boolean}|undefined)?.lost],[answers.length,lost],name);
  }
+});
+
+test("a write's 5xx marks a lost copy unless it is one of the pool's own not-admitting 503s, whose words reach the caller",async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ const BUSY='The pool is busy checking other spends; try again in a moment.',json=(error:string,status=503)=>()=>Response.json({error},{status}),refusal=json('definitive refusal',400),gone=()=>undefined;
+ const html=()=>new Response('<html>Service Unavailable</html>',{status:503,headers:{'content-type':'text/html'}});
+ const cases:[string,(()=>Response|undefined)[],true|undefined,string,number|undefined,boolean?][]=[
+  ['busy, then refused',[json(BUSY),refusal],undefined,'definitive refusal',400],['starting, then refused',[json('The rollup pool is starting.'),refusal],undefined,'definitive refusal',400],
+  ['not open, then refused',[json('The rollup pool is not open yet; read /api/rollup/status.'),refusal],undefined,'definitive refusal',400],
+  ['an HTML 503, then refused',[html,refusal],true,'definitive refusal',400],['another JSON 503, then refused',[json('Something else.'),refusal],true,'definitive refusal',400],
+  ['a 500 in the busy words, then refused',[json(BUSY,500),refusal],true,'definitive refusal',400],
+  ['busy throughout',Array(5).fill(json(BUSY)),undefined,BUSY,503],['lost, then busy',[gone,json(BUSY),json(BUSY),json(BUSY),json(BUSY)],true,BUSY,503],
+  ['a private write answered busy',[json(BUSY)],undefined,'The pool did not answer (503).',503,true]];
+ for(const [name,answers,lost,message,status,priv] of cases){
+  let n=0;
+  const raw=(async()=>{const answer=answers[n++]!();if(!answer)throw new TypeError('Failed to fetch');return answer;}) as typeof fetch;
+  const pending=outcome(rollupApi('/spends',{},priv?markPrivateFetch(raw):raw,1000,`https://not-admitting-${name.replace(/\W+/g,'-')}.test`));
+  let done=false;void pending.then(()=>{done=true;});
+  for(let i=0;!done;i++){assert.ok(i<100,name);await flush();t.mock.timers.tick(1000);}
+  const {error}=await pending as {error:{lost?:boolean;message:string;status?:number}};
+  assert.deepEqual([n,error.lost,error.message,error.status],[answers.length,lost,message,status],name);
+ }
+});
+
+test('every not-admitting 503 the wallet trusts is one the pool sends in those words',()=>{
+ const http=readFileSync(new URL('../src/rollup/http.ts',import.meta.url),'utf8');
+ for(const error of POOL_NOT_ADMITTING)assert.ok(http.includes(`res.status(503).json({error:'${error}'})`),error);
 });

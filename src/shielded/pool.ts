@@ -27,6 +27,8 @@ class PoolRequestError extends Error {
 /** A failed unit wraps the error it failed on, so a code counts anywhere down the cause chain. */
 export const rejected=(error:unknown,code:string):boolean=>typeof error==='object'&&error!==null&&((error as {code?:unknown}).code===code||rejected((error as {cause?:unknown}).cause,code));
 
+/** The pool's own 503s, each sent before admission (src/rollup/http.ts), so a copy answered with one is not in. */
+export const POOL_NOT_ADMITTING=new Set(['The rollup pool is starting.','The rollup pool is not open yet; read /api/rollup/status.','The pool is busy checking other spends; try again in a moment.']);
 /** Retries outages and rate limits; definitive refusals surface at once. */
 export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetch=fetch,pauseMs=1000,origin='',beforeRequest?:()=>void,onSyncProgress?:SyncProgressObserver):Promise<T>{
  const key=new URL(origin||globalThis.location?.origin||'http://localhost').origin;
@@ -50,6 +52,7 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
    response=await fetcher(origin+'/api/rollup'+path,read?{...request,signal:read.signal}:request);
    // An unreadable GET is read again; an admitted POST is not resent (the pool refuses a duplicate id), its caller polls it by id.
    if(response.status<500)json=await response.json().catch((error:unknown)=>{if(response!.ok&&read)throw error;return {};});
+   else if(body!==undefined&&!privateMutation&&response.status===503)json=await response.json().catch(()=>undefined);
   }catch(error){response=undefined;if(privateMutation||attempt>=4||isSealedFetch(fetcher)&&rejected(error,'unavailable'))throw new PoolRequestError(error instanceof Error?error.message:'The pool did not answer (network error).',undefined,{cause:error});}
   finally{clearTimeout(timer);}
   if(response&&response.status<500){
@@ -65,9 +68,10 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   }
   // A sealed 502 (an oversize page or a dead pool) and a sealed unavailable (its three relay attempts spent, caught above) would only repeat, so each gets one try.
   // Only the browser's sealed fetch: a private native fetch is not the gateway, and keeps its retries.
-  if(privateMutation||attempt>=4||response?.status===502&&isSealedFetch(fetcher))throw new PoolRequestError(`The pool did not answer (${response?.status??'network error'}).`,response?.status);
+  const notAdmitted=response?.status===503&&POOL_NOT_ADMITTING.has(json?.error);
+  if(privateMutation||attempt>=4||response?.status===502&&isSealedFetch(fetcher))throw notAdmitted?new PoolRequestError(json.error,503):new PoolRequestError(`The pool did not answer (${response?.status??'network error'}).`,response?.status);
   if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'waiting',request:progressRequest,attempt:attempt+2,retryInMs:pauseMs,...(response?{status:response.status}:{})});
-  if(body!==undefined)lost=true;
+  if(body!==undefined&&!notAdmitted)lost=true;
   await sleep(pauseMs);
  }}catch(error){if(lost&&error instanceof PoolRequestError)Object.assign(error,{lost:true});throw error;}
 }
