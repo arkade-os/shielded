@@ -218,3 +218,13 @@ test('the restore step takes the phrase, or a passkey where passkeys work',()=>{
  assert.doesNotMatch(flow({},['I already have a wallet']),/Restore with a passkey/);
  assert.doesNotMatch(flow({passkey},['Use a passkey instead']),/Restore with a passkey/,'the passkey step only creates');
 });
+
+test('a cancelled second passkey prompt asks for the passkey once more, or a fresh start (G-03)',()=>{
+ let confirmed=0,restarted=0;const confirm={onConfirm:()=>{confirmed++;},onStartOver:()=>{restarted++;}},passkey={onCreate:()=>{},onRestore:()=>{}};
+ const html=flow({passkey,confirm},[]);
+ assert.match(html,/<p class="wallet-onboarding-description" role="status">Use your passkey once more to finish\.<\/p><button class="wallet-onboarding-primary" type="button">Confirm passkey<\/button><button class="wallet-onboarding-secondary" type="button">Start over<\/button>/);
+ assert.doesNotMatch(html,/>Create with a passkey<\/button>|Create wallet/);
+ flow({passkey,confirm},['Confirm passkey']);flow({passkey,confirm},['Start over']);
+ assert.equal(confirmed,1);assert.equal(restarted,1);
+ assert.match(flow({passkey,confirm,busy:true},[]),/disabled="">Waiting for your passkey…<\/button>/);
+});

@@ -283,11 +283,24 @@ export function createPageWallet(storage:PageStorage,seed?:PasskeySeed){
 export async function createPasskeyPageWallet(storage:PageStorage,o:{rpId:string;wordCount:PasskeyWordCount;client?:WebAuthnClient}){
  // Checked before the prompt as well, so a wallet another tab made never costs an orphan passkey.
  if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
- const at=Date.now(),seed=await createPasskeySeed({rpId:o.rpId,userName:passkeyUserName(at),createdAt:at,wordCount:o.wordCount,client:o.client});
+ const at=Date.now();
+ return passkeyWallet(storage,await createPasskeySeed({rpId:o.rpId,userName:passkeyUserName(at),createdAt:at,wordCount:o.wordCount,client:o.client}));
+}
+function passkeyWallet(storage:PageStorage,seed:PasskeySeed){
  try{
   if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(`${WALLET_EXISTS} You can delete the passkey it made in your passkey settings.`);
   return {secret:createPageWallet(storage,seed),words:seed.words};
  }finally{seed.master.fill(0);}
+}
+/** The credential a create left behind when only its confirming prompt was cancelled; that passkey works, so the wallet can finish with it. */
+export function passkeyConfirmable(error:unknown):Uint8Array|undefined {
+ const e=error as {name?:unknown;cause?:{name?:unknown};credentialId?:unknown}|undefined;
+ return e?.name==='PasskeyUnconfirmed'&&e.cause?.name==='PasskeyCancelled'&&e.credentialId instanceof Uint8Array?e.credentialId:undefined;
+}
+/** Finishes that create with one bound prompt. It skips the SDK's create-versus-get PRF comparison, since the create's output is not on the error. */
+export async function confirmPasskeyPageWallet(storage:PageStorage,o:{rpId:string;credentialId:Uint8Array;wordCount:PasskeyWordCount;client?:WebAuthnClient}){
+ if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
+ return passkeyWallet(storage,await restorePasskeySeed({rpId:o.rpId,credentialId:o.credentialId,wordCount:o.wordCount,client:o.client}));
 }
 export async function restorePasskeyPageWallet(o:Parameters<typeof restorePageWallet>[1]&{rpId:string;client?:WebAuthnClient}){
  const seed=await restorePasskeySeed({rpId:o.rpId,client:o.client});

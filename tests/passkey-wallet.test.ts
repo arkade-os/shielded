@@ -11,7 +11,7 @@ import {PASSKEY_SEED_SALT,type PasskeyFallback,type PasskeyWordCount} from '../p
 import {parseMasterSecret} from '../packages/protocol/src/wallet-keys.ts';
 import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {LOCKED,createLockedPageWallet,lockedRecordOf,unlockPageWallet} from '../app/src/locked-wallet.ts';
-import {BORN,CREATED,PASSKEY,SECRET,createPageWallet,createPasskeyPageWallet,pageCache,passkeyFailureView,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
+import {BORN,CREATED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,passkeyConfirmable,pageCache,passkeyFailureView,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
 import {WalletBackupCard,WalletPhrase} from '../app/src/WalletSecurityMenu.tsx';
 
 const RP='shielded.mutinynet.arkade.sh';
@@ -329,4 +329,42 @@ test('the restore call sites pass the restore mode',()=>{
  const src=(f:string)=>readFileSync(new URL(`../app/src/${f}`,import.meta.url),'utf8');
  assert.match(src('RollupWallet.tsx'),/catch\(error\)\{if\(mounted\.current\)setupFailed\(error,'restore'\);\}/);
  assert.match(src('NativeWallet.tsx'),/passkeyFailureView\(cause,restore\?'restore':'create'\)/);
+});
+
+test('a cancelled confirming prompt leaves the passkey it made to finish with, and finishing makes no second one (G-03)',async()=>{
+ for(const wordCount of [12,24] as PasskeyWordCount[]){
+  const synced=syncedPasskeys(),storage=storageOf();
+  const error=await createPasskeyPageWallet(storage,{rpId:RP,wordCount,client:synced.client({get:dismissed})}).then(()=>assert.fail('created'),e=>e);
+  const credentialId=passkeyConfirmable(error);
+  assert.ok(credentialId,'a cancel of the second prompt is confirmable');
+  assert.equal(hex(credentialId),hex(synced.made[0]!.id));
+  assert.equal(storage.length,0,'nothing stored before the confirmation');
+  const made=await confirmPasskeyPageWallet(storage,{rpId:RP,credentialId,wordCount,client:synced.client()});
+  assert.equal(synced.made.length,1,'one passkey in all');
+  assert.deepEqual(synced.asked.at(-1),[hex(credentialId)],'asked of that credential only');
+  assert.equal(made.words.split(' ').length,wordCount);
+  assert.equal(hex(parseMasterSecret(made.words)),made.secret);
+  assert.equal(storage.getItem(SECRET),made.secret);assert.equal(storage.getItem(BORN),'new');assert.ok(Number(storage.getItem(CREATED))>0);
+  assert.equal(passkeyRecordOf(storage)?.credentialId,base64urlnopad.encode(credentialId));
+  assert.equal(passkeyRecordOf(storage)?.words,wordCount);
+ }
+});
+
+test('only a cancel of the confirming prompt is confirmable; other failures keep today\'s path',async()=>{
+ const synced=syncedPasskeys(),first=await createPasskeyPageWallet(storageOf(),{rpId:RP,wordCount:12,client:synced.client({create:dismissed})}).catch(e=>e);
+ assert.equal(passkeyConfirmable(first),undefined,'a cancel of the first prompt made nothing');
+ const broken=syncedPasskeys(()=>{throw Object.assign(new Error('boom'),{name:'UnknownError'});});
+ const other=await createPasskeyPageWallet(storageOf(),{rpId:RP,wordCount:12,client:broken.client()}).catch(e=>e);
+ assert.equal(other.name,'PasskeyUnconfirmed');assert.equal(passkeyConfirmable(other),undefined);
+ assert.equal(passkeyFailureView(other,'create').disablePasskeys,true);
+ const storage=storageOf();createPageWallet(storage);
+ await assert.rejects(confirmPasskeyPageWallet(storage,{rpId:RP,credentialId:new Uint8Array(16),wordCount:12,client:syncedPasskeys().client()}),/A wallet already exists/);
+});
+
+test('the browser keeps passkeys on and offers Confirm passkey after that cancel; native keeps its old path',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("if(offer){fallback.current=offer;setFallbackName(offer.userName);}else if(unconfirmed)setPasskeyConfirm({credentialId:unconfirmed,wordCount});else setupFailed(error,'create');"),'no setupFailed, so no setPasskeyOff');
+ assert.ok(wallet.includes('confirm={passkeyConfirm&&!secret?{onConfirm:()=>void confirmPasskey(),onStartOver:()=>setPasskeyConfirm(undefined)}:undefined}'));
+ assert.ok(wallet.includes("try{const made=await confirmPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,...pending});"));
+ assert.doesNotMatch(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),/passkeyConfirmable/);
 });

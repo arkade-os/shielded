@@ -30,6 +30,7 @@ export interface WalletOnboardingProps {
  unlock?:{label:string;gone?:boolean;onUnlock():void;onUsePhrase():void};
  lost?:{detail:string;onErase():void};
  onShowPhrase?:()=>void;
+ confirm?:{onConfirm():void;onStartOver():void};
  children?:ReactNode;
 }
 
@@ -71,7 +72,7 @@ export function EngravedShield(){
  </svg></div>;
 }
 
-export default function WalletOnboarding({transport,setup,busy,opening=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,onShowPhrase,children}:WalletOnboardingProps){
+export default function WalletOnboarding({transport,setup,busy,opening=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,onShowPhrase,confirm,children}:WalletOnboardingProps){
  const [restoring,setRestoring]=useState(false),[confirming,setConfirming]=useState(false),[erasing,setErasing]=useState(false),[privacyPanel,changePrivacyPanel]=useReducer(walletPrivacyPanel,null),id=useId();
  const [passkeyWords,setPasskeyWords]=useState<PasskeyWordCount>(12),[passkeyAction,setPasskeyAction]=useState<'create'|'restore'>(),[passkeyStep,setPasskeyStep]=useState(false);
  const onTorOpenChange=useCallback((open:boolean)=>changePrivacyPanel({panel:'tor',open}),[]);
@@ -108,6 +109,7 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,pha
       :unlock?<Fragment key="unlock"><button className="wallet-onboarding-primary" type="button" disabled={disabled} onClick={()=>{if(!disabled)unlock.onUnlock();}}>{busy?'Unlocking…':native?'Unlock':'Unlock with passkey'}</button><button className="wallet-onboarding-secondary" type="button" autoFocus={unlock.gone} disabled={disabled} onClick={()=>{if(!disabled)setConfirming(true);}}>Use recovery phrase instead</button></Fragment>
       :erasing?<Fragment key="erase"><p className="wallet-onboarding-description">Erase this device’s wallet data? Without the recovery phrase this wallet cannot be recovered, and pending Lightning swaps kept only on this device are lost.</p><button className="wallet-onboarding-primary" type="button" autoFocus onClick={()=>setErasing(false)}>Keep wallet data</button><button className="wallet-onboarding-secondary" type="button" disabled={busy||transportBusy} onClick={()=>{if(!busy&&!transportBusy){setErasing(false);lost!.onErase();}}}>Erase wallet data</button></Fragment>
       :<Fragment key="lost"><button className="wallet-onboarding-primary" type="button" disabled={busy||transportBusy} onClick={()=>{if(!busy&&!transportBusy)onReconnect();}}>{busy?'Please wait…':'Try again'}</button><button className="wallet-onboarding-secondary" type="button" disabled={disabled} onClick={()=>{if(!disabled)setConfirming(true);}}>Restore with recovery phrase</button><button className="wallet-onboarding-secondary" type="button" disabled={busy||transportBusy} onClick={()=>{if(!busy&&!transportBusy)setErasing(true);}}>Erase this device’s wallet data</button><small>{lost!.detail}</small></Fragment>)
+     :setup&&confirm?<Fragment key="confirm-passkey"><p className="wallet-onboarding-description" role="status">Use your passkey once more to finish.</p><button className="wallet-onboarding-primary" type="button" disabled={disabled} onClick={()=>{if(!disabled)confirm.onConfirm();}}>{busy?'Waiting for your passkey…':'Confirm passkey'}</button><button className="wallet-onboarding-secondary" type="button" disabled={disabled} onClick={()=>{if(!disabled){setPasskeyStep(false);confirm.onStartOver();}}}>Start over</button></Fragment>
      :choosing?<>{passkeys&&<><p className="wallet-onboarding-description">You will be asked for it twice: once to create it, once to check it works.</p>
        <details className="wallet-onboarding-options"><summary>Options</summary><label><input type="checkbox" checked={passkeyWords===24} disabled={disabled} onChange={event=>setPasskeyWords(event.target.checked?24:12)}/>24-word recovery phrase instead of 12</label></details>
        <button className="wallet-onboarding-primary" type="button" aria-describedby={passkeyWarningId} disabled={disabled} onClick={()=>{if(!disabled){setPasskeyAction('create');passkeys.onCreate(passkeyWords);}}}>{busy&&passkeyAction==='create'?'Waiting for your passkey…':'Create with a passkey'}</button></>}</>
