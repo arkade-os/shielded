@@ -130,7 +130,7 @@ test('a hidden balance masks the money-moved toast',()=>{
 
 test('the balance card, Home holdings and activity rows mask; transaction details do not',()=>{
  const wallet=page(),card=/const balanceCard=\(\)=>([\s\S]*?)<\/section>;/.exec(wallet)?.[1]??'',rows=wallet.slice(wallet.indexOf('const historyItems='),wallet.indexOf('const historyContent='));
- assert.ok(card.includes('<button type="button" className="stock-balance-eye" aria-pressed={balanceHidden} aria-label={balanceHidden?\'Show balance\':\'Hide balance\'} onClick={toggleBalance}><Icon name={balanceHidden?\'eye-off\':\'eye\'}/></button>'));
+ assert.ok(card.includes('<button type="button" className="stock-balance-eye" aria-pressed={balanceHidden} aria-label=\"Hide balance\" onClick={toggleBalance}><Icon name={balanceHidden?\'eye-off\':\'eye\'}/></button>'));
  assert.ok(card.includes('<strong aria-hidden={balanceHidden||undefined}>{maskAmount(sats(balance),balanceHidden,\'•••••\')} <em>sats</em></strong>{balanceHidden&&<span className="visually-hidden">Balance hidden</span>}'));
  assert.ok(card.includes('<b>{maskAmount(`${sats(unshielded)} sats`,balanceHidden)}</b>'));
  assert.ok(card.includes('<b>{maskAmount(`${formatAssetAmount(h.shielded+h.unshielded,meta?.decimals??0)} ${markedUnit(meta)}`,balanceHidden)}</b>'));
