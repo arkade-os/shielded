@@ -160,3 +160,9 @@ test('an empty Home says so and offers Receive; the Activity sheet keeps its own
  assert.ok(preview.includes("{historyRead&&!rows.length?<><p className=\"stock-muted\">No payments yet.</p><button type=\"button\" className=\"stock-ghost\" onClick={()=>docked?openPanel('receive'):selectTab('receive')}>Receive</button></>:historyContent(historyItems.slice(0,3))}"));
  assert.ok(wallet.includes('Receive your first payment</button>'));
 });
+
+test('closing Settings returns focus to the gear when the opener never took focus',()=>{
+ const sheet=readFileSync(new URL('../app/src/WalletSettings.tsx',import.meta.url),'utf8');
+ assert.ok(sheet.includes("gear=node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open')"));
+ assert.ok(sheet.includes('(previous&&previous!==document.body&&previous.isConnected?previous:gear)?.focus();'));
+});

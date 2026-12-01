@@ -8,10 +8,11 @@ const TITLE:Record<WalletSecurityView,string>={phrase:'Recovery phrase',contacts
 export default function WalletSettings({view,menu,children,onBack,onClose}:{view:WalletSecurityView|null;menu:ReactNode;children?:ReactNode;onBack:()=>void;onClose:()=>void}){
  const layer=useRef<HTMLDialogElement>(null),close=useRef<HTMLButtonElement>(null),from=useRef(view);
  useEffect(()=>{
-  const node=layer.current,previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined;
+  const node=layer.current,previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined,gear=node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open');
+  // Safari never focuses a tapped button, so the opener may be body.
   const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.stopPropagation();event.preventDefault();onClose();}};
   if(node&&!node.open)node.showModal();close.current?.focus();addEventListener('keydown',key,true);
-  return()=>{removeEventListener('keydown',key,true);node?.close();if(previous?.isConnected)previous.focus();};
+  return()=>{removeEventListener('keydown',key,true);node?.close();(previous&&previous!==document.body&&previous.isConnected?previous:gear)?.focus();};
  },[onClose]);
  useEffect(()=>{
   const node=layer.current;
