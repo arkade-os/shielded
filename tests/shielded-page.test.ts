@@ -851,3 +851,11 @@ test('the confirm guard runs on a monotonic clock, so a wall clock stepped backw
  await new Promise(resolve=>setTimeout(resolve,page.QUOTE_SETTLE_MS+20));
  assert.equal(quotes.confirmable(context),true);
 });
+test('the newest deferred handle that has not succeeded is shown, even when a newer one succeeded',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),a=background('Shielding A'),b=background('Shielding B'),c=background('Shielding C');
+ for(const {handle} of [a,b,c])sheet.announce(handle,handle.title,true);
+ a.finish(new Error('A refused'));b.finish(new Error('B refused'));c.finish();
+ for(const {handle} of [a,b,c])await handle.settled().catch(()=>{});await flush();
+ sheet.release();assert.equal(states.at(-1)?.title,'Shielding B');assert.equal(states.at(-1).error,'B refused');
+ sheet.clear();assert.equal(states.at(-1),undefined,'the list was cleared, so A does not follow');
+});
