@@ -263,13 +263,15 @@ test('a waiting passkey restore says so, and a later phrase submit reads Restori
  assert.deepEqual(seen[1]!.slice(-2),['Restoring wallet…','Restore with a passkey'],'a phrase submit after a passkey attempt reads as a restore');
 });
 
-test('a step change takes focus to the step heading, and Back returns it to the control that opened the step',()=>{
+test('a step change takes focus to the step heading (the restore step to its phrase field), and Back returns it to the control that opened the step',()=>{
  const source=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
  assert.ok(source.includes('<h1 ref={heading} id={titleId} tabIndex={-1}>'));
- assert.ok(source.includes("useEffect(()=>{const was=from.current;from.current=step;if(step!=='start')heading.current?.focus();else if(was!=='start')(stage.current?.querySelector<HTMLElement>(`[data-opens=\"${was}\"]`)??heading.current)?.focus();},[step]);"));
+ assert.ok(source.includes("useEffect(()=>{const was=from.current;from.current=step;if(step==='passkey'||step==='confirm')heading.current?.focus();else if(step==='start'&&was!=='start')(stage.current?.querySelector<HTMLElement>(`[data-opens=\"${was}\"]`)??heading.current)?.focus();},[step]);"));
  const html=render({passkey:{onCreate:()=>{},onRestore:()=>{}}});
  assert.match(html,/data-opens="restore"[^>]*>I already have a wallet</);assert.match(html,/data-opens="passkey"[^>]*>Use a passkey instead</);
- assert.doesNotMatch(flow({},['I already have a wallet']),/<textarea[^>]*autofocus/i,'the heading takes focus, not the field');
+ const restore=flow({},['I already have a wallet']),described=/<p id="([^"]+)" class="wallet-onboarding-description">Your recovery phrase brings your wallet back to this device\.<\/p>/.exec(restore);
+ assert.match(restore,/<textarea[^>]*autofocus=""/,'the restore step exists to type the phrase');
+ assert.ok(described,'the step description has an id');assert.match(restore,new RegExp(`<textarea[^>]*aria-describedby="${described![1]} [^"]+"`),'and the field is described by it');
  assert.match(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),/\.wallet-onboarding-content h1:focus \{outline:none\}/);
 });
 
