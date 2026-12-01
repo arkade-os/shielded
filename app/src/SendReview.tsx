@@ -29,7 +29,7 @@ export function sendMax({synced,maxSend,asset,decimals,to}:{synced:boolean;maxSe
  return synced&&max>0n&&!invoiceCarriesAmount(to)?formatAssetAmount(max,decimals,false):undefined;
 }
 
-export function SendReview({review,expired,busy=false,sendDisabled=false,onSend,onEdit,onReviewAgain}:{review:PaymentReview;expired?:string;busy?:boolean;sendDisabled?:boolean;onSend:()=>void;onEdit:()=>void;onReviewAgain:()=>void}){
+export function SendReview({review,expired,busy=false,started=false,sendDisabled=false,onSend,onEdit,onReviewAgain}:{review:PaymentReview;expired?:string;busy?:boolean;started?:boolean;sendDisabled?:boolean;onSend:()=>void;onEdit:()=>void;onReviewAgain:()=>void}){
  const route=routeCopy(review.railId);
  return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Review payment</h3><dl>
   <dt>You send</dt><dd className="stock-review-amount">{review.send}</dd>
@@ -41,7 +41,7 @@ export function SendReview({review,expired,busy=false,sendDisabled=false,onSend,
   <dt>Route</dt><dd><b>{route.title}</b><small>{route.detail}</small></dd></dl>
   {expired&&<p className="stock-caution" role="alert">{expired}</p>}
   {expired?<button type="button" className="stock-primary" onClick={onReviewAgain}>Review again</button>
-   :<button type="button" className="stock-primary" disabled={sendDisabled||busy} aria-busy={busy||undefined} onClick={onSend}>{busy?<><span className="stock-spinner" aria-hidden="true"/>Preparing…</>:`Send ${review.amount}`}</button>}
+   :<button type="button" className="stock-primary" disabled={sendDisabled||busy} aria-busy={busy||undefined} onClick={onSend}>{busy?<><span className="stock-spinner" aria-hidden="true"/>{started?'Sending…':'Preparing…'}</>:`Send ${review.amount}`}</button>}
   <button type="button" className="stock-ghost" disabled={busy} onClick={onEdit}>Edit</button></div>;
 }
 

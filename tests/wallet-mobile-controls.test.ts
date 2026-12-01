@@ -140,7 +140,7 @@ test('Paste uses the native clipboard adapter, and Send keeps its sheet and spin
  assert.match(source('../src-tauri/plugins/shielded-platform/android/src/main/java/io/arkade/shielded/platform/ShieldedPlatformPlugin.kt'),/fun clipboardText\(invoke: Invoke\)/);
  const submit=/const submit=\(\)=>\{if\(quote\)\{([\s\S]*?)\},routeCopy/.exec(wallet)?.[1]??'';
  assert.doesNotMatch(submit.split('const handle=await quotes.send(')[0]!,/setSheetOpen\(false\)/,'the sheet does not close before the payment is prepared');
- assert.match(submit,/const handle=await quotes\.send\([^;]*\);started=true;if\(mounted\.current\)setSheetOpen\(false\);return handle;/,'and closes it once the payment exists, not when preparing it fails');
+ assert.match(submit,/const handle=await quotes\.send\([^;]*\);started=true;if\(mounted\.current\)setSheetOpen\(false\);setSent\(s=>s&&\{\.\.\.s,started:true\}\);return handle;/,'and closes it once the payment exists, not when preparing it fails');
  assert.match(wallet,/aria-busy=\{busy\|\|quoting\}>\{busy\|\|quoting\?<><span className="stock-spinner" aria-hidden="true"\/>/);
 });
 

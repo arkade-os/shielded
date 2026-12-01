@@ -253,7 +253,7 @@ test('To is the leg the quoted route pays, not the link that carried it',async()
 test('on phones the sheet closes only once the payment exists; a failure before that keeps it and its panel',()=>{
  const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
  assert.doesNotMatch(submit,/finally\{[^}]*setSheetOpen/,'a throw no longer closes the sheet');
- assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);started=true;if\(mounted\.current\)setSheetOpen\(false\);return handle;/);
+ assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);started=true;if\(mounted\.current\)setSheetOpen\(false\);setSent\(s=>s&&\{\.\.\.s,started:true\}\);return handle;/);
  assert.equal(submit.match(/setSheetOpen\(false\)/g)?.length,1);
 });
 
@@ -271,4 +271,14 @@ test('Max is 13px/600 on the label line with a touch target of at least 38 by 44
  const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
  assert.ok(glass.includes('.stock-page .stock-card button.stock-max{position:absolute;top:0;right:0;color:var(--or-ink);font-size:13px;font-weight:600}'));
  assert.ok(glass.includes(".stock-page .stock-card button.stock-max::after{content:'';position:absolute;inset:-14px -8px -5px -14px}"));
+});
+
+test('the review says Preparing… until the payment exists and Sending… after it, disabled in both',()=>{
+ const button=(html:string)=>/<button type="button" class="stock-primary"[^>]*>(?:<span[^>]*><\/span>)?([^<]+)<\/button>/.exec(html);
+ const preparing=button(view({busy:true})),sending=button(view({busy:true,started:true}));
+ assert.equal(preparing?.[1],'Preparing…');assert.match(preparing![0],/disabled=""/);
+ assert.equal(sending?.[1],'Sending…');assert.match(sending![0],/disabled=""/);
+ const wallet=page();
+ assert.ok(wallet.includes('started=true;if(mounted.current)setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;'));
+ assert.ok(wallet.includes('<SendReview review={shownReview} started={!!sent?.started} '));
 });
