@@ -173,3 +173,11 @@ test('a stopped pool is a terminal state: no spinner and no aria-busy',async()=>
  assert.ok(wallet.includes(`{!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped'`));
  assert.match(stock,/\.stock-loading>:only-child\{grid-column:1\/-1\}/,'the text keeps the full row without the spinner');
 });
+
+test('the desktop section switcher is an honest navigation of buttons with aria-current, not a keyless tablist',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const nav=/\{!docked&&<nav ref=\{mainTabsNode\}[\s\S]*?<\/nav>\}/.exec(wallet)?.[0]??'';
+ assert.match(nav,/aria-label="Wallet sections"/);assert.match(nav,/aria-current=\{tab===name\?'page':undefined\}/);
+ assert.doesNotMatch(nav,/role=|aria-selected|aria-controls/);
+});
