@@ -5,7 +5,7 @@ import type {WalletSecurityView} from './WalletSecurityMenu.tsx';
 const TITLE:Record<WalletSecurityView,string>={phrase:'Recovery phrase',contacts:'Contacts',viewing:'Viewing access',network:'Network',details:'Wallet details',clear:'Clear wallet'};
 
 /** Settings as a modal dialog over the wallet, opened and closed the way TxSheet is. `onClose` must be stable: a new one reopens the dialog. */
-export default function WalletSettings({view,menu,children,onBack,onClose}:{view:WalletSecurityView|null;menu:ReactNode;children?:ReactNode;onBack:()=>void;onClose:()=>void}){
+export default function WalletSettings({view,title='Settings',menu,children,onBack,onClose}:{view:WalletSecurityView|null;title?:string;menu?:ReactNode;children?:ReactNode;onBack?:()=>void;onClose:()=>void}){
  const layer=useRef<HTMLDialogElement>(null),close=useRef<HTMLButtonElement>(null),from=useRef(view);
  useEffect(()=>{
   const node=layer.current,previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined,gear=node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open');
@@ -22,8 +22,8 @@ export default function WalletSettings({view,menu,children,onBack,onClose}:{view
  },[view]);
  return <dialog ref={layer} className="stock-settings-layer" aria-labelledby="stock-settings-title" data-pull-refresh-ignore="" onCancel={event=>{event.preventDefault();onClose();}} onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
   <section className="stock-card stock-settings">
-   <header><h2 id="stock-settings-title">Settings</h2><button ref={close} type="button" className="icon-button" aria-label="Close" onClick={onClose}><Icon name="close" size={18}/></button></header>
-   {!view?menu:<div className="stock-security-subview"><button type="button" className="stock-security-back" onClick={onBack}>← Back</button><h3 tabIndex={-1}>{TITLE[view]}</h3>{children}</div>}
+   <header><h2 id="stock-settings-title">{title}</h2><button ref={close} type="button" className="icon-button" aria-label="Close" onClick={onClose}><Icon name="close" size={18}/></button></header>
+   {!view?menu:<div className="stock-security-subview">{onBack&&<><button type="button" className="stock-security-back" onClick={onBack}>← Back</button><h3 tabIndex={-1}>{TITLE[view]}</h3></>}{children}</div>}
   </section>
  </dialog>;
 }

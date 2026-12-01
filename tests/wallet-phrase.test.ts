@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {Children,createElement,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
+import WalletSettings from '../app/src/WalletSettings.tsx';
 import {WalletBackupCard,WalletPhrase,WalletPhraseCheck,WalletPhrasePanel,WalletSecurityMenu,checkPositions,wordBackupOffered,wrongAnswers} from '../app/src/WalletSecurityMenu.tsx';
 
 const PHRASE='abandon ability able about above absent absorb abstract absurd abuse access accident';
@@ -92,7 +93,7 @@ test('Home\'s backup card has one button, Back up now, and no way to claim a bac
  assert.doesNotMatch(html,/I saved it|Show phrase|<ol|<li/);
  const wallet=page();
  assert.ok(wallet.includes('<WalletBackupCard words={phraseWords} onBackup={()=>openSettings(\'phrase\')}/>'));
- assert.ok(wallet.includes('onSaved={backedUp?undefined:phraseSaved}'),'a check only while not backed up, so the words it grades are still held');
+ assert.ok(wallet.includes("{securityView==='phrase'&&phrasePanel(backedUp?undefined:phraseSaved)}"),'a check only while not backed up, so the words it grades are still held');
  assert.ok(wallet.includes("const phraseSaved=()=>{storage.setItem(BACKED_UP,'1');setBackedUp(true);leaveSecurity();setPhraseChecked(true);};"));
  assert.equal(wallet.match(/setItem\(BACKED_UP/g)?.length,1,'the check is the only way to set the flag');
  assert.equal(opened,0);
@@ -114,7 +115,7 @@ test('a browser with no secret says so and offers nothing to reveal',()=>{
 });
 
 test('the Settings phrase view is the panel, wired to the reveal state every hiding path clears',()=>{
- assert.ok(page().includes("{securityView==='phrase'&&<WalletPhrasePanel words={wordBackup?24:phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={()=>setReveal(false)}"));
+ assert.ok(page().includes("const phrasePanel=(onSaved?:()=>void)=><WalletPhrasePanel words={wordBackup?24:phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={()=>setReveal(false)}"));
 });
 
 const BACKUP_LINE='These 24 words are another way of writing this same wallet. They restore it without the passkey.';
@@ -139,4 +140,22 @@ test('the 24-word backup sits under the same cover, Hide, copy and check rules',
  assert.ok(wallet.includes('words={wordBackup?24:phraseWords}'));
  assert.ok(wallet.includes("backup={wordBackup} onBackup={wordBackupOffered(revealError,source,!!nativeLock)?()=>{setRevealError('');setWordBackup(true);}:undefined}"));
  assert.ok(wallet.includes("useEffect(()=>{if(securityView!=='phrase')setWordBackup(false);},[securityView]);"));
+});
+
+test('before the wallet opens, the phrase sits in a dialog of its own, offered only after a startup error',()=>{
+ const html=renderToStaticMarkup(createElement(WalletSettings,{view:'phrase',title:'Recovery phrase',onClose:()=>{}},createElement(WalletPhrasePanel,{words:12,secret:true,reveal:false,phrase:PHRASE,error:'',created:0,onReveal:()=>{},onHide:()=>{}})));
+ assert.match(html,/<h2 id="stock-settings-title">Recovery phrase<\/h2><button type="button" class="icon-button" aria-label="Close">/);
+ assert.doesNotMatch(html,/← Back|<h3/,'nothing to go back to');
+ assert.match(html,/>Reveal recovery phrase</);assert.doesNotMatch(html,/<ol/);
+ const wallet=page();
+ assert.ok(wallet.includes('onShowPhrase={secret&&(startupError||startupFailure)&&!restoring.current?()=>{phraseEarly.current=true;openSettings(\'phrase\');}:undefined}'));
+ assert.ok(wallet.includes("{settingsOpen&&securityView==='phrase'&&viewActive&&!suspended&&!hidden&&<div className=\"stock-page stock-phrase-host\"><WalletSettings view=\"phrase\" title=\"Recovery phrase\" onClose={closeSettings}>{phrasePanel()}</WalletSettings></div>}"),'the same panel, no check, closed by the same path');
+ assert.ok(wallet.includes("{securityView==='phrase'&&phrasePanel(backedUp?undefined:phraseSaved)}"));
+});
+
+test('the early dialog goes, words and all, when the app backgrounds or the wallet opens',()=>{
+ const wallet=page();
+ assert.ok(wallet.includes('useEffect(()=>{if(phraseEarly.current&&!securityView){phraseEarly.current=false;closeSettings();}},[securityView,closeSettings]);'),'a background clears the view, so the dialog closes');
+ assert.ok(wallet.includes('if(phraseEarly.current){phraseEarly.current=false;closeSettings();}setWallet(created);'),'closed in the same batch the wallet arrives, so the wallet Settings never renders the words');
+ assert.match(readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8'),/\.stock-page\.stock-phrase-host\{display:contents\}/);
 });

@@ -29,6 +29,7 @@ export interface WalletOnboardingProps {
  pendingSetup?:boolean;
  unlock?:{label:string;gone?:boolean;onUnlock():void;onUsePhrase():void};
  lost?:{detail:string;onErase():void};
+ onShowPhrase?:()=>void;
  children?:ReactNode;
 }
 
@@ -70,7 +71,7 @@ export function EngravedShield(){
  </svg></div>;
 }
 
-export default function WalletOnboarding({transport,setup,busy,opening=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,children}:WalletOnboardingProps){
+export default function WalletOnboarding({transport,setup,busy,opening=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,onShowPhrase,children}:WalletOnboardingProps){
  const [restoring,setRestoring]=useState(false),[confirming,setConfirming]=useState(false),[erasing,setErasing]=useState(false),[privacyPanel,changePrivacyPanel]=useReducer(walletPrivacyPanel,null),id=useId();
  const [passkeyWords,setPasskeyWords]=useState<PasskeyWordCount>(12),[passkeyAction,setPasskeyAction]=useState<'create'|'restore'>();
  const onTorOpenChange=useCallback((open:boolean)=>changePrivacyPanel({panel:'tor',open}),[]);
@@ -117,6 +118,7 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,pha
        <small>Anyone who can use this passkey, including through the account it syncs with, can spend from this wallet.</small>
       </div>}{passkeyUnavailable&&<small role="status">{passkeyUnavailable}</small>}</>:<button className="wallet-onboarding-primary" type="button" disabled={busy||transportBusy} onClick={()=>{if(!busy&&!transportBusy)onReconnect();}}>{busy?'Please wait…':reconnectLabel??(native?'Unlock and reconnect':'Reload wallet')}</button>}
     </div>)}
+    {onShowPhrase&&!setup&&!unlock&&!lost&&<button className="wallet-onboarding-text" type="button" onClick={onShowPhrase}>Show recovery phrase</button>}
     {!opening&&waiting&&!busy&&!transportBusy&&<button className="wallet-onboarding-secondary" type="button" onClick={onReconnect}>Retry connection</button>}
    </section>
   </main>
