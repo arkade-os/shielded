@@ -70,3 +70,9 @@ test('Receive Copy and Share draw their focus ring inside the clipped pill',asyn
  assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:first-child\{border-top-left-radius:999px;border-bottom-left-radius:999px\}/);
  assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:last-child\{border-top-right-radius:999px;border-bottom-right-radius:999px\}/);
 });
+test('a failed status line in an open sheet wraps instead of truncating',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const clip=glass.indexOf('.stock-page .stock-sheet-status>span:nth-child(2){'),wrap=glass.indexOf('.stock-page .stock-sheet-status-dot.is-failed+span{white-space:normal;overflow:visible}');
+ assert.ok(clip>0&&wrap>clip,'same specificity, so it must come after the one-line rule');
+});
