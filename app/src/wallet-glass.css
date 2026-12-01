@@ -202,7 +202,7 @@
  .stock-page .stock-balance{min-height:0;gap:12px;padding:23px 22px;border-radius:23px}
  .stock-page .stock-balance strong{font-size:clamp(43px,12vw,63px)}
  .stock-page .stock-balance-side>div{display:flex;align-items:baseline;gap:8px;padding:0}
- .stock-page.has-dock .stock-panel{max-height:calc(100dvh - 72px);padding:10px 14px calc(24px + env(safe-area-inset-bottom));border:1px solid rgba(255,255,255,.82);border-bottom:0;border-radius:30px 30px 0 0;background:linear-gradient(150deg,rgba(249,253,255,.78),rgba(246,249,248,.64) 65%,rgba(247,241,230,.76));box-shadow:inset 0 2px 0 rgba(255,255,255,.95),inset 1px 0 0 rgba(255,255,255,.6),inset -1px 0 0 rgba(255,255,255,.5),0 -22px 70px rgba(13,42,67,.18);-webkit-backdrop-filter:blur(20px) saturate(1.35);backdrop-filter:blur(20px) saturate(1.35)}
+ .stock-page.has-dock .stock-panel{--sheet-veil:1;--sheet-blur:24px;max-height:calc(100dvh - 72px);padding:10px 14px calc(24px + env(safe-area-inset-bottom));border:1px solid rgba(255,255,255,.82);border-bottom:0;border-radius:30px 30px 0 0;background:linear-gradient(150deg,rgba(249,253,255,calc(.9*var(--sheet-veil))),rgba(246,249,248,calc(.84*var(--sheet-veil))) 65%,rgba(247,241,230,calc(.88*var(--sheet-veil))));box-shadow:inset 0 2px 0 rgba(255,255,255,.95),inset 1px 0 0 rgba(255,255,255,.6),inset -1px 0 0 rgba(255,255,255,.5),0 -22px 70px rgba(13,42,67,.18);-webkit-backdrop-filter:blur(var(--sheet-blur)) saturate(1.35);backdrop-filter:blur(var(--sheet-blur)) saturate(1.35)}
  .stock-page.has-dock .stock-panel.is-activity{bottom:calc(91px + env(safe-area-inset-bottom));max-height:calc(100dvh - 114px - env(safe-area-inset-bottom));align-content:start;padding-bottom:20px;border-bottom:1px solid rgba(184,134,43,.38);border-radius:28px;box-shadow:inset 0 1px 0 #fff,0 18px 55px rgba(13,42,67,.25)}
  .stock-page.has-dock .stock-panel.is-send,.stock-page.has-dock .stock-panel.is-receive{height:min(100dvh - 72px,740px)}
  .stock-page.has-dock .stock-panel-body{margin-inline:-14px;padding-inline:14px}
@@ -282,7 +282,7 @@
 .stock-page .stock-dock button:focus-visible,.stock-page .stock-tabs button:focus-visible{outline:2px solid var(--or-ink);outline-offset:-3px}
 @media(max-width:760px){
  .stock-page.has-dock .stock-panel.is-open{transform:translate3d(0,var(--wallet-sheet-drag,0px),0)}
- .stock-page.has-dock .stock-panel.has-liquid-refraction{-webkit-backdrop-filter:var(--wallet-glass-filter) blur(4px) saturate(1.4);backdrop-filter:var(--wallet-glass-filter) blur(4px) saturate(1.4)}
+ .stock-page.has-dock .stock-panel.has-liquid-refraction{-webkit-backdrop-filter:var(--wallet-glass-filter) blur(var(--sheet-blur)) saturate(1.4);backdrop-filter:var(--wallet-glass-filter) blur(var(--sheet-blur)) saturate(1.4)}
  .stock-page.has-dock .stock-panel.is-sheet-dragging{transition:none;animation:none;will-change:transform}
  .stock-page .stock-panel.is-sheet-dragging .stock-panel-head{cursor:grabbing}
  .stock-page .stock-panel-head .stock-grabber{transition:width .2s,background .2s}

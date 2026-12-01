@@ -32,7 +32,8 @@ test('production CSS preserves standard and Safari glass backdrops',async()=>{
   }
  }
  for(const [selector,filter] of [
-  ['.stock-page.has-dock .stock-panel',/^blur\(/],
+  ['.stock-page.has-dock .stock-panel',/^blur\(var\(--sheet-blur\)\) saturate\(/],
+  ['.stock-panel.has-liquid-refraction',/^var\(--wallet-glass-filter\) blur\(var\(--sheet-blur\)\) saturate\(/],
   ['.stock-panel.has-liquid-refraction',/^var\(--wallet-glass-filter\)/],
   ['.wallet-glass-lens',/^blur\(/],
   ['.wallet-glass-lens.has-liquid-refraction',/^var\(--wallet-glass-filter\)/],
@@ -44,4 +45,12 @@ test('production CSS preserves standard and Safari glass backdrops',async()=>{
  ] as const){
   assert.ok(rules.some(rule=>rule.selector.split(',').some(part=>part.endsWith(selector))&&filter.test(rule.value)),`${selector} emits ${filter} backdrops`);
  }
+});
+test('an open sheet is a readable surface whose veil and blur are one knob each',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const sheet=/\.stock-page\.has-dock \.stock-panel\{([^}]*)\}/.exec(css)?.[1]??'';
+ assert.match(sheet,/--sheet-veil:1;--sheet-blur:24px/);
+ assert.match(sheet,/background:linear-gradient\(150deg,rgba\(249,253,255,calc\(\.9\*var\(--sheet-veil\)\)\),rgba\(246,249,248,calc\(\.84\*var\(--sheet-veil\)\)\) 65%,rgba\(247,241,230,calc\(\.88\*var\(--sheet-veil\)\)\)\)/);
+ assert.doesNotMatch(css,/\.stock-panel\.has-liquid-refraction\{[^}]*blur\(4px\)/,'the refraction path keeps the same blur');
 });
