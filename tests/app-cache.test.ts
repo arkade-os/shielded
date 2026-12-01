@@ -294,7 +294,7 @@ test('a waiting version is offered once and applying it reloads once',async()=>{
 });
 
 test('a first visit to a public page registers no worker, so it downloads none of the wallet',async()=>{
- for(const path of ['/','/download','/download/','/index.html','/no-such-page']){
+ for(const path of ['/','/download','/download/','/index.html','/no-such-page','/verify','/watch','/watch/']){
   const page=browser(null),offers:(()=>void)[]=[];
   registerAppCache(apply=>offers.push(apply),{prod:true,navigator:page.navigator,path});await tick();
   assert.deepEqual([page.container.getRegistration.mock.callCount(),page.container.register.mock.callCount(),offers.length],[1,0,0],path);
@@ -305,7 +305,7 @@ test('a first visit to a public page registers no worker, so it downloads none o
 });
 
 test('a browser that already has the worker keeps its update prompt on public pages, exactly as on the wallet',async()=>{
- for(const path of ['/','/download','/wallet']){
+ for(const path of ['/','/download','/verify','/watch','/wallet']){
   const waiting=fakeWorker('installed'),page=browser({},waiting),offers:(()=>void)[]=[],reload=mock.fn();
   registerAppCache(apply=>offers.push(apply),{prod:true,navigator:page.navigator,reload,path});await tick();
   assert.deepEqual(page.container.register.mock.calls.map(call=>call.arguments),[['/sw.js',{updateViaCache:'none'}]],path);
@@ -318,7 +318,7 @@ test('a browser that already has the worker keeps its update prompt on public pa
 });
 
 test('wallet routes register at once, without asking for an existing worker',()=>{
- for(const path of ['/wallet','/rollup','/claim','/verify','/watch','/wallet/']){
+ for(const path of ['/wallet','/rollup','/claim','/wallet/']){
   const page=browser(null);registerAppCache(()=>{},{prod:true,navigator:page.navigator,path});
   assert.deepEqual([page.container.register.mock.callCount(),page.container.getRegistration.mock.callCount()],[1,0],path);
  }

@@ -1,5 +1,5 @@
 type Env={prod:boolean;off?:boolean;navigator?:Navigator;reload?:()=>void;path?:string};
-const WALLET_ROUTES=['/wallet','/rollup','/claim','/verify','/watch'];
+const WALLET_ROUTES=['/wallet','/rollup','/claim'];
 
 // A waiting version is offered through onUpdate; an open tab switches only when the tap runs `apply` (closing every tab also activates it), and every tab then reloads once, because activation drops the old shell cache.
 export function registerAppCache(onUpdate:(apply:()=>void)=>void,{prod,off,navigator:nav=globalThis.navigator,reload=()=>location.reload(),path=globalThis.location?.pathname}:Env={prod:import.meta.env.PROD,off:__APP_CACHE_OFF__}):void{
