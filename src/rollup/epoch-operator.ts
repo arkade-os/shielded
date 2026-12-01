@@ -1,4 +1,4 @@
-import {existsSync,mkdirSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readdirSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {Transaction,VtxoScript,type CSVMultisigTapscript} from '@arkade-os/sdk';
 import {base64,hex} from '@scure/base';
@@ -148,7 +148,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   abandoned:async plan=>{
    if(!sent?.failed||sent.tries<2||now()-sent.at<sent.graceMs)return false;
    if(await o.transport.lookup(plan.request)||!await o.transport.unspent(headOf(plan)))return false;
-   writeFileSync(keptPath(plan),JSON.stringify(plan));return true;
+   writeSnapshot(keptPath(plan),new TextEncoder().encode(JSON.stringify(plan)));return true;
   },
   apply:(archive,plan,receipt)=>{
    writeSnapshot(bodyPath(archive.batches),new TextEncoder().encode(JSON.stringify({...plan.record,txid:receipt.txid,at:now()})));indexTxid(archive.batches,receipt.txid);batchTxids?.add(receipt.txid);
@@ -426,9 +426,14 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   }
  };
 
+ // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read.
+ const unreadable=new Set<string>();
  const adopt=async(txid?:string):Promise<RollupTick>=>{
   for(const name of txid?[`${txid}.json`]:readdirSync(kept)){
-   const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan,archive=journal.status().archive,head=headOf(plan);
+   let plan:RollupEpochPlan,head:{txid:string;vout:number};
+   try{plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;head=headOf(plan);}
+   catch(error){if(!unreadable.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);unreadable.add(name);continue;}
+   const archive=journal.status().archive;
    if(head.txid!==archive.head.txid||head.vout!==archive.head.vout){rmSync(join(kept,name));continue;}
    if(!await o.transport.lookup(plan.request))continue;
    const outcome=await journal.submit('batch-'+archive.batches,plan);
@@ -476,8 +481,8 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
     }
     if(existsSync(join(kept,`${tx.id}.json`))){
      const adopted=await adopt(tx.id);
-     if(!adopted||!('txid' in adopted))throw new Error(`Transaction ${tx.id} is this operator's abandoned batch ${archive.batches}; it is adopted from its kept plan once the network shows it.`);
-     return {batch:adopted.batch,txid:adopted.txid};
+     if(adopted&&'txid' in adopted)return {batch:adopted.batch,txid:adopted.txid};
+     if(!unreadable.has(`${tx.id}.json`))throw new Error(`Transaction ${tx.id} is this operator's abandoned batch ${archive.batches}; it is adopted from its kept plan once the network shows it.`);
     }
     if(facts.kind==='recover')for(const s of slots??[])if(s.origin!==undefined)preload(s.origin,' (restore it, or follow this batch chain-only, without slots)');
     const replica=state.clone();

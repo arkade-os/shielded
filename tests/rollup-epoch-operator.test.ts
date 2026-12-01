@@ -721,6 +721,35 @@ test('a follow of another transaction leaves a kept plan alone, and the tick dro
  assert.deepEqual([await op.tick(),kept(w)],[undefined,0]);
 });
 
+test('an abandoned plan reaches its file fsynced and whole',async t=>{
+ const opened=new Map<number,string>(),synced:string[]=[],open=fs.openSync,fsync=fs.fsyncSync;
+ t.mock.method(fs,'openSync',(...args:Parameters<typeof fs.openSync>)=>{const fd=open(...args);opened.set(fd,String(args[0]));return fd;});
+ t.mock.method(fs,'fsyncSync',(fd:number)=>{synced.push(opened.get(fd)!);fsync(fd);});
+ syncBuiltinESMExports();
+ let w:World;
+ try{({w}=await abandonedLate(t));}finally{t.mock.restoreAll();syncBuiltinESMExports();}
+ const dir=join(w.dir,'abandoned'),[name]=readdirSync(dir),text=readFileSync(join(dir,name!),'utf8');
+ assert.deepEqual([readdirSync(dir),name,text],[[`${landedTx(w,0).tx.id}.json`],`${landedTx(w,0).tx.id}.json`,JSON.stringify(JSON.parse(text))]);
+ assert.ok(synced.some(path=>path.startsWith(join(dir,name!))),synced.join(', '));
+});
+
+test('a torn or empty abandoned-plan file is ignored with one warning each, so ticks go on and batches land',async t=>{
+ const w=await world(64),warn=t.mock.method(console,'warn',()=>{}),dir=join(w.dir,'abandoned');
+ mkdirSync(dir,{recursive:true});writeFileSync(join(dir,`${'ab'.repeat(32)}.json`),'{"version":1,"request":{"arkTx":"cHNid');writeFileSync(join(dir,`${'cd'.repeat(32)}.json`),'');
+ const op=await w.open(t);
+ assert.equal(await op.tick(),undefined);
+ await queue(op);assert.equal(await landsAs(op),0);
+ assert.deepEqual([warn.mock.calls.filter(c=>String(c.arguments[0]).includes('abandoned')).length,kept(w)],[2,2],'each file is warned about once and left on disk');
+});
+
+test('a follow of a batch whose kept plan is torn is followed chain-only, as nothing more can be recovered',async t=>{
+ const {w,op,net}=await abandonedLate(t),{tx}=landedTx(w,0);
+ t.mock.method(console,'warn',()=>{});
+ writeFileSync(join(w.dir,'abandoned',`${tx.id}.json`),'{"version":1,"req');net.indexed=true;
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:1}),{batch:0,txid:tx.id});
+ assert.deepEqual([chainOnly(recordAt(w,0)),stateAt(op)],[true,headAt(op)]);
+});
+
 test('a batch the network keeps refusing is abandoned: its deposit is dropped, the rest is rebuilt and lands, and the kept plan goes once the head moves',async t=>{
  let clock=1_000_000,submits=0,flaky=1;
  const w=await world(64),drops:[string[],string][]=[];
