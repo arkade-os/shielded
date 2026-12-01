@@ -440,6 +440,75 @@ test('a back still queued from the last close does not close the sheet that reop
  view.history.back();await tick();assert.equal(closed,1);dispose();
 });
 
+// 'timer': back() reads the index when its timer fires. 'call': back() fixes its target when called, as Chrome does with a pushState in between.
+const histories=(mode:'timer'|'call')=>{
+ const stack:unknown[]=[null],events=new EventTarget();let index=0,backs=0;
+ const view={history:{get state(){return stack[index];},pushState:(state:unknown)=>{stack.splice(index+1,Infinity,state);index++;},back:()=>{backs++;const target=index-1;setTimeout(()=>{const to=mode==='call'?target:index-1;if(to>=0){index=to;events.dispatchEvent(Object.assign(new Event('popstate'),{state:stack[index]}));}});}},addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)} as unknown as Parameters<typeof bindSheetBack>[0];
+ return {view,index:()=>index,backs:()=>backs,pushes:()=>stack.length};
+};
+const landed=()=>new Promise(resolve=>setTimeout(resolve,5));
+for(const mode of ['timer','call'] as const){
+ test(`a sheet opened in the tick Settings closes stays open (${mode} history)`,async()=>{
+  const h=histories(mode);let settings=0,sheet=0;
+  const release=bindSheetBack(h.view,()=>settings++,'shieldedSettings');
+  release();const dispose=bindSheetBack(h.view,()=>sheet++);
+  await landed();
+  assert.equal(sheet,0);assert.deepEqual(h.view.history.state,{shieldedSheet:true});
+  h.view.history.back();await landed();assert.equal(sheet,1);assert.equal(settings,0);
+  const backs=h.backs();dispose();await landed();assert.equal(h.backs(),backs,'no second back');
+ });
+ test(`a sheet bound and released before the earlier back lands never pushes or closes (${mode} history)`,async()=>{
+  const h=histories(mode);let sheet=0;
+  bindSheetBack(h.view,()=>{},'shieldedSettings')();
+  const length=h.pushes(),backs=h.backs();
+  bindSheetBack(h.view,()=>sheet++)();
+  await landed();
+  assert.equal(h.pushes(),length);assert.equal(h.backs(),backs);assert.equal(sheet,0);assert.equal(h.index(),0);
+ });
+}
+
+test('a back() that never lands holds a later sheet for one second, then lets it bind',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const stack:unknown[]=[null],events=new EventTarget();let index=0,closed=0;
+ const view={history:{get state(){return stack[index];},pushState:(state:unknown)=>{stack.splice(index+1,Infinity,state);index++;},back:()=>{}},addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)} as unknown as Parameters<typeof bindSheetBack>[0];
+ bindSheetBack(view,()=>{},'shieldedSettings')();
+ bindSheetBack(view,()=>closed++);assert.equal(index,1,'waits for the swallowed back');
+ t.mock.timers.tick(999);await Promise.resolve();assert.equal(index,1);
+ t.mock.timers.tick(1);for(let i=0;i<3;i++)await Promise.resolve();
+ assert.equal(index,2);assert.deepEqual(view.history.state,{shieldedSheet:true});
+ assert.equal(stack.filter(s=>(s as Record<string,unknown>|null)?.shieldedSheet).length,1);assert.ok(!(stack[index-1] as Record<string,unknown>|null)?.shieldedSheet);
+ index--;events.dispatchEvent(Object.assign(new Event('popstate'),{state:stack[index]}));assert.equal(closed,1);
+});
+
+test('a back() that lands leaves no fallback timer behind',t=>{
+ const set=new Set<unknown>(),real={set:globalThis.setTimeout,clear:globalThis.clearTimeout};
+ t.mock.method(globalThis,'setTimeout',(fn:()=>void,ms?:number)=>{const id=real.set(fn,ms);set.add(id);return id;});
+ t.mock.method(globalThis,'clearTimeout',(id:ReturnType<typeof setTimeout>)=>{set.delete(id);real.clear(id);});
+ const stack:unknown[]=[null],events=new EventTarget();let index=0;
+ const view={history:{get state(){return stack[index];},pushState:(state:unknown)=>{stack.splice(index+1,Infinity,state);index++;},back:()=>{if(index>0){index--;events.dispatchEvent(Object.assign(new Event('popstate'),{state:stack[index]}));}}},addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)} as unknown as Parameters<typeof bindSheetBack>[0];
+ bindSheetBack(view,()=>{},'shieldedSettings')();
+ assert.equal(index,0);assert.equal(set.size,0);
+});
+
+// A reload keeps the current entry's state, so a page can start on an entry that still carries a sheet's key.
+const startingOn=(state:unknown)=>{
+ const stack:unknown[]=[state],events=new EventTarget();let index=0;
+ const view={history:{get state(){return stack[index];},pushState:(next:unknown)=>{stack.splice(index+1,Infinity,next);index++;},replaceState:(next:unknown)=>{stack[index]=next;},back:()=>{if(index>0){index--;events.dispatchEvent(Object.assign(new Event('popstate'),{state:stack[index]}));}}},addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)} as unknown as Parameters<typeof bindSheetBack>[0];
+ return view;
+};
+for(const key of ['shieldedSheet','shieldedSettings']){
+ test(`after a reload left a ${key} entry, the first back closes the sheet (${key})`,()=>{
+  const view=startingOn({[key]:true});let closed=0;
+  bindSheetBack(view,()=>closed++,key);
+  view.history.back();assert.equal(closed,1);assert.ok(!(view.history.state as Record<string,unknown>|null)?.[key]);
+ });
+}
+test('an entry left by a different sheet is kept, and back still closes',()=>{
+ const view=startingOn({shieldedSettings:true});let closed=0;
+ bindSheetBack(view,()=>closed++);
+ view.history.back();assert.equal(closed,1);assert.deepEqual(view.history.state,{shieldedSettings:true});
+});
+
 test('a sheet opened over another takes back first and leaves the one beneath open',()=>{
  const stack:unknown[]=[null],events=new EventTarget();let index=0,under=0,over=0;
  const view={history:{get state(){return stack[index];},pushState:(state:unknown)=>{stack.splice(index+1,Infinity,state);index++;},back:()=>{if(index>0){index--;events.dispatchEvent(Object.assign(new Event('popstate'),{state:stack[index]}));}}},addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)} as unknown as Parameters<typeof bindSheetBack>[0];

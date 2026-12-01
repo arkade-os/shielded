@@ -231,7 +231,7 @@ test('the Home list names every held asset with its kind and the Unverified mark
  const wallet=walletPage(),card=/const balanceCard=\(\)=>([\s\S]*?)<\/section>;/.exec(wallet)?.[1]??'';
  assert.ok(wallet.includes('const held=heldAssets({reserves,shielded:assetUnits,coins});'));
  assert.ok(card.includes('{(unshielded>0||held.length>0)&&<div className="stock-balance-side">'));
- assert.ok(card.includes('{held.map(h=>{const meta=metadata?.get(h.assetId);return <div key={h.assetId}><small>{assetTitle(h.assetId,meta)} · {KIND_TEXT[holdingKind(h)]} · {UNVERIFIED}</small><b>{formatAssetAmount(h.shielded+h.unshielded,meta?.decimals??0)} {markedUnit(meta)}</b></div>;})}'));
+ assert.ok(card.includes('{held.map(h=>{const meta=metadata?.get(h.assetId);return <div key={h.assetId}><small>{assetTitle(h.assetId,meta)} · {KIND_TEXT[holdingKind(h)]} · {UNVERIFIED}</small><b>{maskAmount(`${formatAssetAmount(h.shielded+h.unshielded,meta?.decimals??0)} ${markedUnit(meta)}`,balanceHidden)}</b></div>;})}'));
  assert.ok(wallet.includes('<b>{formatAssetAmount(a.units,meta?.decimals??0)} {markedUnit(meta)}</b>'),'the Receive holdings amount');
  assert.doesNotMatch(wallet,/\bassetUnit\(/,'no asset amount on the page goes unmarked');
  assert.doesNotMatch(wallet,/shownAssets/,'shownAssets is gone');
@@ -260,7 +260,7 @@ test('an asset send reads display units, keys its quote on the atomic units, and
  const wallet=walletPage(),form=/<form className="stock-send"[\s\S]*?<\/form>/.exec(wallet)?.[0]??'',early=wallet.indexOf('if(!secret||!wallet)return');
  assert.ok(wallet.includes('units=assetId?parseAssetAmount(amount,decimals):undefined'));
  assert.ok(wallet.includes('const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);'),'details arriving change the units, so the quote is redone');
- assert.ok(wallet.includes('{raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'),'a unified link pays an Arkade-only asset on its Arkade leg');
+ assert.ok(wallet.includes('{raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'),'a unified link pays on its Arkade leg an Arkade-only asset, or an amount above the private limit');
  assert.doesNotMatch(wallet,/amount:BigInt\(amount\)|raw:to\.trim\(\)/);
  assert.ok(form.includes(`{held.length>0&&<label>Asset<select value={assetId} onChange={e=>{setAssetId(e.target.value);setAmount('');setPendingLink(undefined);setCodeError(c=>c===ASSET_DETAILS_PENDING?'':c);}}><option value="">Bitcoin</option>{held.map(h=>{const meta=metadata?.get(h.assetId);return <option key={h.assetId} value={h.assetId}>{assetTitle(h.assetId,meta)} · {UNVERIFIED}</option>;})}</select></label>}`));
  assert.doesNotMatch(form,/reserves\.map/);
@@ -364,6 +364,13 @@ test('a scanned or pasted payment code becomes a destination, and a payment link
  assert.deepEqual(payTarget(lightningAddressQr('satoshi@example.com')),{to:'satoshi@example.com'});
  assert.throws(()=>payTarget('bitcoin:?amount=0.001'),/no destination/);
  assert.deepEqual(payTarget('bitcoin:?lightning=lnbc1x=y'),{to:'lnbc1x=y'});
+});
+
+test('a payment link with a shielded and an Arkade leg is kept whole for the router, as if typed',()=>{
+ assert.deepEqual(payTarget(' bitcoin:?ark=tark1abc&shielded=shrol21abc&amount=0.00001 '),{to:'bitcoin:?ark=tark1abc&shielded=shrol21abc&amount=0.00001',amount:1000});
+ assert.deepEqual(payTarget('arkade:?address=tark1abc&lightning=lnbc1x&shielded=shrol21abc&amount=0.00001'),{to:'tark1abc',amount:1000});
+ assert.deepEqual(payTarget('arkade:?address=tark1abc&lightning=lnbc1x'),{to:'tark1abc'});
+ assert.deepEqual(payTarget('bitcoin:bc1qexample?lightning=lnbc1x&ark=tark1abc'),{to:'tark1abc'});
 });
 
 test('a payment request opens Send before it fills the destination',()=>{

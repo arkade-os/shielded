@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {ArkAddress,PaymentRouter,SingleKey,arkRail,isValidArkAddress,onchainRail,type PaymentRail,type PaymentRequest} from '@arkade-os/sdk';
+import {ArkAddress,PaymentRouter,SingleKey,arkRail,arkTarget,isValidArkAddress,onchainRail,type PaymentRail,type PaymentRequest} from '@arkade-os/sdk';
 import {createLnurlClient,type PaymentOption} from '@arkade-os/lnurl-client';
 import {buildPoseidon} from 'circomlibjs';
-import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
+import {parseRollupAddress,rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
 import {lightningRails,lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {ASSET_CARRIER_SHORT,ASSET_CARRIER_SHORT_BARE,SHIELDED_PRIORITY,assetCarrierShortfall,poolFundedExit,shieldedRail,shieldedTargetOf,shieldedWithdrawRail,unshieldedAssetRail} from '../src/shielded/rails.ts';
 import type {ShieldedWallet} from '../src/shielded/wallet.ts';
-import {sendTarget} from '../app/src/wallet-assets.ts';
+import {assetRecipientError,sendTarget} from '../app/src/wallet-assets.ts';
+import {payTarget} from '../app/src/rollup-client.ts';
 
 const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
 const keys=deriveRollupKeys2('11'.repeat(32),'mutinynet');
@@ -277,6 +278,37 @@ test('an asset held only on Arkade routes a unified link on its Arkade leg, so i
  assert.equal((await router.route(request(sendTarget({assetId:ASSET,shielded:0n,unshielded:9n},unified)))).railId,'ark-asset');
  assert.equal(sendTarget({assetId:ASSET,shielded:4n,unshielded:9n},unified),unified,'an asset in the pool keeps its private route');
  assert.equal(sendTarget(undefined,` ${unified} `),unified);
+});
+
+test('an asset the pool holds too little of goes out on a unified link\'s Arkade leg; a covered amount or a single-leg target is unchanged',async()=>{
+ const unified=`bitcoin:?ark=${ELSEWHERE}&shielded=${SHROL}`,held={assetId:ASSET,shielded:4n,unshielded:9n};
+ const router=routerOf(fake({canWithdraw:false,coins:[coin(9n)]}));
+ assert.equal(sendTarget(held,unified,9n,4n),ELSEWHERE);
+ assert.equal((await router.route({raw:sendTarget(held,unified,9n,4n),amount:330,assets:[{assetId:ASSET,amount:9n}]})).railId,'ark-asset');
+ assert.deepEqual([sendTarget(held,unified,4n,4n),sendTarget(held,unified,undefined,0n),sendTarget(undefined,SHROL,900n,0n),sendTarget(undefined,ELSEWHERE,900n,0n)],[unified,unified,SHROL,ELSEWHERE]);
+});
+
+test('a scanned or pasted link with a shielded and an Arkade leg reaches the router whole, as if typed',async()=>{
+ const unified=`bitcoin:?ark=${ELSEWHERE}&shielded=${SHROL}`,held={assetId:ASSET,shielded:0n,unshielded:9n};
+ const asset=payTarget(`${unified}&assetid=${ASSET}&amount=9`);
+ assert.deepEqual(asset,{to:`${unified}&assetid=${ASSET}&amount=9`,asset:{assetId:ASSET,amount:'9'}});
+ assert.equal(assetRecipientError(held,asset.to),'');
+ assert.equal((await routerOf(fake({canWithdraw:false,coins:[coin(9n)]})).route({raw:sendTarget(held,asset.to),amount:330,assets:[{assetId:ASSET,amount:9n}]})).railId,'ark-asset');
+ const btc=payTarget(`${unified}&amount=0.000005`);
+ assert.deepEqual(btc,{to:`${unified}&amount=0.000005`,amount:500});
+ assert.equal((await routerOf(fake()).route({raw:btc.to,amount:btc.amount})).railId,'shielded');
+ const legs=`ark=${ELSEWHERE}&shielded=${SHROL}`;
+ for(const [shape,expected] of [[`bitcoin:?ARK=${ELSEWHERE}&SHIELDED=${SHROL}`,`bitcoin:?${legs}`],[`bitcoin:?ark=${ELSEWHERE}&Shielded=${SHROL}`,`bitcoin:?${legs}`],
+  [`BITCOIN:?ARK=${ELSEWHERE.toUpperCase()}&SHIELDED=${SHROL.toUpperCase()}`,`bitcoin:?ark=${ELSEWHERE.toUpperCase()}&shielded=${SHROL.toUpperCase()}`],[`bitcoin:?${legs}&message=Caf%C3%A9%20au%20lait`,`bitcoin:?${legs}&message=Caf%C3%A9%20au%20lait`]]){
+  const {to}=payTarget(shape);assert.equal(to,expected,shape);
+  paid.length=0;await (await (await routerOf(fake()).route({raw:to,amount:500})).send()).settled?.();
+  assert.deepEqual([paid.length,parseRollupAddress(paid[0]!.to)],[1,parseRollupAddress(SHROL)],`${shape} pays the same shielded payee`);
+  assert.deepEqual(ArkAddress.decode(arkTarget(to)!).pkScript,ArkAddress.decode(ELSEWHERE).pkScript,`${shape} keeps the same Arkade leg`);
+ }
+ const other=rollupAddressOf(rollupRecipientOf(hash,...(k=>[k.ask,k.nk,k.viewSecret] as const)(deriveRollupKeys2('22'.repeat(32),'mutinynet'))));
+ const repeated=payTarget(`${unified}&shielded=${other}`);
+ assert.equal((await routerOf(fake()).route({raw:repeated.to,amount:500})).railId,'shielded-withdraw','a repeated shielded leg is read by neither, so the Arkade leg pays, never the last shielded value');
+ assert.deepEqual([payTarget(`bitcoin:?shielded=${SHROL}`),payTarget(`bitcoin:?ark=${ELSEWHERE}&lightning=lnbc1x`),payTarget(`arkade:?address=${ELSEWHERE}&shielded=${SHROL}`)],[{to:SHROL},{to:ELSEWHERE},{to:ELSEWHERE}],'one destination leg, or an arkade: link the router cannot read whole, keeps its extraction');
 });
 
 test("a caller's own coin selection passes the guard untouched",async()=>{

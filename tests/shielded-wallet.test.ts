@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {test,type TestContext} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 import {ArkAddress,InMemoryContractRepository,InMemoryWalletRepository,Ramps,SingleKey,Transaction,Wallet,makeHandle,type SendParams} from '@arkade-os/sdk';
@@ -14,7 +15,7 @@ import {assetFieldOfId,destinationFieldOf,noteOf} from '../packages/protocol/src
 import {openRollupNotes,parseRollupAddress} from '../packages/protocol/src/rollup/wallet.ts';
 import {shieldedHandle,type ShieldedPaymentHandle} from '../src/shielded/handle.ts';
 import {InMemoryShieldedNoteRepository,type SentRecord} from '../src/shielded/repository.ts';
-import {ShieldedWallet,programOf,shieldedKeysOf,shieldedSteps,type ShieldedProver} from '../src/shielded/wallet.ts';
+import {PAYOUT_FLOOR_MS,ShieldedWallet,programOf,shieldedKeysOf,shieldedSteps,type ShieldedProver} from '../src/shielded/wallet.ts';
 import {WATCHDOG_MS,epochCatchUp} from '../src/shielded/epoch-sync.ts';
 import {epochFreshAccount,epochMatchesPool} from '../src/shielded/epoch-checkpoint.ts';
 import {epochTransferBody,type EpochSpendBody} from '../src/shielded/epoch-pool.ts';
@@ -25,7 +26,8 @@ import {historyDirection,pageActivityHistory,pageActivityNotice,pageSheet} from 
 import {createLnurlClient} from '@arkade-os/lnurl-client';
 import {lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
-import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
+import {PAUSED_ERROR,payTarget} from '../app/src/rollup-client.ts';
+import {sendTarget} from '../app/src/wallet-assets.ts';
 import type {SyncProgressObserver} from '../src/shielded/sync-progress.ts';
 import {NATIVE_GRACE_MS,REFUSED_CODES,TRACKED_MS} from '../src/native/mutations.ts';
 import {markPrivateFetch,markSealedFetch} from '../src/shielded/network-privacy.ts';
@@ -1148,11 +1150,57 @@ async function fundPrivate(wallet:ShieldedWallet,notes:{amount:bigint;asset?:big
 }
 const recipient=shieldedKeysOf(hash,'22'.repeat(32));
 
+test('a two-leg link pays privately when the pool covers it, on its Arkade leg when only that balance can, and says why when neither can',async()=>{
+ const wallet=await open(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();
+ const link=payTarget(`bitcoin:?ark=${elsewhere}&shielded=${wallet.shieldedAddress()}&amount=0.000005`).to,target=()=>sendTarget(undefined,link,500n,wallet.maxPrivatePayment());
+ const route=()=>wallet.router().route({raw:target(),amount:500});
+ try{
+  await assert.rejects(route(),{message:'No single note in the pool covers this amount, and your Arkade balance holds only 0 sats.'});
+  wallet.getSpendableVtxos=async()=>[{value:500}] as never;
+  assert.deepEqual([target(),(await route()).railId],[elsewhere,'ark'],'the payee and rail a scanned link got on main');
+  await fundPrivate(wallet,[{amount:500n}]);
+  assert.deepEqual([target(),(await route()).railId],[link,'shielded']);
+ }finally{await wallet.dispose();}
+});
+
+test('a two-leg link with an on-chain path pays its shielded or Arkade leg, never the path',async()=>{
+ const wallet=await open(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode(),onchain='tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l';
+ const link=payTarget(`bitcoin:${onchain}?ark=${elsewhere}&shielded=${wallet.shieldedAddress()}&amount=0.000005`).to,paid:unknown[][]=[],sent:unknown[]=[];
+ wallet.pay=(async(...args:unknown[])=>{paid.push(args);return {id:'h'};}) as never;wallet.send=(async(params:unknown)=>{sent.push(params);return 'ab'.repeat(32);}) as never;
+ const pay=async()=>{const quote=await wallet.router().route({raw:sendTarget(undefined,link,500n,wallet.maxPrivatePayment()),amount:500});await (await quote.send() as {settled?:()=>Promise<unknown>}).settled?.();return quote.railId;};
+ try{
+  assert.equal(link,`bitcoin:${onchain}?ark=${elsewhere}&shielded=${wallet.shieldedAddress()}&amount=0.000005`);
+  wallet.getSpendableVtxos=async()=>[{value:500}] as never;
+  assert.deepEqual([await pay(),sent],['ark',[{address:elsewhere,amount:500}]],'the pool cannot cover it, so the Arkade leg pays');
+  await fundPrivate(wallet,[{amount:500n}]);
+  assert.deepEqual([await pay(),paid],['shielded',[[wallet.shieldedAddress(),500n,undefined]]]);
+  assert.ok(![...paid.flat(),...sent.map(s=>(s as {address:string}).address)].includes(onchain));
+ }finally{await wallet.dispose();}
+});
+
+test('a Lightning payout keeps the pool\'s own deposit floor plus ten minutes for proving and the batch',()=>{
+ const floor=/DEPOSIT_FLOOR_MS=(\d+)\*3600_000[,;]/.exec(readFileSync(new URL('../src/rollup/service.ts',import.meta.url),'utf8'));
+ assert.ok(floor,'service.ts still names DEPOSIT_FLOOR_MS in hours');
+ assert.equal(PAYOUT_FLOOR_MS,Number(floor[1])*3600_000+10*60_000);
+});
+
+test('an Arkade payment the pool leaves to the public rail is refused at quote time when the Arkade balance is short',async()=>{
+ const wallet=await open(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();
+ try{
+  await assert.rejects(wallet.router().route({raw:elsewhere,amount:8000}),{message:'No single note in the pool covers this amount, and your Arkade balance holds only 0 sats.'});
+  await fundPrivate(wallet,[{amount:500n}]);
+  await assert.rejects(wallet.router().route({raw:POOL_ADDRESS,amount:500}),{message:'Your Arkade balance holds only 0 sats.'});
+  wallet.getSpendableVtxos=async()=>[{value:300},{value:200}] as never;
+  assert.equal((await wallet.router().route({raw:POOL_ADDRESS,amount:500})).railId,'ark');
+  await assert.rejects(wallet.router().route({raw:POOL_ADDRESS,amount:501}),{message:'No single note in the pool covers this amount, and your Arkade balance holds only 500 sats.'});
+ }finally{await wallet.dispose();}
+});
+
 test('existing and new routers keep the original pool excluded after status loses or changes its address',async()=>{
  const wallet=await open(),router=wallet.router(),decoded=ArkAddress.decode(POOL_ADDRESS);
  const elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();
  try{
-  await fundPrivate(wallet,[{amount:500n}]);
+  await fundPrivate(wallet,[{amount:500n}]);wallet.getSpendableVtxos=async()=>[{value:500}] as never;
   assert.equal(wallet.canWithdraw(500n),true);
   assert.equal((await router.route({raw:POOL_ADDRESS,amount:500})).railId,'ark');
   for(const latest of [{phase:'starting',message:'restart'} as RollupPoolStatus,{...status(1),pool:{...status(1).pool!,address:elsewhere}}]){

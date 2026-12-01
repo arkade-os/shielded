@@ -14,7 +14,7 @@ import {destinationFieldOf} from '../packages/protocol/src/rollup/notes.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {IndexedDbLightningRepository,InMemoryLightningRepository,type LightningRepository} from '../src/shielded/lightning-repository.ts';
 import {LightningSessionBusy,artifactWallet,createPrivateLightning,lightningOwner,lightningSigner,materializeLightningArtifact,sealedContractReads,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
-import {ShieldedWallet} from '../src/shielded/wallet.ts';
+import {PAYOUT_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
 import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shielded/lightning-exit-witness.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
@@ -588,6 +588,48 @@ test('receipt history refreshes when shielding starts before its durable submiss
  }finally{finish();await service[Symbol.asyncDispose]();}
 });
 
+test('a Lightning payout inside the shield floor is not shielded, and reads as expiring',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],now=Date.now();
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});const contract=f.contracts[0]!,coin={...payoutCoin(contract.script),expiresAt:new Date(now+PAYOUT_FLOOR_MS+1)};
+  contract.vtxos=[coin];f.base.getVtxos=async()=>[coin] as never;
+  const outcome=async()=>(await service.getActivityHistory())[0]!.intent?.outcome,scan=async()=>{for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:contract.script});await flushTasks();};
+  assert.equal(await outcome(),'received');
+  coin.expiresAt=new Date(now+PAYOUT_FLOOR_MS);await scan();
+  assert.deepEqual([f.shielded.length,errors,await outcome()],[0,[],'expiring'],'the pool would drop it, so no proof is made or posted, and no error repeats');
+  await journal.create(shieldingRecord('saved',coin));await scan();
+  assert.deepEqual([f.shielded.length,await outcome()],[1,'shielding'],'a prepared attempt still goes on');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a Lightning payout still shields in its last hour before the pool\'s 24-hour floor, since it cannot be renewed',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),now=Date.now(),hour=3600_000;
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await service.receive({via:'lightning',amount:1000n});const contract=f.contracts[0]!,base=payoutCoin(contract.script);
+  const late={...base,vout:1,expiresAt:new Date(now+24*hour+5*60_000)},last={...base,vout:0,expiresAt:new Date(now+24*hour+30*60_000)};
+  contract.vtxos=[last,late];f.base.getVtxos=async()=>[last,late] as never;
+  for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:contract.script});await flushTasks();
+  assert.deepEqual(f.shielded.map(args=>args[0].vout),[0]);
+  assert.equal((await service.getActivityHistory()).find(row=>(row.intent?.metadata as {outpoint:string}).outpoint.endsWith(':1'))!.intent?.outcome,'expiring');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a swept Lightning payout reads as swept in history, and one past its expiry as expired',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),now=Date.now();
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await service.receive({via:'lightning',amount:1000n});const contract=f.contracts[0]!,base=payoutCoin(contract.script),past=new Date(now-1);
+  contract.vtxos=[{...base,vout:0,isSwept:true,expiresAt:past},{...base,vout:1,expiresAt:new Date(now)},{...base,vout:2,expiresAt:past,isSpent:true,spentBy:'ef'.repeat(32)},{...base,vout:3,value:329,expiresAt:new Date(now+60_000)},{...base,vout:4}];
+  const outcomes=Object.fromEntries((await service.getActivityHistory()).map(row=>[(row.intent?.metadata as {outpoint:string}).outpoint.slice(-1),row.intent?.outcome]));
+  assert.deepEqual(outcomes,{0:'swept',1:'expired',2:'received',3:'expiring',4:'received'},'a spent payout keeps its old reading; a coin with no expiry is unchanged');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
 test('subdust Lightning receipts remain visible, distinct outpoints do not merge and unrelated events do not refresh them',async()=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
  try{
@@ -1042,9 +1084,77 @@ test('terminal updates during acceptance dispose once after the payment returns 
  try{
   const result=await service.accept(await service.quote({to:'invoice'}));assert.equal(result.outcome,'paid');
   assert.equal(f.funded.length,1);assert.equal(f.live.size,0);assert.equal(f.closed.length,1);
-  assert.equal((await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool))[0]!.state,'ended');
+  assert.deepEqual((await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool)).map(a=>[a.state,a.unaccepted]),[['ended',undefined]],'an accepted swap that ends keeps its receipt repair');
   assert.equal(f.contracts.length,1);
  }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a Lightning invoice under 330 sats is refused as below the pool floor, before anything is allocated',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository();f.wallet.canWithdraw=(n:bigint)=>n>=330n&&n<=5000n;
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await assert.rejects(service.quote({to:'lntbs-invoice',amount:100n}),{message:'Lightning payments from the pool start at 330 sats.'});
+  assert.deepEqual(await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool),[]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a Lightning quote that fails after its artifact is allocated ends that artifact',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository();let checks=0;f.wallet.canWithdraw=()=>++checks===1;
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await assert.rejects(service.quote({to:'invoice'}),/and its fee/);
+  assert.deepEqual((await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool)).map(a=>[a.state,a.unaccepted]),[['ended',true]]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a shown Lightning quote nobody accepts is ended once it expires',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey());
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await service.quote({to:'invoice'});
+  const pass=async()=>{t.mock.timers.tick(20_000);for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+  await pass();assert.deepEqual((await journal.artifacts(ownerKey,pool)).map(a=>a.state),['quoted']);
+  t.mock.timers.tick(600_000);await pass();
+  assert.deepEqual([(await journal.artifacts(ownerKey,pool)).map(a=>[a.state,a.unaccepted]),f.live.size],[[['ended',true]],0]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a send quote that expired unpaid is not reopened for receipt repair at the next start',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey());
+ const artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(ownerKey,pool,'send')),name=`shielded-lightning-${ownerKey}-${pool}-${artifact.id}`;
+ await journal.updateArtifact(ownerKey,pool,{...artifact,state:'quoted',quoteId:'q',expiresAt:Math.floor(Date.now()/1000)-1});
+ const acquired:string[]=[],opened:string[]=[];
+ const open=()=>createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:db=>{opened.push(db);return f.repositoryFor(db);},clientFactory:f.clientFactory,acquireSession:lock=>{acquired.push(lock);return f.acquireSession(lock);},legacyRecovery:false});
+ await (await open())[Symbol.asyncDispose]();
+ assert.deepEqual([acquired.filter(n=>n===name).length,opened.filter(n=>n===name)],[1,[]],'ending it takes its lock once, and the same start does not repair it');
+ acquired.length=0;await (await open())[Symbol.asyncDispose]();
+ assert.deepEqual([acquired.filter(n=>n===name),opened.filter(n=>n===name)],[[],[]]);
+});
+
+test('a journal write that fails while ending an expired quote still closes its session and finishes the pass',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey()),update=journal.updateArtifact.bind(journal),errors:Error[]=[];
+ let failNext=false,scans=0;journal.updateArtifact=async(...args)=>{if(failNext){failNext=false;throw new Error('disk full');}return update(...args);};
+ f.base.getVtxos=async()=>{scans++;return [];};
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.quote({to:'invoice'});const before=scans;failNext=true;
+  t.mock.timers.tick(620_000);await flushTasks();
+  assert.deepEqual([f.live.size,scans>before,errors.map(e=>e.message)],[0,true,['disk full']]);
+  t.mock.timers.tick(20_000);await flushTasks();
+  assert.deepEqual((await journal.artifacts(ownerKey,pool)).map(a=>a.state),['ended'],'the next pass ends it from the journal');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a journal write that fails while ending a stale quote at startup is reported, and startup goes on',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey()),update=journal.updateArtifact.bind(journal),errors:Error[]=[];
+ const artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(ownerKey,pool,'send'));
+ await journal.updateArtifact(ownerKey,pool,{...artifact,state:'quoted',quoteId:'q',expiresAt:Math.floor(Date.now()/1000)-1});
+ let failNext=true;journal.updateArtifact=async(...args)=>{if(failNext){failNext=false;throw new Error('disk full');}return update(...args);};
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{assert.deepEqual([errors.map(e=>e.message).includes('disk full'),f.live.size],[true,0]);}
+ finally{await service[Symbol.asyncDispose]();}
 });
 
 for(const disposeDuringRepair of [false,true])test(`live terminal receipt repair uses atomic IndexedDB persistence ${disposeDuringRepair?'while disposal waits':'and enriches payer history'}`,async()=>{
@@ -1325,7 +1435,7 @@ async function longLivedWallet(sealed:boolean){
  for(let i=0;i<=SWAPS;i++){const artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(ownerKey,pool,i%2?'send':'receive'));await journal.updateArtifact(ownerKey,pool,i<SWAPS?{...artifact,state:'ended'}:artifact);if(i<SWAPS)ended.push(artifact.script!);}
  const open=()=>createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,sealed});
  const polled=()=>f.contracts.filter(contract=>contract.watch!=='retained').map(contract=>contract.script as string);
- return {open,polled,rows,payout,freshReads,fail,ended,settle:async(left=PRIVATE_PAYOUT_WINDOW+2)=>{for(let i=0;i<500&&polled().length>left;i++)await new Promise(resolve=>setImmediate(resolve));}};
+ return {f,journal,ownerKey,open,polled,rows,payout,freshReads,fail,ended,settle:async(left=PRIVATE_PAYOUT_WINDOW+2)=>{for(let i=0;i<500&&polled().length>left;i++)await new Promise(resolve=>setImmediate(resolve));}};
 }
 
 test(`sealed, ${PAYOUTS} Lightning address payouts and ${SWAPS} finished swaps poll only the newest ${PRIVATE_PAYOUT_WINDOW+1} payouts and the open swap: ${3*(PRIVATE_PAYOUT_WINDOW+2)} polling reads a minute, not ${3*(PAYOUTS+SWAPS+1)}`,async t=>{
@@ -1352,6 +1462,22 @@ test(`sealed, two payouts registered at once still leave only the newest ${PRIVA
  await Promise.all(added.map(({id,descriptor,address,script})=>service.registerPayouts([{id,descriptor,address,script}])));await service[Symbol.asyncDispose]();
  const polled=w.polled();
  assert.deepEqual([polled.length,polled.includes(w.rows[PAYOUTS-PRIVATE_PAYOUT_WINDOW]!.script),added.every(row=>polled.includes(row.script))],[PRIVATE_PAYOUT_WINDOW+2,false,true]);
+});
+
+test('sealed, quotes left unpaid by a closed tab are ended at startup and stop being polled, unless another tab still holds one',async t=>{
+ const w=await longLivedWallet(true),now=Date.now(),stale:string[]=[];
+ const add=async(state:'quoted'|'allocated',at=now)=>{
+  t.mock.method(Date,'now',()=>at);const allocated=await w.journal.allocateArtifact(w.ownerKey,pool,'send');t.mock.restoreAll();
+  const artifact={...await materializeLightningArtifact(w.f.base,allocated),state,...state==='quoted'?{quoteId:`q-${allocated.id}`,expiresAt:Math.floor(now/1000)-1}:{}};
+  await w.journal.updateArtifact(w.ownerKey,pool,artifact);return artifact;
+ };
+ for(let i=0;i<5;i++)stale.push((await add('quoted')).id);
+ stale.push((await add('allocated',now-11*60_000)).id);
+ const held=await add('quoted');w.f.live.add(`shielded-lightning-${w.ownerKey}-${pool}-${held.id}`);
+ const service=await w.open();await w.settle(PRIVATE_PAYOUT_WINDOW+3);await service[Symbol.asyncDispose]();
+ const states=new Map((await w.journal.artifacts(w.ownerKey,pool)).map(a=>[a.id,a.state+(a.unaccepted?' unaccepted':'')]));
+ assert.deepEqual([stale.map(id=>states.get(id)),states.get(held.id)],[stale.map(()=>'ended unaccepted'),'quoted']);
+ assert.deepEqual([w.polled().length,w.polled().includes(held.script!)],[PRIVATE_PAYOUT_WINDOW+3,true],'the open swap, a fresh allocation, stays watched as before');
 });
 
 test('unsealed, every payout and swap script stays watched, as before',async()=>{

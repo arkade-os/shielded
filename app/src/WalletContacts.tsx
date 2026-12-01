@@ -14,7 +14,7 @@ export function ContactsCard({storage,contacts,recents,recentsOn,onChange}:{stor
   if(failed)return setError(failed);
   reset();onChange();
  };
- return <details className="stock-card stock-advanced"><summary>Contacts</summary>
+ return <div className="stock-contacts">
   <p className="stock-muted">{CONTACT_PRIVACY}</p>
   {contacts.length===0?<p className="stock-muted">No contacts yet.</p>:<div className="stock-notes">
    {contacts.map(c=><div key={c.address}><span>{c.name}</span><span className="stock-muted">{shortValue(c.address)}</span>
@@ -34,7 +34,7 @@ export function ContactsCard({storage,contacts,recents,recentsOn,onChange}:{stor
   <label><input type="checkbox" name="remember-recents" checked={recentsOn} onChange={e=>done(setRecentsOn(storage,e.target.checked))}/>Remember recent payees</label>
   {recentsOn&&<p className="stock-muted">{RECENTS_LINE}</p>}
   {recents.length>0&&<button type="button" className="stock-ghost stock-mini" onClick={()=>done(clearRecents(storage))}>Clear recents</button>}
- </details>;
+ </div>;
 }
 
 export function ContactPicker({contacts,recents,onPick}:{contacts:Contact[];recents:Recent[];onPick:(address:string)=>void}){
