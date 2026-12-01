@@ -209,3 +209,12 @@ test('the passkey step says what the passkey is, asks for Options before the but
  assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('{(restore||choosing)&&<button className="wallet-onboarding-back" type="button" disabled={busy||transportBusy} onClick={()=>{setRestoring(false);setPasskeyStep(false);}}>'),'Back leaves either step for the first screen');
  assert.match(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),/\.wallet-onboarding-options label \{[^}]*min-height:24px/);
 });
+
+test('the restore step takes the phrase, or a passkey where passkeys work',()=>{
+ let restored=0;const passkey={onCreate:()=>{},onRestore:()=>{restored++;}};
+ const html=flow({passkey},['I already have a wallet']);
+ assert.match(html,/<textarea[^>]*placeholder="Enter your recovery phrase"[\s\S]*>Restore wallet<\/button><button class="wallet-onboarding-secondary" type="button">Restore with a passkey<\/button><\/form>/);
+ flow({passkey},['I already have a wallet','Restore with a passkey']);assert.equal(restored,1);
+ assert.doesNotMatch(flow({},['I already have a wallet']),/Restore with a passkey/);
+ assert.doesNotMatch(flow({passkey},['Use a passkey instead']),/Restore with a passkey/,'the passkey step only creates');
+});
