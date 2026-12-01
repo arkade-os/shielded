@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {commitNativeSetup,waitNativePasskeyForeground} from '../app/src/native-passkey-operation.ts';
-import {NATIVE_SETUP,pendingNativeSetup,prepareNativeSetup,reconcileNativeSetup} from '../app/src/native-setup-journal.ts';
+import {BACKED_UP,NATIVE_SETUP,pendingNativeSetup,prepareNativeSetup,reconcileNativeSetup} from '../app/src/native-setup-journal.ts';
+import {readFileSync} from 'node:fs';
 
 test('a prompt return waits for page and native activation without accepting another generation',async()=>{
  let visible=false,reads=0,delays=0;
@@ -121,4 +122,23 @@ test('the tracked random write includes a failed metadata commit and keeps its a
  await assert.rejects(commitNativeSetup({expected,status:async()=>expected,current(){},foreground:()=>true,storage,secret,metadata:{created:123},recordBeforeWrite:false,read:async()=>null,write:async value=>{vault=value;},onWrite:promise=>{tracked=promise;}}),/metadata unavailable/);
  await assert.rejects(tracked!,/metadata unavailable/);assert.equal(vault,secret);assert.ok(pendingNativeSetup(storage));
  reconcileNativeSetup(storage,vault,false);assert.equal(pendingNativeSetup(storage),undefined);assert.equal(storage.getItem('shielded-rollup-wallet-created-v1'),'123');
+});
+
+test('a typed native restore marks the phrase saved only once committed; any other native setup drops an earlier mark',async()=>{
+ const run=async(o:{typed?:boolean;metadata?:Parameters<typeof commitNativeSetup>[0]['metadata'];fail?:boolean})=>{
+  const storage=memory();storage.setItem(BACKED_UP,'1');let vault:string|null=null;
+  const done=commitNativeSetup({expected,status:async()=>expected,current(){},foreground:()=>true,storage:storage as unknown as Storage,secret,metadata:o.metadata??{},read:async()=>vault,write:async value=>{if(o.fail)throw new Error('vault write failed');vault=value;},...o.typed?{typed:true}:{}});
+  if(o.fail)await assert.rejects(done,/vault write failed/);else await done;
+  return storage.getItem(BACKED_UP);
+ };
+ assert.equal(await run({typed:true}),'1','typed phrase restore');
+ assert.equal(await run({}),null,'a restore that was not typed');
+ assert.equal(await run({metadata:{passkey:{version:1,credentialId:'AQ',label:'Default',words:12}}}),null,'passkey restore');
+ assert.equal(await run({metadata:{created:123}}),null,'create');
+ assert.equal(await run({typed:true,fail:true}),'1','a write that fails commits nothing, so nothing is touched until a setup does');
+ const interrupted=memory();
+ await assert.rejects(commitNativeSetup({expected,status:async()=>expected,current(){},foreground:()=>true,storage:interrupted as unknown as Storage,secret,metadata:{},read:async()=>null,write:async()=>{throw new Error('killed');},typed:true}),/killed/);
+ assert.equal(interrupted.getItem(BACKED_UP),null,'nor sets it');
+ assert.equal(BACKED_UP,'shielded-rollup-wallet-backed-up-v1');
+ assert.ok(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8').includes('typed:restore&&!withPasskey&&!offer'));
 });

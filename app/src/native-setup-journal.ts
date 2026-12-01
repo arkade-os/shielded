@@ -2,7 +2,7 @@ import {sha256} from '@noble/hashes/sha2.js';
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils.js';
 import {PASSKEY,savePasskey,validPasskeyRecord,type PasskeyRecord} from './passkey-record.ts';
 
-export const NATIVE_SETUP='shielded-native-setup-v1',NATIVE_LOCK='shielded-native-lock-v1';
+export const NATIVE_SETUP='shielded-native-setup-v1',NATIVE_LOCK='shielded-native-lock-v1',BACKED_UP='shielded-rollup-wallet-backed-up-v1';
 const BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1',SENT='shielded-rollup-sent-v1';
 type Lock={words:12|24};
 type Setup={version:1;tag:string;passkey?:PasskeyRecord;created?:number;lock?:Lock};
@@ -46,7 +46,7 @@ export function reconcileNativeSetup(base:Storage,secret:string|null,locked:bool
  // A lock setup's phrase lived only in memory, so with an empty vault it can never finish.
  if(secret===null){if(!pending.lock)return pending;base.removeItem(NATIVE_SETUP);return;}
  if(pending.tag!==tag(secret))throw new Error('The vault secret does not match the pending setup. Keep the app data.');
- for(let i=base.length-1;i>=0;i--){const key=base.key(i);if(key&&(key.startsWith(BORN)||key===CREATED||key===SENT||key===PASSKEY||key===NATIVE_LOCK))base.removeItem(key);}
+ for(let i=base.length-1;i>=0;i--){const key=base.key(i);if(key&&(key.startsWith(BORN)||key===CREATED||key===SENT||key===PASSKEY||key===NATIVE_LOCK||key===BACKED_UP))base.removeItem(key);}
  savePasskey(base,pending.passkey);
  if(pending.lock&&locked)setNativeLock(base,pending.lock);
  if(pending.created!==undefined){base.setItem(BORN,'new');base.setItem(CREATED,String(pending.created));}

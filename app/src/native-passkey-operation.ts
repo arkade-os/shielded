@@ -1,5 +1,5 @@
 import type {NativeStatus} from '../../src/native/transport.ts';
-import {pendingNativeSetup,prepareNativeSetup,reconcileNativeSetup} from './native-setup-journal.ts';
+import {BACKED_UP,pendingNativeSetup,prepareNativeSetup,reconcileNativeSetup} from './native-setup-journal.ts';
 
 const changed=()=>new Error('The connection changed. Wait until it is ready and try again.');
 export async function waitNativePasskeyForeground(expected:NativeStatus,status:()=>Promise<NativeStatus>,current:()=>void,foreground:()=>boolean,delay:()=>Promise<void>=()=>new Promise(resolve=>setTimeout(resolve,50))){
@@ -15,7 +15,7 @@ export async function waitNativePasskeyForeground(expected:NativeStatus,status:(
  }
 }
 
-export async function commitNativeSetup(o:{expected:NativeStatus;status:()=>Promise<NativeStatus>;current:()=>void;foreground:()=>boolean;storage:Storage;secret:string;metadata:Parameters<typeof prepareNativeSetup>[2];recordBeforeWrite?:boolean;read:()=>Promise<string|null>;write:(secret:string)=>Promise<void>;onWrite?:(promise:Promise<void>)=>void}){
+export async function commitNativeSetup(o:{expected:NativeStatus;status:()=>Promise<NativeStatus>;current:()=>void;foreground:()=>boolean;storage:Storage;secret:string;metadata:Parameters<typeof prepareNativeSetup>[2];recordBeforeWrite?:boolean;typed?:boolean;read:()=>Promise<string|null>;write:(secret:string)=>Promise<void>;onWrite?:(promise:Promise<void>)=>void}){
  const recordBeforeWrite=o.recordBeforeWrite!==false,created=o.metadata.created;
  if(!recordBeforeWrite&&(o.metadata.passkey!==undefined||created===undefined||!Number.isSafeInteger(created)||created<0))throw new Error('The native setup metadata is invalid.');
  await waitNativePasskeyForeground(o.expected,o.status,o.current,o.foreground);
@@ -34,6 +34,8 @@ export async function commitNativeSetup(o:{expected:NativeStatus;status:()=>Prom
   // A fresh random seed has no recovery phrase yet; missing birth metadata after a lost acknowledgement safely triggers a full scan.
   if(!recordBeforeWrite)prepareNativeSetup(o.storage,o.secret,o.metadata);
   reconcileNativeSetup(o.storage,existing??o.secret,o.metadata.lock!==undefined);
+  // After the reconcile, which drops every earlier wallet's markers: only a committed typed restore holds its phrase.
+  if(o.typed)o.storage.setItem(BACKED_UP,'1');
  })();
  o.onWrite?.(writing);await writing;
 }

@@ -249,7 +249,7 @@ export default function NativeWallet(){
     }
     const master=restore?parseMasterSecret(phrase):crypto.getRandomValues(new Uint8Array(32));
     try{metadata=restore?{}:{created:Date.now()};return bytesToHex(master);}finally{master.fill(0);}
-   },secret=>commitNativeSetup({expected:operation.expected,status:nativeNetwork.status,current:check,foreground,storage:localStorage,secret,metadata,recordBeforeWrite:restore||withPasskey||!!offer,read:locked?()=>lockedReadBack(secret):getSecret,write:value=>{
+   },secret=>commitNativeSetup({expected:operation.expected,status:nativeNetwork.status,current:check,foreground,storage:localStorage,secret,metadata,typed:restore&&!withPasskey&&!offer,recordBeforeWrite:restore||withPasskey||!!offer,read:locked?()=>lockedReadBack(secret):getSecret,write:value=>{
     check();if(!foreground())throw new Error('Wait until the wallet is active before confirming secure storage.');setupAllowed.current=false;setSetup(false);setPhase('Confirming secure wallet storage');
     if(!locked)return restore?restoreOverLock(()=>createSecret(value)):createSecret(value);
     // Cached as soon as it is stored: if the prompt sent the app to the background, the next open still asks no second time.
