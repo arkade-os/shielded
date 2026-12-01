@@ -430,7 +430,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  const warned=new Set<string>();
  /** With `txid`, false says this call could not read that plan. */
  const adopt=async(txid?:string):Promise<RollupTick|false>=>{
-  for(const name of txid?[`${txid}.json`]:readdirSync(kept)){
+  for(const name of txid?[`${txid}.json`]:readdirSync(kept).filter(name=>/^[0-9a-f]{64}\.json$/.test(name))){
    let plan:RollupEpochPlan,head:{txid:string;vout:number};
    try{plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;head=headOf(plan);}
    catch(error){if(!warned.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);warned.add(name);if(txid)return false;continue;}

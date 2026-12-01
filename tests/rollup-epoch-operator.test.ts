@@ -762,6 +762,12 @@ test('a follow of a batch whose kept plan is torn is followed chain-only, as not
  assert.deepEqual([chainOnly(recordAt(w,0)),stateAt(op)],[true,headAt(op)]);
 });
 
+test('only <txid>.json in abandoned/ is a kept plan, so a whole leftover temp file is never adopted',async t=>{
+ const {w,op,net}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),dir=join(w.dir,'abandoned'),name=`${landedTx(w,0).tx.id}.json`;
+ fs.renameSync(join(dir,name),join(dir,`${name}.tmp`));writeFileSync(join(dir,'notes.txt'),'kept by a person');net.indexed=true;
+ assert.deepEqual([await op.tick(),readdirSync(dir).sort(),warn.mock.calls.length],[undefined,[`${name}.tmp`,'notes.txt'],0]);
+});
+
 test('a kept plan that failed to read once is read again, so a later follow still waits for it and the tick adopts it',async t=>{
  const {w,op,net,expected}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),read=fs.readFileSync;let busy=1;
  t.mock.method(fs,'readFileSync',(...args:Parameters<typeof fs.readFileSync>)=>{if(busy&&String(args[0]).includes('abandoned')){busy--;throw Object.assign(new Error('EBUSY: resource busy or locked'),{code:'EBUSY'});}return read(...args);});
