@@ -21,7 +21,7 @@ test('Settings lists its rows in order, each with an icon, a title, one line and
  assert.match(html,/class="stock-security-choice stock-security-danger" data-settings-row="clear"/);
 });
 
-test('Contacts counts what is saved; rows wait for the pool as the Home blocks did',()=>{
+test('Contacts counts what is saved; Recovery phrase and Clear wallet never wait for the pool, Contacts and Viewing access wait for its first answer, Wallet details for ready',()=>{
  assert.ok(menu({contacts:2}).includes('<small>2 saved</small>'));
  assert.deepEqual(titles(menu({settled:false,ready:false})),['Recovery phrase','Hide balance','Network','About Shielded','Clear wallet']);
  assert.deepEqual(titles(menu({ready:false,canReveal:false,canClear:false})),['Contacts','Viewing access','Hide balance','Network','About Shielded']);
