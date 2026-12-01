@@ -11,7 +11,7 @@ import {PASSKEY_SEED_SALT,type PasskeyFallback,type PasskeyWordCount} from '../p
 import {parseMasterSecret} from '../packages/protocol/src/wallet-keys.ts';
 import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {LOCKED,createLockedPageWallet,lockedRecordOf,unlockPageWallet} from '../app/src/locked-wallet.ts';
-import {BORN,CREATED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,backupEligible,flaggingClient,passkeyConfirmable,pageCache,passkeyFailureView,passkeyRestored,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
+import {BACKED_UP,BORN,CREATED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,backupEligible,flaggingClient,passkeyConfirmable,pageCache,passkeyFailureView,passkeyRestored,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
 import {WalletBackupCard,WalletPhrase} from '../app/src/WalletSecurityMenu.tsx';
 
 const RP='shielded.mutinynet.arkade.sh';
@@ -411,4 +411,17 @@ test('a passkey kept on one device asks for the backup on Home (G-02)',()=>{
  assert.ok(wallet.includes('createPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,wordCount,client:flaggingClient(eligible=>{passkeyEligible.current=eligible;})})'));
  assert.equal(wallet.match(/setDeviceOnly\(passkeyEligible\.current===false\)/g)?.length,2,'after a create and after a confirm');
  assert.ok(wallet.includes('<WalletBackupCard words={phraseWords} deviceOnly={deviceOnly} onBackup={()=>openSettings(\'phrase\')}/>'));
+});
+
+test('a wallet restored from a typed phrase counts as backed up; a passkey restore or a create does not',async()=>{
+ const phrase=storageOf(),passkey=storageOf(),made=storageOf(),synced=syncedPasskeys();
+ await createPasskeyPageWallet(made,{rpId:RP,wordCount:12,client:synced.client()});
+ await restorePageWallet('abandon '.repeat(11)+'about',{...restoreInto(phrase,[]),typed:true});
+ passkey.setItem(BACKED_UP,'1');
+ await restorePasskeyPageWallet({...restoreInto(passkey,[]),rpId:RP,client:synced.client()});
+ assert.deepEqual([phrase,passkey,made].map(s=>s.getItem(BACKED_UP)),['1',null,null],'an earlier wallet\'s flag does not carry over to a passkey restore');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('restorePageWallet(restore,{...options,typed:true})'));
+ assert.ok(wallet.includes("[backedUp,setBackedUp]=useState(()=>storage.getItem(BACKED_UP)==='1')"),'read after the restore reloads, so no backup card');
+ assert.equal(BACKED_UP,'shielded-rollup-wallet-backed-up-v1');
 });
