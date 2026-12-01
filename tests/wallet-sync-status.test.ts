@@ -32,7 +32,7 @@ test('Activity says it is reading until history arrives, shows a failed read wit
  const failed=view(false,'Wallet indexer could not be reached. Wallet data may be out of date.');
  assert.match(failed,/role="alert"[^>]*>.*Wallet indexer could not be reached/);assert.match(failed,/>Retry<\/button>/);assert.doesNotMatch(failed,/No activity yet|Reading your activity/);
  assert.match(view(false,pageBusyText(40_000)),/Reading your activity…/,'a rate-limit wait is not a failure');
- assert.match(view(true,''),/No activity yet\./);assert.match(view(true,'later refresh failed'),/No activity yet\./);
+ assert.match(view(true,''),/No activity yet\./);
 });
 
 test('the wallet wires Activity to its first history read and gates the first-payment prompt on it',async()=>{
@@ -41,6 +41,23 @@ test('the wallet wires Activity to its first history read and gates the first-pa
  assert.ok(wallet.includes('setHistoryError(errors.history??\'\');if(data.history)setHistoryRead(true);'),'the unconditional call first, so it cannot read as a missing brace');
  assert.ok(wallet.includes('setNotice(undefined);setHistoryRead(false);setHistoryError(\'\');'),'a replaced wallet reads again');
  assert.ok(wallet.includes('const historyContent=(items:typeof historyItems)=>!rows.length?<ActivityEmpty read={historyRead} error={historyError} onRetry={()=>refreshRef.current?.request(true)}/>:<ul>{items}</ul>;'));
- assert.ok(wallet.includes('{historyRead&&!rows.length&&<button type="button" className="stock-primary"'));
+ assert.ok(wallet.includes('{historyRead&&!historyError&&!rows.length&&<button type="button" className="stock-primary"'),'no first-payment prompt over a failed or waiting read');
  assert.doesNotMatch(wallet,/'No activity yet\.'|synced&&!rows\.length/);
+});
+
+test('with no rows, a later failed history read wins over the empty state, while a busy wait still reads as reading',async()=>{
+ const {ActivityEmpty}=await import('../app/src/WalletSyncStatus.tsx');
+ const view=(read:boolean,error:string)=>renderToStaticMarkup(createElement(ActivityEmpty,{read,error,onRetry(){}}));
+ const failed=view(true,'Wallet indexer could not be reached. Wallet data may be out of date.');
+ assert.match(failed,/role="alert"[^>]*>Wallet indexer could not be reached[^<]*<button[^>]*>Retry<\/button>/);assert.doesNotMatch(failed,/No activity yet/);
+ assert.match(view(true,pageBusyText(40_000)),/Reading your activity…/);assert.doesNotMatch(view(true,pageBusyText(40_000)),/No activity yet|Retry/);
+ assert.match(view(true,''),/No activity yet\./);
+});
+
+test('reading and empty share one persistent status element, and a failure is a separate alert',async()=>{
+ const {ActivityEmpty}=await import('../app/src/WalletSyncStatus.tsx');
+ const view=(read:boolean,error:string)=>renderToStaticMarkup(createElement(ActivityEmpty,{read,error,onRetry(){}}));
+ assert.equal(view(false,''),'<p class="stock-muted" role="status">Reading your activity…</p>');
+ assert.equal(view(true,''),'<p class="stock-muted" role="status">No activity yet.</p>','the same element, so the result is announced');
+ assert.match(view(false,'refused'),/^<p class="stock-blocked" role="alert">refused <button/);
 });

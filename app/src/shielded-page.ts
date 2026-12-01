@@ -342,8 +342,8 @@ export function pageSheet(render:(state:StepState|undefined)=>void){
  type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
  let generation=0,active:Owner|undefined,state:StepState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
  const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
- // The newest deferred handle only: one that succeeded meanwhile has nothing left to say, a running or failed one is watched (so announce's empty rejection handler is deliberate: a failure stays not-done).
- function flush(){const last=deferred.at(-1);deferred=[];if(last&&!last.done)api.watch(last.handle,last.title);}
+ // Only the newest that has not succeeded: a running or failed one is watched (so announce's empty rejection handler is deliberate: a failure stays not-done).
+ function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title);}
  function begin(title:string):Owner{
   let off=()=>{},dismissed=false;active?.attach(()=>{});const mine=++generation;
   const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=next;render(next);};
