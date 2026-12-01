@@ -410,7 +410,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(send&&!wallet.canWithdraw(quoted.give.amount))throw new Error('No single unreserved pool note covers this Lightning payment and its fee');
    artifact.state='quoted';artifact.quoteId=quoted.id;artifact.expiresAt=quoted.expiresAt;await journal.updateArtifact(owner,pool,artifact);session.quote=quoted;
    return quoted;
-  }catch(error){artifact.state='ended';await journal.updateArtifact(owner,pool,artifact).catch(report);await close(session);throw error;}
+  }catch(error){artifact.state='ended';artifact.unaccepted=true;await journal.updateArtifact(owner,pool,artifact).catch(report);await close(session);throw error;}
  };
  // On the session's own artifact: accept and bind save that object again, which would drop a copy saved apart.
  const recordLightning=async(quoteId:string,lightning:string)=>{const session=[...sessions.values()].find(s=>s.artifact.quoteId===quoteId);if(session){session.artifact.lightning=lightning;await journal.updateArtifact(owner,pool,session.artifact);}};
@@ -444,7 +444,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  const endStale=async(artifact:LightningArtifact)=>{
   if(!stale(artifact)||sessions.has(artifact.id))return;
   const release=await acquireSession(`${namespace}-${artifact.id}`).catch(()=>undefined);if(!release)return;
-  try{const current=(await journal.artifacts(owner,pool)).find(a=>a.id===artifact.id);if(current&&stale(current)){current.state='ended';await journal.updateArtifact(owner,pool,current);artifact.state='ended';}}
+  try{const current=(await journal.artifacts(owner,pool)).find(a=>a.id===artifact.id);if(current&&stale(current)){current.state='ended';current.unaccepted=true;await journal.updateArtifact(owner,pool,current);artifact.state='ended';artifact.unaccepted=true;}}
   catch(error){report(error);}finally{await release();}
  };
  const takeOver=async(startup:boolean)=>{
@@ -469,7 +469,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    await waitForStartup(registerPayouts(restoredPayouts,true,signal));void retire();
    taking=takeOver(true);await waitForStartup(taking);
   for(const artifact of artifacts){
-   if(artifact.state==='ended'&&artifact.kind==='send'&&artifact.quoteId){
+   if(artifact.state==='ended'&&artifact.kind==='send'&&artifact.quoteId&&!artifact.unaccepted){
     try{
       const release=await acquireStartupSession(`${namespace}-${artifact.id}`);
       try{const repository=repositoryFor(`${namespace}-${artifact.id}`);try{await waitForStartup(repairReceipt(artifact,repository));}finally{await repository[Symbol.asyncDispose]?.();}}
@@ -489,7 +489,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(event.type!=='connection_reset'&&!payouts.has(event.contractScript))return;
    wallet.changed();if(event.type==='vtxo_received'||event.type==='connection_reset')void scan().catch(report);
   });
-  const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now()){session.artifact.state='ended';await journal.updateArtifact(owner,pool,session.artifact).catch(report);await close(session);}else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
+  const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now()){session.artifact.state='ended';session.artifact.unaccepted=true;await journal.updateArtifact(owner,pool,session.artifact).catch(report);await close(session);}else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
   timer=setTimeout(()=>void tick(),20_000);
   return {resolve:input=>discovery.resolve(input),markets:()=>discovery.markets(),quote,accept,receive,exitPayout,registerPayouts:(records,signal)=>registerPayouts(records,true,signal),getActivityHistory,recordLightning,quoteRecovery,getRecovery:recovery.get,prepareRecovery:recovery.prepare,repairRecovery:recovery.repair,startRecovery:recovery.start,pauseRecovery:recovery.pause,
    onUpdate(listener){for(const update of updates.values())listener(update);listeners.add(listener);return()=>listeners.delete(listener);},[Symbol.asyncDispose]:dispose};

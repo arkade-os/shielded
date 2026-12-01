@@ -1084,7 +1084,7 @@ test('terminal updates during acceptance dispose once after the payment returns 
  try{
   const result=await service.accept(await service.quote({to:'invoice'}));assert.equal(result.outcome,'paid');
   assert.equal(f.funded.length,1);assert.equal(f.live.size,0);assert.equal(f.closed.length,1);
-  assert.equal((await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool))[0]!.state,'ended');
+  assert.deepEqual((await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool)).map(a=>[a.state,a.unaccepted]),[['ended',undefined]],'an accepted swap that ends keeps its receipt repair');
   assert.equal(f.contracts.length,1);
  }finally{await service[Symbol.asyncDispose]();}
 });
@@ -1103,7 +1103,7 @@ test('a Lightning quote that fails after its artifact is allocated ends that art
  const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
  try{
   await assert.rejects(service.quote({to:'invoice'}),/and its fee/);
-  assert.deepEqual((await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool)).map(a=>a.state),['ended']);
+  assert.deepEqual((await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool)).map(a=>[a.state,a.unaccepted]),[['ended',true]]);
  }finally{await service[Symbol.asyncDispose]();}
 });
 
@@ -1116,8 +1116,20 @@ test('a shown Lightning quote nobody accepts is ended once it expires',async t=>
   const pass=async()=>{t.mock.timers.tick(20_000);for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
   await pass();assert.deepEqual((await journal.artifacts(ownerKey,pool)).map(a=>a.state),['quoted']);
   t.mock.timers.tick(600_000);await pass();
-  assert.deepEqual([(await journal.artifacts(ownerKey,pool)).map(a=>a.state),f.live.size],[['ended'],0]);
+  assert.deepEqual([(await journal.artifacts(ownerKey,pool)).map(a=>[a.state,a.unaccepted]),f.live.size],[[['ended',true]],0]);
  }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a send quote that expired unpaid is not reopened for receipt repair at the next start',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey());
+ const artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(ownerKey,pool,'send')),name=`shielded-lightning-${ownerKey}-${pool}-${artifact.id}`;
+ await journal.updateArtifact(ownerKey,pool,{...artifact,state:'quoted',quoteId:'q',expiresAt:Math.floor(Date.now()/1000)-1});
+ const acquired:string[]=[],opened:string[]=[];
+ const open=()=>createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:db=>{opened.push(db);return f.repositoryFor(db);},clientFactory:f.clientFactory,acquireSession:lock=>{acquired.push(lock);return f.acquireSession(lock);},legacyRecovery:false});
+ await (await open())[Symbol.asyncDispose]();
+ assert.deepEqual([acquired.filter(n=>n===name).length,opened.filter(n=>n===name)],[1,[]],'ending it takes its lock once, and the same start does not repair it');
+ acquired.length=0;await (await open())[Symbol.asyncDispose]();
+ assert.deepEqual([acquired.filter(n=>n===name),opened.filter(n=>n===name)],[[],[]]);
 });
 
 test('a journal write that fails while ending an expired quote still closes its session and finishes the pass',async t=>{
@@ -1463,8 +1475,8 @@ test('sealed, quotes left unpaid by a closed tab are ended at startup and stop b
  stale.push((await add('allocated',now-11*60_000)).id);
  const held=await add('quoted');w.f.live.add(`shielded-lightning-${w.ownerKey}-${pool}-${held.id}`);
  const service=await w.open();await w.settle(PRIVATE_PAYOUT_WINDOW+3);await service[Symbol.asyncDispose]();
- const states=new Map((await w.journal.artifacts(w.ownerKey,pool)).map(a=>[a.id,a.state]));
- assert.deepEqual([stale.map(id=>states.get(id)),states.get(held.id)],[stale.map(()=>'ended'),'quoted']);
+ const states=new Map((await w.journal.artifacts(w.ownerKey,pool)).map(a=>[a.id,a.state+(a.unaccepted?' unaccepted':'')]));
+ assert.deepEqual([stale.map(id=>states.get(id)),states.get(held.id)],[stale.map(()=>'ended unaccepted'),'quoted']);
  assert.deepEqual([w.polled().length,w.polled().includes(held.script!)],[PRIVATE_PAYOUT_WINDOW+3,true],'the open swap, a fresh allocation, stays watched as before');
 });
 
