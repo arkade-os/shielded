@@ -18,6 +18,9 @@ export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:s
  return typed.trim();
 }
 export const LINK_LINE='Anyone with this link can claim it until it is claimed; you can take it back before then.';
+export type LinkChoice={amount:string;key:string};
+/** A link review lives only while the form still yields the amount it opened for, text and atomic value alike, so it never reopens without a new press. */
+export const keptLinkReview=<T extends LinkChoice>(review:T|undefined,now:LinkChoice|undefined):T|undefined=>review&&now&&review.amount===now.amount&&review.key===now.key?review:undefined;
 export type PaymentReview={amount:string;send:string;asset?:boolean;to:string;name?:string;memo?:string;fee:number;total:number;expiresAt?:number;railId:string};
 /** A snapshot of the quote, kept for the expired, sending and result states after the quote itself is gone. */
 export function paymentReview(quote:Pick<RouteQuote,'railId'|'amount'|'fee'|'total'|'meta'>,o:{to:string;raw?:string;name?:(to:string)=>string|undefined;asset?:string}):PaymentReview{

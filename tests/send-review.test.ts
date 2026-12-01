@@ -11,7 +11,7 @@ import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
 import {SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
 import type {ShieldedWallet} from '../src/shielded/wallet.ts';
-import {LINK_LINE,LinkReview,SendResult,SendReview,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
+import {LINK_LINE,LinkReview,SendResult,SendReview,keptLinkReview,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
 import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pageQuotes,pageRefresh,pageSheet,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
@@ -43,7 +43,7 @@ test('compose can never send: its only handlers ask for a review, edit fields, s
  assert.ok(form.startsWith('<form className="stock-send" onSubmit={e=>{e.preventDefault();getQuote();}}>'),'Enter and the primary button only ask for a quote');
  assert.doesNotMatch(form,/submit\(|quotes\.send|quote\.send/);
  const handlers=[...form.matchAll(/on(?:Click|Submit)=\{/g)].map(m=>{let depth=1,at=m.index+m[0].length;const from=at;while(depth)depth+=form[at]==='{'?1:form[at]==='}'?-1:0,at++;return form.slice(from,at-1);});
- const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>void run\(\(\)=>wallet!\.merge\(sendField,3\),'Merging two notes'\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>setLinkReview\(performance\.now\(\)\)$/];
+ const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>void run\(\(\)=>wallet!\.merge\(sendField,3\),'Merging two notes'\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)$/];
  for(const handler of handlers)assert.ok(allowed.some(rule=>rule.test(handler)),`unexpected handler in compose: ${handler}`);
  assert.equal(handlers.length,allowed.length,'every allowed handler is present once');
 });
@@ -136,7 +136,7 @@ test('the compose words: Review, Checking…, Send as a link, and the payment se
  const form=compose();
  assert.ok(form.includes(`{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Checking…'}</>:'Review'}`));
  assert.doesNotMatch(form,/Get quote|Getting quote|Create a claim link/);
- assert.ok(form.includes('onClick={()=>setLinkReview(performance.now())}>Send as a link</button>'),'it opens the link review and moves nothing');
+ assert.ok(form.includes('onClick={()=>setLinkReview(linkNow&&{...linkNow,at:performance.now()})}>Send as a link</button>'),'it opens the link review and moves nothing');
  assert.ok(form.includes('<p className="stock-muted">Review contacts the payment service for Lightning invoices and addresses.'));
  assert.ok(form.includes('<summary>Where each kind of payment goes</summary>'));
 });
@@ -203,7 +203,7 @@ test('the result shows only while Send stays open on this payment, and every way
  assert.ok(wallet.includes('sendShown.current=sendVisible;useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);useEffect(()=>{setLinkReview(undefined);},[wallet]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);'));
  assert.ok(wallet.includes("sendVisible=tab==='send'&&(!docked||sheetOpen)"));
  assert.ok(wallet.includes('shownReview=review??(busy?sent?.review:undefined)'),'the sending state keeps the reviewed rows after the quote is spent');
- assert.ok(wallet.includes(":<>{sent?.result?<SendResult review={sent.review} {...sent.result} onDone={()=>{setSent(undefined);if(docked)setSheetOpen(false);else selectTab('home');}} onAnother={()=>{flushSync(()=>{setSent(undefined);setTo('');setAmount('');setAssetId('');setWithSats('');});recipientNode.current?.focus();}} onBack={()=>{flushSync(()=>setSent(undefined));amountNode.current?.focus();}} onActivity={()=>{setSent(undefined);if(docked)openPanel('activity');else selectTab('activity');}}/>:linkReview!==undefined&&linkAmount?<LinkReview "));
+ assert.ok(wallet.includes(":<>{sent?.result?<SendResult review={sent.review} {...sent.result} onDone={()=>{setSent(undefined);if(docked)setSheetOpen(false);else selectTab('home');}} onAnother={()=>{flushSync(()=>{setSent(undefined);setTo('');setAmount('');setAssetId('');setWithSats('');});recipientNode.current?.focus();}} onBack={()=>{flushSync(()=>setSent(undefined));amountNode.current?.focus();}} onActivity={()=>{setSent(undefined);if(docked)openPanel('activity');else selectTab('activity');}}/>:shownLink?<LinkReview amount={shownLink.amount} "));
 });
 
 test('notes in flight say they update once the pool confirms the batch',()=>{
@@ -313,7 +313,7 @@ test('Send as a link opens a review; only its Create link mints, after the settl
  assert.equal(settledAfter(1000,1000+QUOTE_SETTLE_MS),true);
  const wallet=page();
  assert.equal(wallet.match(/void mintLink\(\)/g)?.length,1,'mintLink is reached from one place');
- assert.ok(wallet.includes('onCreate={()=>{if(!settledAfter(linkReview,performance.now()))return;setLinkReview(undefined);void mintLink();}}'));
+ assert.ok(wallet.includes('onCreate={()=>{if(!settledAfter(shownLink.at,performance.now()))return;setLinkReview(undefined);void mintLink();}}'));
  assert.ok(wallet.includes('disabled={busy||restoring.current||!synced||!amount||sendBlocked}'),'today\'s guards on Create link');
  assert.ok(wallet.includes('onEdit={()=>{flushSync(()=>setLinkReview(undefined));amountNode.current?.focus();}}'));
  assert.ok(wallet.includes('<p className="stock-muted">{LINK_LINE}</p>'),'one sentence for the review and the minted link');
@@ -350,4 +350,22 @@ test('expiry swaps the label of the same button slot, and a mounting review take
  assert.deepEqual([(live[slot] as El).type,(expired[slot] as El).type,(live[slot] as El).key,(expired[slot] as El).key],['button','button',null,null],'same type, same index, no key: React keeps the DOM node, so focus on Send stays on Review again');
  const heading=live[0] as El;
  assert.deepEqual([heading.type,heading.props.tabIndex,typeof (heading as {props:{ref?:unknown}}).props.ref],['h3',-1,'function'],'Back to payment that lands on a still-live review focuses its heading as it mounts');
+});
+
+test('a link review belongs to the exact amount it opened for: once that changes it is gone, and only a new press opens another',()=>{
+ const opened={amount:'1 X',key:'x:1',at:1000},same={amount:'1 X',key:'x:1'};
+ assert.equal(keptLinkReview(opened,same),opened);
+ let state:typeof opened|undefined=opened;
+ for(const now of [undefined,{amount:'1 X',key:'x:1000000'},{amount:'5 sats',key:'btc:5'}]){
+  state=keptLinkReview(opened,now);assert.equal(state,undefined,JSON.stringify(now));
+ }
+ state=keptLinkReview(keptLinkReview(opened,undefined),same);
+ assert.equal(state,undefined,'typing the same amount again does not bring it back');
+ const fresh={...same,at:5000};
+ assert.equal(keptLinkReview(fresh,same),fresh,'a new press opens a fresh one');
+ assert.deepEqual([settledAfter(fresh.at,fresh.at+QUOTE_SETTLE_MS-1),settledAfter(fresh.at,fresh.at+QUOTE_SETTLE_MS)],[false,true],'with a fresh guard');
+ const wallet=page();
+ assert.ok(wallet.includes('shownLink=keptLinkReview(linkReview,linkNow)'),'shown only while the form yields the same amount');
+ assert.ok(wallet.includes('useEffect(()=>{if(linkReview&&!keptLinkReview(linkReview,linkNow))setLinkReview(undefined);},[linkReview,linkNow?.key,linkNow?.amount]);'),'and dropped the moment it does not');
+ assert.ok(wallet.includes("linkNow=linkAmount===undefined?undefined:{amount:linkAmount,key:assetId?`${assetId}:${units}`:`btc:${sendSats}`}"),'the atomic amount the mint reads, not only its text');
 });
