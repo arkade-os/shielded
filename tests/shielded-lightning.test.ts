@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {ArkAddress,PaymentRouter,SingleKey,makeHandle,type PaymentRail,type PaymentRequest,type RouteQuote} from '@arkade-os/sdk';
-import type {SwapRailClient} from '@arkade-os/swap';
+import {AmbiguousDestination,type SwapRailClient} from '@arkade-os/swap';
 import {FOREIGN_LNURL,LNURL_BASE,lightningRails,poolFunded} from '../src/shielded/lightning.ts';
 import {markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
@@ -10,6 +10,7 @@ import type {ShieldedWallet} from '../src/shielded/wallet.ts';
 const INVOICE='lntbs210n1p4dpvmxpp58d4nqkxz5htt4ctfhyvfqnx0947fyp4uvdyg3g9j6xhahn2dytrqdqqcqzzsxqyz5vqsp5nxkcjl99y7h0uyp34xwgw6cldflucq8r7ssk06vylsjld60lfzps9qxpqysgqrf3yfzavh34pu5t8ee9perqp35z6534k6q3m5v5xckdrm4l869yrxrm4pxslwvqtzql96m69hq7sxwptw5fry9u8h3twyrdenungqxcqafud53';
 const POOL='tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf84ckejct66mcfz88xtqfr9pxprckm7tkha23m0d0tnqzpw0r8gqtwfz8ete';
 const decoded=ArkAddress.decode(POOL),PAYEE=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();
+const BTC='tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l';
 const handle=()=>makeHandle('lightning',async emit=>{const result={railId:'lightning',txid:'ab'.repeat(32)};emit({status:'settled',result});return result;});
 
 function fakeWallet(o:{arkade:number;canWithdraw?:boolean}){
@@ -115,6 +116,18 @@ test('the wallet router sends an invoice to lightning, and a Lightning address t
  assert.deepEqual((await router.options(req('alice@pay.example',2000))).map(o=>o.railId),['lnurl-arkade','lnurl-lightning']);
  assert.deepEqual((await router.options(req(PAYEE,2000))).map(o=>o.railId),['shielded-withdraw'],'an Arkade address still leaves the pool directly');
  assert.deepEqual((await routerOf(false).options(req('alice@pay.example',2000))).map(o=>o.railId),['lnurl-lightning'],'a pool that cannot pay it whole leaves the Lightning option first');
+});
+
+test('a refused invoice says why, without echoing the invoice, while a link with an on-chain leg still pays on-chain',async()=>{
+ const refused=(to:string)=>new AmbiguousDestination(to,'lightning: the invoice expired 30s ago');
+ const swaps={resolve:async(input:{to:string})=>{throw refused(input.to);},markets:async()=>[],quote:async(input:{to:string})=>{throw refused(input.to);},accept:async()=>{throw new Error('not accepted here');},onUpdate:()=>()=>{}};
+ const {wallet}=fakeWallet({arkade:0}),router=new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never);
+ router.use({id:'onchain',match:req=>/^bitcoin:tb1/.test(req.raw),available:async()=>true,quote:async()=>({railId:'onchain',amount:1000,fee:0,total:1000,send:async()=>handle()})});
+ for(const rail of lightningRails(wallet,swaps as never))router.use(rail);
+ const error=await router.route(req(INVOICE)).then(()=>undefined,(e:Error)=>e);
+ assert.equal(error?.message,'This Lightning invoice cannot be paid: the invoice expired 30s ago.');
+ assert.ok(!error.message.includes(INVOICE));
+ assert.equal((await router.route(req(`bitcoin:${BTC}?amount=0.00001&lightning=${INVOICE}`))).railId,'onchain');
 });
 
 test('a Lightning address paid on its Arkade option records the address with the pool withdrawal',async t=>{
