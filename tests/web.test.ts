@@ -84,6 +84,22 @@ test('documents, built files, the worker and API answers all carry the security 
  }
 });
 
+test('an unknown page answers 404 with the shell, which says so; the API, built files and non-page requests keep a plain 404',async t=>{
+ const web=mkdtempSync(join(tmpdir(),'shielded-web-')),data=mkdtempSync(join(tmpdir(),'shielded-data-')),shell='<title>shell</title>',app=express();
+ mkdirSync(join(web,'assets'));for(const [file,body] of [['index.html',shell],['assets/a.js','// asset']])writeFileSync(join(web,file),body);
+ app.use(securityHeadersMiddleware);app.get('/api/rollup/status',(_req,res)=>res.json({ok:true}));serveWeb(app,web,data);
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+ t.after(()=>{server.close();rmSync(web,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});});
+ const get=async(path:string,{method='GET',accept='text/html,application/xhtml+xml,*/*;q=0.8'}={})=>{
+  const response=await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`,{method,headers:{accept}});
+  return {status:response.status,cache:response.headers.get('cache-control'),csp:!!response.headers.get('content-security-policy'),shell:(await response.text())===shell};
+ };
+ for(const path of ['/foo','/wallet/extra','/download/old','/.well-known/nothing'])assert.deepEqual(await get(path),{status:404,cache:'no-cache',csp:true,shell:true},path);
+ for(const path of ['/','/download','/wallet','/verify'])assert.deepEqual((await get(path)).status,200,path);
+ for(const [path,init] of [['/api/rollup/nope',{}],['/assets/missing.js',{}],['/downloads/native/x/y',{}],['/foo',{accept:'*/*'}],['/foo',{method:'POST'}]] as const)
+  assert.deepEqual([(await get(path,init)).status,(await get(path,init)).shell],[404,false],`${path} ${JSON.stringify(init)}`);
+});
+
 const pixels=(file:string)=>{const png=readFileSync(file);return `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`;};
 test('the page names its share card, icons and manifest, each a file under app/public, so Vite copies it beside the bundle and the app cache never lists it',()=>{
  const html=readFileSync('app/index.html','utf8'),tag=(pattern:RegExp)=>pattern.exec(html)?.[1];

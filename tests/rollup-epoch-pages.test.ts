@@ -61,6 +61,14 @@ test('the landing keeps private only what SECURITY.md says stays private, and sa
  for(const claim of [/co-spending multiple notes publicly groups them as belonging to one owner/,/notes from that epoch and the previous epoch cannot be recovered/,/unaudited research software for Mutinynet test coins/])assert.match(security,claim);
 });
 
+test('an unknown address shows Page not found in the landing\'s dress, with a way home and to the wallet',()=>{
+ const html=renderToStaticMarkup(createElement(ShieldedHome,{missing:true})),main=html.match(/<main>[\s\S]*<\/main>/)![0];
+ assert.match(main,/<h1 id="sh-missing-title">Page not found<\/h1><p class="sh-lead">There is no page at this address\.<\/p>/);
+ assert.deepEqual([...main.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map(m=>m[1]),['/','/wallet']);
+ assert.doesNotMatch(html,/class="sh-hero"|id="download"|href="#privacy"/);
+ assert.match(html,/<footer class="sh-footer">/);
+});
+
 test('the landing status line always says something',()=>{
  const line=(pool:object|undefined,error=false)=>statusLine(pool as never,error);
  assert.deepEqual([line(undefined),line(undefined,true),line({phase:'ready',message:''}),line({phase:'genesis',message:'Proving genesis'})],['Checking the pool…','Pool status is unavailable right now.','The test pool is open on Mutinynet.','Proving genesis']);

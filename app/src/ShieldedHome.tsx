@@ -192,7 +192,7 @@ export const statusLine=(pool:RollupPoolStatus|undefined,error:boolean)=>error?'
 export function MotionToggle({still,onToggle}:{still:boolean;onToggle:()=>void}){
  return <button type="button" className="sh-motion" aria-pressed={still} onClick={onToggle}>{still?'Play motion':'Pause motion'}</button>;
 }
-export default function ShieldedHome({downloadOnly=false}:{downloadOnly?:boolean}){
+export default function ShieldedHome({downloadOnly=false,missing=false}:{downloadOnly?:boolean;missing?:boolean}){
  useEffect(()=>{
   const observer=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){entry.target.setAttribute('data-visible','');observer.unobserve(entry.target);}},{rootMargin:'0px 0px -15% 0px'});
   document.querySelectorAll('[data-reveal]').forEach(node=>observer.observe(node));
@@ -200,14 +200,14 @@ export default function ShieldedHome({downloadOnly=false}:{downloadOnly?:boolean
   return()=>observer.disconnect();
  },[]);
  const [pool,setPool]=useState<RollupPoolStatus>(),[error,setError]=useState(false),[still,setStill]=useState(false);
- useEffect(()=>{if(!downloadOnly)landingStatus().then(setPool,()=>setError(true));},[downloadOnly]);
+ useEffect(()=>{if(!downloadOnly&&!missing)landingStatus().then(setPool,()=>setError(true));},[downloadOnly,missing]);
  const phase=pool?.phase,tone=error||phase==='blocked'?'is-blocked':phase==='ready'?'is-open':'';
  const status=statusLine(pool,error);
  const item=(text:string,n:number)=><li key={text} style={{'--n':n} as React.CSSProperties}>{text}</li>;
  return <div className={'shielded-home'+(downloadOnly?' sh-download-page':'')+(still?' sh-still':'')}>
-  <header className="sh-header"><a className="sh-wordmark" href="/">Shielded<span>on Arkade</span></a><nav aria-label="Main"><a href={downloadOnly?'/#privacy':'#privacy'}>Privacy</a><a href={downloadOnly?'/#how':'#how'}>How it works</a><a className="sh-download-nav" href="/download#download">Download</a><a className="sh-cta" href="/wallet">Open wallet</a></nav></header>
+  <header className="sh-header"><a className="sh-wordmark" href="/">Shielded<span>on Arkade</span></a><nav aria-label="Main"><a href={downloadOnly||missing?'/#privacy':'#privacy'}>Privacy</a><a href={downloadOnly||missing?'/#how':'#how'}>How it works</a><a className="sh-download-nav" href="/download#download">Download</a><a className="sh-cta" href="/wallet">Open wallet</a></nav></header>
   <main>
-   {downloadOnly?<NativeDownloads heading="h1"/>:<>
+   {missing?<section className="sh-section sh-missing" aria-labelledby="sh-missing-title"><h1 id="sh-missing-title">Page not found</h1><p className="sh-lead">There is no page at this address.</p><div className="sh-actions"><a className="sh-cta" href="/">Go to the home page</a><a href="/wallet">Open the wallet</a></div></section>:downloadOnly?<NativeDownloads heading="h1"/>:<>
    <section className="sh-hero" aria-labelledby="sh-title">
     <div className="sh-hero-text">
      <p className="sh-kicker">Private · Your keys · On Arkade</p>
