@@ -191,3 +191,16 @@ test('Send To and the restore phrase field are tied to the errors about them',as
  assert.ok(onboarding.includes('{error&&<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>}'));
  assert.ok(onboarding.includes('aria-invalid={!!error||undefined} aria-describedby={error?`${errorId} ${warningId}`:warningId}'));
 });
+
+test('copy buttons keep a polite live region and a denied clipboard is caught, not left unhandled',async t=>{
+ const {CopyButton}=await import('../app/src/components.tsx');
+ for(const props of [{value:'x'},{value:'x',label:'Copy address'}]){
+  const html=renderToStaticMarkup(createElement(CopyButton,props));
+  assert.match(html,/<\/button><span class="visually-hidden" role="status"><\/span>$/,'a sibling, since a button\'s children are presentational');
+ }
+ let calls=0;clipboard(t,async()=>{calls++;throw new Error('Permission denied');});
+ let click:(()=>Promise<void>)|undefined;
+ function Capture(){const view=CopyButton({value:'x'});click=find(view,node=>node.type==='button')?.props.onClick;return view;}
+ renderToStaticMarkup(createElement(Capture));assert.ok(click);
+ await assert.doesNotReject(click());assert.equal(calls,1);
+});

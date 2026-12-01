@@ -120,8 +120,8 @@ test('asking for an amount focuses the field that replaces the request, and remo
 
 test('copy and share form one group whose copy names what it copies, a payment link once an amount is set',()=>{
  const base={mode:'shielded',payload:'shielded',description:'Test receive',onModeChange:()=>{}} as const;
- assert.match(renderToStaticMarkup(createElement(ReceivePortal,{...base,value:'shrol_example'})),/<div class="receive-controls"><button[^>]*>Copy address<\/button><\/div>/);
- assert.match(renderToStaticMarkup(createElement(ReceivePortal,{...base,value:'bitcoin:?shielded=shrol_example&amount=0.00000330',amount:'330',onAmount:()=>{}})),/<div class="receive-controls"><button[^>]*>Copy payment link<\/button><\/div>/);
+ assert.match(renderToStaticMarkup(createElement(ReceivePortal,{...base,value:'shrol_example'})),/<div class="receive-controls"><button[^>]*>Copy address<\/button><span class="visually-hidden" role="status"><\/span><\/div>/);
+ assert.match(renderToStaticMarkup(createElement(ReceivePortal,{...base,value:'bitcoin:?shielded=shrol_example&amount=0.00000330',amount:'330',onAmount:()=>{}})),/<div class="receive-controls"><button[^>]*>Copy payment link<\/button><span class="visually-hidden" role="status"><\/span><\/div>/);
 });
 
 test('nothing on the receive sheet moves the QR: copy feedback overlays it, a mode change only fades, and the docked sheet keeps one height',()=>{

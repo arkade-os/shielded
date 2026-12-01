@@ -60,10 +60,10 @@
 .stock-page .receive-portal .receive-address-value{background:transparent;color:var(--receive-ink);border:0;box-shadow:none}
 .stock-page .receive-portal .receive-stage-copy h2{font-size:17px;color:var(--receive-ink)}
 .stock-page .receive-portal .receive-controls button{border:0;border-radius:0;box-shadow:none}
-.stock-page .receive-portal .receive-controls button+button{border-left:1px solid rgba(184,134,43,.45)}
+.stock-page .receive-portal .receive-controls button~button{border-left:1px solid rgba(184,134,43,.45)}
 .stock-page .receive-portal .receive-controls button:first-child{background:var(--receive-ink);border-color:var(--receive-ink);color:var(--receive-pearl)}
 .stock-page .receive-portal .receive-controls button:first-child{border-top-left-radius:999px;border-bottom-left-radius:999px}
-.stock-page .receive-portal .receive-controls button:last-child{border-top-right-radius:999px;border-bottom-right-radius:999px}
+.stock-page .receive-portal .receive-controls button:last-of-type{border-top-right-radius:999px;border-bottom-right-radius:999px}
 .stock-page .receive-portal .receive-controls button:focus-visible{outline-offset:-4px}
 .stock-page .receive-portal .receive-controls button:first-child:focus-visible{outline-color:var(--receive-gold-fill)}
 .stock-page .receive-portal .receive-action button{justify-self:center}
