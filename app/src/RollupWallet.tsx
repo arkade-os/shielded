@@ -644,7 +644,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  useEffect(()=>{if(assetId&&!sendAsset){setAssetId('');setAmount('');}},[assetId,!!sendAsset]);
  const amountScale=useRef<[string,number]>(['',0]);
  useEffect(()=>{const [id,was]=amountScale.current;amountScale.current=[assetId,decimals];if(id===assetId&&was!==decimals)setAmount('');},[assetId,decimals]);
- const arkAssetRecipient=!!assetId&&isValidArkAddress(arkTarget(to.trim())??''),carrier=arkAssetRecipient?withSats:'';
+ const arkAssetRecipient=!!assetId&&isValidArkAddress(arkTarget(to.trim())??''),carrier=arkAssetRecipient?withSats:'',carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:'';
  const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);
  const quoteContext={wallet:wallet??quotes,revision:wallet&&fundsRef.current?.wallet===wallet?fundsRef.current.watch.revision:0,key:requestKey};
  const {quote,error:quoteError,pending:quoting}=quotes.read(quoteContext);
@@ -652,10 +652,10 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   quotes.invalidate(quoteContext);
  },[wallet,requestKey,quoteContext.revision]);
  const getQuote=()=>{
-  if(!wallet||tab!=='send'||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||busyRef.current||restoring.current||quoting)return;
+  if(!wallet||tab!=='send'||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError||busyRef.current||restoring.current||quoting)return;
   const funds=fundsRef.current;if(funds?.wallet!==wallet)return;
   quotes.load({...quoteContext,revision:funds.watch.update()},()=>{
-   const request:PaymentRequest={raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrier||DUST),assets:[{assetId,amount:units!}]}:sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{})};
+   const request:PaymentRequest={raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}:sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{})};
    return pageQuoteRoute(()=>wallet.router().route(request),()=>startingRef.current);
   });
  };
@@ -945,14 +945,15 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
      {recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}
      <label>Amount ({unit})<input name="amount" inputMode={decimals>0?'decimal':'numeric'} value={amount} placeholder={invoiceCarriesAmount(to)?'From the invoice':undefined} aria-invalid={!!amountError||undefined} aria-describedby={amountError?'stock-amount-error':undefined} onChange={e=>setAmount(e.target.value)}/></label>
      {amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">{amountError}</p>}
-     {arkAssetRecipient&&<label>Sats with it<input inputMode="numeric" value={withSats} placeholder={String(DUST)} onChange={e=>setWithSats(e.target.value.replace(/\D/g,''))}/></label>}
+     {arkAssetRecipient&&<label>Sats with it<input name="with-sats" inputMode="numeric" value={withSats} placeholder={String(DUST)} aria-invalid={!!carrierError||undefined} aria-describedby={carrierError?'stock-with-sats-error':undefined} onChange={e=>setWithSats(e.target.value)}/></label>}
+     {carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}
       <p className="stock-muted">{synced?<>{sendAsset?.shielded===0n?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):sendLimitLine(maxSend,unit,sendCapped,decimals)}{sendCapped&&<> <button type="button" className="stock-textlink" disabled={walletBusy} onClick={()=>void run(()=>wallet!.merge(sendField,3),'Merging two notes')}>Combine notes</button></>}</>:'Syncing your wallet…'}</p>
      <details className="stock-more"><summary>Where each kind of payment goes</summary><p className="stock-muted">A shielded address pays privately inside the pool. An Arkade address leaves the pool, and the amount and destination become public.{batchStreams?' A Bitcoin address leaves the pool through a fresh key used only for that payment, so it is not linked to your deposit address.':' Private networking does not carry Bitcoin payments yet.'}{!lightningOn?' This server does not carry Lightning payments over private networking yet.':PRIVATE?` Lightning funds its swap directly from one pool note. With private networking on, it pays invoices and Lightning addresses at ${new URL(LNURL_BASE).host}, not addresses at other services yet.`:' Lightning funds its swap directly from one pool note.'} A claim link pays whoever opens it first.</p>{lightningOn&&to.trim()&&<p className="stock-muted">Get quote contacts the payment service for Lightning invoices and addresses. It shares the invoice or address and amount; payment happens after you confirm the quote.</p>}</details>
      {quote&&<div className="stock-route"><b>{routeCopy(quote.railId).title}</b><span className="stock-muted">{routeCopy(quote.railId).detail}</span>
       <small>Amount {assetId?assetText(units!,assetId,sendMeta):`${sats(quote.amount)} sats`} · To {contactNameOf(names,to.trim())??(to.trim().length>13?short(to.trim()):to.trim())}</small>
       {quote.fee>0&&<small>Fee {sats(quote.fee)} sats · total {sats(quote.total)} sats</small>}</div>}
      {quoteError&&<p className="stock-blocked">{quoteError}</p>}
-     <button className="stock-primary" disabled={busy||restoring.current||!synced||quoting||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError} aria-busy={busy||quoting}>{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Getting quote…'}</>:quote?routeCopy(quote.railId).title:'Get quote'}</button>
+     <button className="stock-primary" disabled={busy||restoring.current||!synced||quoting||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError} aria-busy={busy||quoting}>{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Getting quote…'}</>:quote?routeCopy(quote.railId).title:'Get quote'}</button>
      {!to.trim()&&sendAsset?.shielded!==0n&&<button type="button" className="stock-ghost" disabled={busy||restoring.current||!synced||!amount||sendBlocked} onClick={()=>void mintLink()}>Create a claim link</button>}
      {mintedLink?.state==='unclaimed'&&<div className="stock-address"><small>CLAIM LINK</small><Copyable value={claimUrl(POOL_ORIGIN||location.origin,minted)} qr={claimUrl(POOL_ORIGIN||location.origin,minted)} label="QR code of the claim link"/>
       <p className="stock-muted">Anyone with this link can claim it until it is claimed; you can take it back before then.</p></div>}

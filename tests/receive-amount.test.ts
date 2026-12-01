@@ -247,3 +247,14 @@ test('the Send amount field keeps raw text, ties its error to the field, and eve
  assert.match(wallet,/aria-invalid=\{!!amountError\|\|undefined\} aria-describedby=\{amountError\?'stock-amount-error':undefined\}/);
  assert.match(wallet,/\{amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">\{amountError\}<\/p>\}/);
 });
+
+test('Sats with an asset keeps what was typed, may stay empty for the dust default, and otherwise reads by the amount rule',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('onChange={e=>setWithSats(e.target.value)}'));assert.doesNotMatch(wallet,/setWithSats\([^)]*replace\(/);
+ assert.ok(wallet.includes(`carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:''`));
+ assert.ok(wallet.includes('{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'));assert.doesNotMatch(wallet,/Number\(carrier\|\|DUST\)/);
+ assert.match(wallet,/name="with-sats"[^>]*aria-invalid=\{!!carrierError\|\|undefined\} aria-describedby=\{carrierError\?'stock-with-sats-error':undefined\}/);
+ assert.ok(wallet.includes('{carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}'));
+ assert.match(wallet,/if\(!wallet\|\|tab!=='send'[^\n]*\|\|!!carrierError\|\|/,'no quote');
+ assert.match(wallet,/<button className="stock-primary" disabled=\{[^}]*\|\|!!carrierError\}/,'no button');
+});
