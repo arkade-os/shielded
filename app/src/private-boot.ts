@@ -12,7 +12,12 @@ export function privateFlag(search:string,storage:FlagStorage,store=true):boolea
 /** A native build has its own transport. Without `install`, which only a pinned build makes, the flag keeps the wallet closed: opening would send every request direct. `install` runs only with the flag on, so a visit without it never requests the transport. */
 export function bootPrivate<T extends PrivateTransport|undefined|Promise<PrivateTransport|undefined>>(native:boolean,install:(()=>T)|undefined,search:string,storage:FlagStorage):T|undefined{
  if(native)return undefined;
- if(install)return privateFlag(search,storage)?install():undefined;
+ if(install){
+  if(!privateFlag(search,storage))return undefined;
+  // bootPrivateTransport reads the flag again; where that read disagrees, opening would send every request direct.
+  const installed=(transport:PrivateTransport|undefined)=>{if(!transport)throw new Error('the private transport did not install');return transport;},result=install();
+  return (result instanceof Promise?result.then(installed):installed(result as PrivateTransport|undefined)) as T;
+ }
  if(privateFlag(search,storage,false))throw new Error('this build has no private gateway pinned');
  return undefined;
 }

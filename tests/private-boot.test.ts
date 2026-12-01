@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {NOSTR_RELAYS} from '../packages/protocol/src/nostr-carrier.ts';
 import {generateOhttpKey} from '../src/rollup/ohttp-keys.ts';
 import {isPrivateFetch} from '../src/shielded/network-privacy.ts';
-import {privateTransport} from '../src/shielded/private-transport.ts';
+import {privateTransport,type PrivateTransport} from '../src/shielded/private-transport.ts';
 import {PRIVATE_FLAG,bootPrivate,privateFlag} from '../app/src/private-boot.ts';
 import {bootPrivateTransport} from '../app/src/private-install.ts';
 
@@ -50,10 +50,20 @@ test('a native build neither installs the browser transport nor stays closed, wh
 });
 
 test('a pinned build with the flag off never calls install, so it never requests the transport',async()=>{
- let installs=0;const install=()=>{installs++;return Promise.resolve(undefined);};
+ const transport={} as PrivateTransport;let installs=0;const install=()=>{installs++;return Promise.resolve(transport);};
  for(const storage of [memory(),throwing])assert.equal(bootPrivate(false,install,'?private=0',storage),undefined);
  assert.equal(installs,0);
- assert.equal(await bootPrivate(false,install,'?private=1',memory()),undefined);assert.equal(installs,1,'the flag on calls it once');
+ assert.equal(await bootPrivate(false,install,'?private=1',memory()),transport);assert.equal(installs,1,'the flag on calls it once');
+ assert.equal(bootPrivate(false,()=>transport,'?private=1',memory()),transport,'a plain transport too');
+});
+
+const uninstalled=/^Error: the private transport did not install$/;
+test('a gate that saw the flag on stays closed when install returns no transport',()=>{
+ assert.throws(()=>bootPrivate(false,()=>undefined,'?private=1',memory()),uninstalled);
+});
+
+test('a gate that saw the flag on stays closed when install resolves to no transport',async()=>{
+ await assert.rejects(async()=>bootPrivate(false,()=>Promise.resolve(undefined),'?private=1',memory()),uninstalled);
 });
 
 test('a pinned build with the flag on installs the transport, with the six default relays when none is named',async()=>{
