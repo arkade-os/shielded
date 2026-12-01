@@ -21,7 +21,7 @@ test('the native connection panel paints above the wallet surface',()=>{
  assert.match(css,/\.stock-page\.has-sheet \.stock-backdrop\{z-index:45\}/);
  assert.match(css,/\.stock-page\.has-dock\.has-sheet \.stock-panel\{z-index:50\}/);
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
- assert.match(wallet,/<main className="stock-shell"><header className="stock-header"><h1 className="visually-hidden">Shielded wallet<\/h1><WalletBrand [^\n]*?\/><div className="app-header-status">\{headerControls\}<AppUpdateNotice\/>\{!headerControls&&<WalletHeaderActions /,'the controls take About\'s place in the page header, which goes inert behind an open sheet; the brand still opens About');
+ assert.match(wallet,/<main className="stock-shell"><header className="stock-header"><h1 className="visually-hidden">Shielded wallet<\/h1><WalletBrand [^\n]*?\/><div className="app-header-status">\{headerControls\}<AppUpdateNotice\/><button type="button" className="stock-settings-open" /,'the controls sit before the Settings gear in the page header, which goes inert behind an open sheet; the brand still opens About');
  assert.doesNotMatch(native+css,/native-wallet-topbar/);
 });
 

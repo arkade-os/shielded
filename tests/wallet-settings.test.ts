@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {Icon} from '../app/src/components.tsx';
+import {WalletSecurityMenu} from '../app/src/WalletSecurityMenu.tsx';
+import WalletSettings from '../app/src/WalletSettings.tsx';
+
+const page=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+const css=()=>readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+const menu=(props:Partial<Parameters<typeof WalletSecurityMenu>[0]>={})=>renderToStaticMarkup(createElement(WalletSecurityMenu,{canReveal:true,settled:true,ready:true,contacts:0,native:false,canClear:true,onOpen:()=>{},onAbout:()=>{},...props}));
+const titles=(html:string)=>[...html.matchAll(/<strong>([^<]+)/g)].map(m=>m[1]);
+
+test('Settings lists its rows in order, each with an icon, a title, one line and a chevron',()=>{
+ const html=menu();
+ assert.deepEqual(titles(html),['Recovery phrase','Contacts','Viewing access','Network','Wallet details','About Shielded','Clear wallet']);
+ for(const line of ['Back up or view your recovery phrase','Save people you pay','Share read-only wallet history','Mutinynet · test funds only','Notes and pool activity','How it works, source and build','Remove this wallet from this device'])assert.ok(html.includes(`<small>${line}</small>`),line);
+ assert.equal(html.match(/<svg /g)?.length,7);
+ assert.equal(html.match(/<span aria-hidden="true">›<\/span>/g)?.length,7);
+ assert.match(html,/class="stock-security-choice stock-security-danger" data-settings-row="clear"/);
+});
+
+test('Contacts counts what is saved; rows wait for the pool as the Home blocks did',()=>{
+ assert.ok(menu({contacts:2}).includes('<small>2 saved</small>'));
+ assert.deepEqual(titles(menu({settled:false,ready:false})),['Recovery phrase','Network','About Shielded','Clear wallet']);
+ assert.deepEqual(titles(menu({ready:false,canReveal:false,canClear:false})),['Contacts','Viewing access','Network','About Shielded']);
+});
+
+test('Recovery phrase carries a Not backed up badge until the phrase is saved',()=>{
+ assert.match(menu({unsaved:true}),/<strong>Recovery phrase<em class="stock-settings-badge">Not backed up<\/em><\/strong>/);
+ assert.doesNotMatch(menu(),/Not backed up/);
+});
+
+test('About links home on the web and opens the About dialog in place on native',()=>{
+ assert.match(menu(),/<a class="stock-security-choice" data-settings-row="about" href="\/">/);
+ const native=menu({native:true});
+ assert.match(native,/<button type="button" class="stock-security-choice" data-settings-row="about" aria-haspopup="dialog">/);
+ assert.doesNotMatch(native,/href=/,'native About never navigates back through the app entry point');
+});
+
+test('the Settings dialog is named by its heading and shows either the list or one sub-view',()=>{
+ const list=renderToStaticMarkup(createElement(WalletSettings,{view:null,menu:createElement('p',null,'MENU'),onBack:()=>{},onClose:()=>{}},'BODY'));
+ assert.match(list,/^<dialog class="stock-settings-layer" aria-labelledby="stock-settings-title" data-pull-refresh-ignore="">/);
+ assert.match(list,/<h2 id="stock-settings-title">Settings<\/h2><button type="button" class="icon-button" aria-label="Close">/);
+ assert.ok(list.includes('MENU')&&!list.includes('BODY'));
+ const sub=renderToStaticMarkup(createElement(WalletSettings,{view:'contacts',menu:createElement('p',null,'MENU'),onBack:()=>{},onClose:()=>{}},'BODY'));
+ assert.match(sub,/<div class="stock-security-subview"><button type="button" class="stock-security-back">← Back<\/button><h3 tabindex="-1">Contacts<\/h3>BODY/);
+ assert.ok(!sub.includes('MENU'));
+});
+
+test('every new icon draws its own shape, not the fallback',()=>{
+ const fallback=renderToStaticMarkup(createElement(Icon,{name:'nope'}));
+ for(const name of ['gear','contacts','trash'])assert.notEqual(renderToStaticMarkup(createElement(Icon,{name})),fallback,name);
+});
+
+test('the header gear opens Settings, and About leaves the header',()=>{
+ const wallet=page();
+ assert.ok(wallet.includes('<div className="app-header-status">{headerControls}<AppUpdateNotice/><button type="button" className="stock-settings-open" aria-label="Settings" aria-haspopup="dialog" onClick={()=>openSettings()}><Icon name="gear"/></button></div>'));
+ assert.doesNotMatch(wallet,/\bWalletHeaderActions\b(?!\.tsx)/);
+ assert.match(css(),/\.stock-page \.stock-settings-open\{[^}]*width:44px;height:44px/);
+});
+
+test('Contacts, Security and Wallet details render only inside Settings',()=>{
+ const wallet=page(),settings=wallet.indexOf('<WalletSettings ');
+ assert.ok(settings>0);
+ assert.doesNotMatch(wallet,/stock-security"|stock-technical|securityRef|Security &amp; recovery/);
+ assert.equal(wallet.match(/<ContactsCard /g)?.length,1);
+ for(const block of ['<ContactsCard ','{securityView===\'phrase\'&&','{securityView===\'viewing\'&&','{securityView===\'clear\'&&','{securityView===\'details\'&&'])assert.ok(wallet.indexOf(block)>settings,block);
+});
+
+test('every way out of Settings, and every tab switch or teardown, goes through the path that hides secrets',()=>{
+ const wallet=page();
+ assert.match(wallet,/const leaveSecurity=useCallback\(\(\)=>\{phrasePrompt\.current\.cancel\(\);setPasskeyPhrase\(''\);setSecurityView\(null\);setReveal\(false\);setShowView\(false\);setShowFull\(false\);\},\[\]\),closeSettings=useCallback\(\(\)=>\{leaveSecurity\(\);setSettingsOpen\(false\);\},\[leaveSecurity\]\);/);
+ assert.ok(wallet.includes('{settingsOpen&&viewActive&&!suspended&&!hidden&&<WalletSettings view={securityView} onBack={leaveSecurity} onClose={closeSettings} '));
+ assert.ok(wallet.includes("useEffect(()=>{if(settingsOpen&&viewActive&&!suspended)return bindSheetBack(window,closeSettings,'shieldedSettings');},[settingsOpen,viewActive,suspended,closeSettings]);"));
+ assert.ok(wallet.includes('closeSheet:()=>{setSheetOpen(false);setTxView(undefined);setSettingsOpen(false);},'));
+ assert.match(wallet,/const selectTab=[^\n]*if\(name!=='home'\)\{phrasePrompt\.current\.cancel\(\);setPasskeyPhrase\(''\);setSecurityView\(null\);setReveal\(false\);setShowView\(false\);setShowFull\(false\);setSettingsOpen\(false\);\}\};/);
+ assert.ok(wallet.includes("setSecurityView(view=>mode==='background'&&(view==='contacts'||view==='network'||view==='details')?view:null);setPasskeyPhrase('');setReveal(false);setShowView(false);setShowFull(false);"),'a background switch still hides the phrase and keys, and keeps a half-typed contact');
+ assert.match(wallet,/onAbout=\{\(\)=>\{closeSettings\(\);setAboutOpen\(true\);\}\}/,'About is not a top-layer dialog, so Settings closes before it opens');
+});
+
+test('the sheet reuses the transaction sheet layer and the readable sheet material',()=>{
+ const style=css();
+ assert.match(style,/\.stock-page \.tx-sheet-layer,\.stock-page \.stock-settings-layer\{position:fixed;inset:0/);
+ assert.match(style,/\.stock-page \.stock-card\.stock-settings\{--sheet-veil:1;--sheet-blur:24px;[^}]*backdrop-filter:blur\(var\(--sheet-blur\)\)/);
+ assert.match(style,/@media\(min-width:761px\)\{\.stock-page \.tx-sheet-layer\[open\],\.stock-page \.stock-settings-layer\[open\]\{align-items:center;padding:24px\}/);
+ assert.match(style,/prefers-reduced-transparency:reduce\)\{\r?\n [^\n]*\.stock-page \.stock-card\.stock-settings[,{]/);
+});
