@@ -898,7 +898,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    {ready&&feeNotice&&<p className="stock-blocked" role="alert">{feeNotice}</p>}
    {ready&&startupError&&<p className="stock-blocked">{startupError}</p>}
    {ready&&refreshError&&<p className="stock-blocked">{refreshError}</p>}
-  {!ready&&<section className="stock-card stock-loading" aria-busy="true"><span className="stock-spinner" aria-hidden="true"/><div><h2>{pool?pool.phase==='blocked'?'The pool is stopped':'The pool is being set up':'Connecting to the pool'}</h2><p className="stock-muted">{startupError||poolError||pool?.message}</p></div></section>}
+  {!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped':'The pool is being set up':'Connecting to the pool'}</h2><p className="stock-muted">{startupError||poolError||pool?.message}</p></div></section>}
   {ready&&<>
    {claim&&<section className="stock-card"><h2>{claimView&&'mine' in claimView&&claimView.mine?'Your claim link':'A claim link for you'}</h2>
     {claimProblem?<p className="stock-blocked">{claimProblem}</p>

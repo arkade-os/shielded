@@ -166,3 +166,10 @@ test('the wallet view has exactly one, visually hidden, h1',async()=>{
  assert.equal(wallet.match(/<h1\b/g)?.length,1);assert.ok(wallet.includes('<header className="stock-header"><h1 className="visually-hidden">Shielded wallet</h1>'));
  assert.match(glass,/^\.visually-hidden\{position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/m);
 });
+
+test('a stopped pool is a terminal state: no spinner and no aria-busy',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8');
+ assert.ok(wallet.includes(`{!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped'`));
+ assert.match(stock,/\.stock-loading>:only-child\{grid-column:1\/-1\}/,'the text keeps the full row without the spinner');
+});
