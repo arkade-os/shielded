@@ -349,7 +349,8 @@ test('a thrown write is marked lost only when an earlier attempt of it got no re
   let n=0;
   const fetcher=(async()=>{const answer=answers[n++]!();if(!answer)throw new TypeError('Failed to fetch');return answer;}) as typeof fetch;
   const pending=outcome(rollupApi(path,body,fetcher,1000,`https://lost-mark-${name.replace(/\W+/g,'-')}.test`));
-  for(let i=0;i<10;i++){await flush();t.mock.timers.tick(1000);}
+  let done=false;void pending.then(()=>{done=true;});
+  for(let i=0;!done;i++){assert.ok(i<100,name);await flush();t.mock.timers.tick(1000);}
   const {error}=await pending;
   assert.deepEqual([n,(error as {lost?:boolean}|undefined)?.lost],[answers.length,lost],name);
  }

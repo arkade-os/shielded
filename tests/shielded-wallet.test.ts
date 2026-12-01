@@ -1274,11 +1274,11 @@ let directOrigins=0;
 /** A funded wallet on a real default-mode poolApiOf: `post` answers each attempt at POST /spends (undefined: its answer is lost), `read` each GET of that id. */
 async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response,mode?:'native'|'sealed'){
  const wallet=await open();clearTimeout((wallet as any).timer);
- const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,body:undefined as EpochSpendBody|undefined};
+ const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,body:undefined as EpochSpendBody|undefined};
  const land=()=>{pool.land('spend',[fromBody(seen.body!)]);return pool.records.at(-1)!.txid!;};
  const raw=(async(url:string,init?:RequestInit)=>{
   const {pathname,search}=new URL(url),path=pathname.replace('/api/rollup','');
-  if(path==='/spends'){seen.body??=JSON.parse(String(init!.body));const answer=await post(++seen.posts);if(!answer)throw new TypeError('Failed to fetch');return answer;}
+  if(path==='/spends'){seen.body??=JSON.parse(String(init!.body));const answer=await post(++seen.posts);seen.postedAt=Date.now();if(!answer)throw new TypeError('Failed to fetch');return answer;}
   if(path.endsWith('/sign')){seen.signs++;return Response.json({});}
   if(path===`/spends/${seen.body?.id}`)return read(++seen.reads,land);
   return up(path+search);
@@ -1292,11 +1292,12 @@ const settledOf=(handle:ShieldedPaymentHandle)=>handle.settled().then(()=>undefi
 const unknownSpend=()=>Response.json({error:'Unknown spend; it may have expired or the server restarted.'},{status:404});
 
 test('a resent spend POST answered "Duplicate rollup spend id." is polled by its id, so a landed payment never reads as failed',async t=>{
- const {wallet,seen,until}=await directPool(t,attempt=>attempt===1?undefined:Response.json({error:'Duplicate rollup spend id.'},{status:400}),(round,land)=>Response.json(round===1?{status:'pending'}:{status:'included',txid:land()}));
+ let landed=false;const {wallet,seen,until}=await directPool(t,attempt=>attempt===1?undefined:Response.json({error:'Duplicate rollup spend id.'},{status:400}),(_,land)=>Response.json(landed?{status:'included',txid:land()}:{status:'pending'}));
  try{
   const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
-  await until(()=>seen.reads===1||handle.status!=='pending');
+  await until(()=>seen.reads>=1||handle.status!=='pending');
   assert.deepEqual([seen.posts,handle.status,wallet.inFlight.size],[2,'pending',1]);
+  landed=true;
   await until(()=>handle.status!=='pending');
   assert.equal(await done,undefined);await flush();
   assert.deepEqual([seen.posts,wallet.inFlight.size,wallet.shieldedHistory().at(-1)!.kind],[2,0,'withdraw']);
@@ -1317,7 +1318,7 @@ test('a spend POST the pool never saw reads as pending for the grace, then as no
   const {wallet,seen,until}=await directPool(t,()=>undefined,unknownSpend);
   try{
    const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
-   await until(()=>seen.posts===5);const ended=Date.now();
+   await until(()=>seen.posts===5);const ended=seen.postedAt;
    await until(()=>Date.now()-ended>=NATIVE_GRACE_MS-1000||handle.status!=='pending',NATIVE_GRACE_MS);
    assert.deepEqual([handle.status,wallet.inFlight.size],['pending',1]);
    await until(()=>handle.status!=='pending',10_000);await flush();
@@ -1327,7 +1328,7 @@ test('a spend POST the pool never saw reads as pending for the grace, then as no
  const {wallet,seen,until}=await directPool(t,attempt=>attempt===1?new Promise(resolve=>setTimeout(resolve,TRACKED_MS/2)):undefined,unknownSpend);
  try{
   const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle),sent=Date.now();
-  await until(()=>seen.posts===5,TRACKED_MS);const ended=Date.now();
+  await until(()=>seen.posts===5,TRACKED_MS);const ended=seen.postedAt;
   await until(()=>Date.now()-ended>NATIVE_GRACE_MS+5000||handle.status!=='pending',NATIVE_GRACE_MS+10_000);
   assert.ok(Date.now()-sent>=TRACKED_MS-NATIVE_GRACE_MS);
   assert.deepEqual([handle.status,wallet.inFlight.size],['pending',1],'past the pool\'s hour a 404 cannot tell never-sent from forgotten');
@@ -1338,11 +1339,12 @@ test('a spend POST the pool never saw reads as pending for the grace, then as no
 
 const admissionLimit=()=>Response.json({error:'Too many requests from this address; try again in a minute.',code:'admission-rate-limit'},{status:429,headers:{'Retry-After':'1'}});
 test('a spend POST refused by the admission limit after a lost copy is resolved by its id',async t=>{
- const {wallet,seen,until}=await directPool(t,attempt=>attempt<5?undefined:admissionLimit(),(round,land)=>Response.json(round===1?{status:'pending'}:{status:'included',txid:land()}));
+ let landed=false;const {wallet,seen,until}=await directPool(t,attempt=>attempt<5?undefined:admissionLimit(),(_,land)=>Response.json(landed?{status:'included',txid:land()}:{status:'pending'}));
  try{
   const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
-  await until(()=>seen.reads===1||handle.status!=='pending');
+  await until(()=>seen.reads>=1||handle.status!=='pending');
   assert.deepEqual([seen.posts,handle.status,wallet.inFlight.size],[5,'pending',1]);
+  landed=true;
   await until(()=>handle.status!=='pending');
   assert.equal(await done,undefined);await flush();
   assert.deepEqual([wallet.inFlight.size,wallet.shieldedHistory().at(-1)!.kind],[0,'withdraw']);
