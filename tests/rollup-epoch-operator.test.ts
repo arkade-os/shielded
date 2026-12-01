@@ -658,6 +658,18 @@ test('following the operator\'s own batch before the network shows it leaves the
  assert.deepEqual([body(recordAt(w,0)),stateAt(op)],[body(expected),headAt(op)]);
 });
 
+test('a follow of the operator\'s own batch at the very moment the tick would abandon it leaves it pending, never abandoned',async t=>{
+ let clock=1_000_000,landed=false;
+ const w=await world(64),op=await w.open(t,{now:()=>clock,transport:{...w.transport,
+  submit:async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await w.transport.submit(request,first);throw new Error('proxy timeout');}}});
+ await queue(op);assert.match(await blocked(op),/proxy timeout/);
+ clock+=ROLLUP_RESEND_GRACE_MS;assert.match(await blocked(op),/already knows/);
+ clock+=ROLLUP_RESEND_GRACE_MS;
+ await assert.rejects(op.follow({...landedTx(w,0),at:1}),/own batch 0/);
+ assert.deepEqual([op.status().pending?.stage,kept(w)],['submitted',0]);
+ assert.deepEqual([await blocked(op),kept(w)],['A submitted batch was abandoned; its plan is kept in case it lands.',1],'the tick right after would have abandoned it');
+});
+
 test('a follow that brings the slots of the operator\'s own batch, after a restart, still ends with the plan\'s record',async t=>{
  const {w,op,open,expected}=await lostAnswer(t,true);
  op.close();const again=await open();
