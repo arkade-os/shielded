@@ -14,7 +14,7 @@ import type {ShieldedWallet} from '../src/shielded/wallet.ts';
 import {SendResult,SendReview,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
-import {OFFLINE_TEXT,errorText,outcomeUnknown,pageQuotes,pageRefresh,pageSheet,readErrorText} from '../app/src/shielded-page.ts';
+import {OFFLINE_TEXT,errorText,failedSend,outcomeUnknown,pageQuotes,pageRefresh,pageSheet,readErrorText} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {sendAmount}=await import('../app/src/wallet-receive.tsx');
@@ -157,26 +157,38 @@ test('a failed payment says Not sent with its message; one that may still land s
  const failed=result(false),pending=result(true);
  assert.ok(failed.includes('<h3 tabindex="-1">Not sent</h3><p class="stock-blocked" role="alert">The payment changed. Review its route again.</p>'));
  assert.deepEqual(buttons(failed),['Back to payment']);
- assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">'),'a condition, not the red failure box');
+ assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">This payment may still go through. Check Activity before you try again.</p><p class="stock-muted">The payment changed. Review its route again.</p>'),'one fixed sentence, then the reason');
+ assert.ok(renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),error:'',unknown:true,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}})).includes('before you try again.</p><button'),'no reason line when none is given');
  assert.deepEqual(buttons(pending),['Open Activity','Back to payment'],'the safe action is the default when a retry could pay twice');
  assert.match(pending,/class="stock-primary">Open Activity<\/button><button type="button" class="stock-ghost">Back to payment/);
  assert.match(failed,/class="stock-primary">Back to payment<\/button>/);
 });
 
-test('only an error the code already marks as possibly delivered counts as not confirmed',()=>{
- assert.equal(outcomeUnknown(new Error('pool',{cause:new SealedFetchError('outcome-unknown','The request went out and no answer came back, so it may have run.')})),true);
- assert.equal(outcomeUnknown(new SealedFetchError('unavailable','no answer')),false);
- assert.equal(outcomeUnknown(new FetchError('down',{method:'POST'})),true);
- assert.equal(outcomeUnknown(new FetchError('down',{method:'GET'})),false);
- assert.equal(outcomeUnknown(new Error('The spend did not settle in time; the pool may still include it.')),false,'no string is parsed');
- assert.equal(outcomeUnknown(new Error('settle',{cause:Object.assign(new Error('deadline'),{code:'outcome-unknown'})})),true,'a code on any error in the cause chain, as the payment-outcome change will set it');
+test('Not sent needs proof: after the handle only a released verdict says nothing went in, and an unreleased one anywhere means it may',()=>{
+ const released=(value:boolean,cause:unknown)=>Object.assign(new Error('wrapped',{cause}),{release:value});
+ assert.equal(outcomeUnknown(new Error('pool',{cause:new SealedFetchError('outcome-unknown','The request went out and no answer came back, so it may have run.')}),false),true,'rule 1');
+ assert.equal(outcomeUnknown(new Error('settle',{cause:Object.assign(new Error('deadline'),{code:'outcome-unknown'})}),false),true,'rule 1, a code anywhere in the chain');
+ assert.equal(outcomeUnknown(new SealedFetchError('unavailable','no answer'),false),false);
+ assert.equal(outcomeUnknown(new FetchError('down',{method:'POST'}),false),true,'rule 2');
+ assert.equal(outcomeUnknown(new FetchError('down',{method:'GET'}),false),false);
+ assert.equal(outcomeUnknown(new Error('outer',{cause:new Error('middle',{cause:released(false,new Error('lost'))})}),false),true,'rule 3, two causes deep, even before the handle');
+ assert.equal(outcomeUnknown(new Error('outer',{cause:new Error('middle',{cause:released(true,new Error('stale-anchor'))})}),true),false,'rule 4: a released verdict two causes deep proves it');
+ assert.equal(outcomeUnknown(released(true,released(false,new Error('x'))),true),true,'an unreleased verdict beats a released one');
+ assert.equal(outcomeUnknown(new Error('settle timeout'),true),true,'rule 4: the SDK settle timeout once the payment exists');
+ assert.equal(outcomeUnknown(new Error('The spend did not settle in time; the pool may still include it.'),true),true);
+ assert.equal(outcomeUnknown(new Error('The payment changed. Review its route again.'),false),false,'before the handle a plain failure is not sent');
+ assert.deepEqual(failedSend(new Error('lost',{cause:Object.assign(new Error('x'),{code:'outcome-unknown'})}),true),{unknown:true,error:''},'the wallet\'s own may-still-go-through text is not repeated');
+ assert.deepEqual(failedSend(new Error('settle timeout'),true),{unknown:true,error:'settle timeout'});
+ assert.deepEqual(failedSend(new Error('The payment changed. Review its route again.'),false),{unknown:false,error:'The payment changed. Review its route again.'});
 });
 
 test('the result shows only while Send stays open on this payment, and every way out leaves it',()=>{
  const wallet=page();
  assert.ok(wallet.includes('catch(error){owner.fail(error);failed?.(error);return false;}'),'the same failure the sheet shows');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
- assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&sendShown.current){setSent({review,result:{error:errorText(error),unknown:outcomeUnknown(error)}});sheetOwner.clear();}}).then(ok=>{if(!ok)return;if(review&&sendShown.current){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
+ assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&sendShown.current){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}).then(ok=>{if(!ok)return;if(review&&sendShown.current){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
+ assert.match(wallet,/let started=false;const dest=to\.trim\(\);void run\(/);
+ assert.match(wallet,/const handle=await quotes\.send\([^;]*\);started=true;/,'started from the moment quotes.send returned');
  assert.ok(wallet.includes('sendShown.current=sendVisible;useEffect(()=>{if(!sendVisible)setSent(undefined);},[sendVisible]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);'));
  assert.ok(wallet.includes("sendVisible=tab==='send'&&(!docked||sheetOpen)"));
  assert.ok(wallet.includes('shownReview=review??(busy?sent?.review:undefined)'),'the sending state keeps the reviewed rows after the quote is spent');
@@ -241,7 +253,7 @@ test('To is the leg the quoted route pays, not the link that carried it',async()
 test('on phones the sheet closes only once the payment exists; a failure before that keeps it and its panel',()=>{
  const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
  assert.doesNotMatch(submit,/finally\{[^}]*setSheetOpen/,'a throw no longer closes the sheet');
- assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);if\(mounted\.current\)setSheetOpen\(false\);return handle;/);
+ assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);started=true;if\(mounted\.current\)setSheetOpen\(false\);return handle;/);
  assert.equal(submit.match(/setSheetOpen\(false\)/g)?.length,1);
 });
 

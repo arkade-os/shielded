@@ -140,14 +140,14 @@ test('Paste uses the native clipboard adapter, and Send keeps its sheet and spin
  assert.match(source('../src-tauri/plugins/shielded-platform/android/src/main/java/io/arkade/shielded/platform/ShieldedPlatformPlugin.kt'),/fun clipboardText\(invoke: Invoke\)/);
  const submit=/const submit=\(\)=>\{if\(quote\)\{([\s\S]*?)\},routeCopy/.exec(wallet)?.[1]??'';
  assert.doesNotMatch(submit.split('const handle=await quotes.send(')[0]!,/setSheetOpen\(false\)/,'the sheet does not close before the payment is prepared');
- assert.match(submit,/const handle=await quotes\.send\([^;]*\);if\(mounted\.current\)setSheetOpen\(false\);return handle;/,'and closes it once the payment exists, not when preparing it fails');
+ assert.match(submit,/const handle=await quotes\.send\([^;]*\);started=true;if\(mounted\.current\)setSheetOpen\(false\);return handle;/,'and closes it once the payment exists, not when preparing it fails');
  assert.match(wallet,/aria-busy=\{busy\|\|quoting\}>\{busy\|\|quoting\?<><span className="stock-spinner" aria-hidden="true"\/>/);
 });
 
 test('Send ignores a confirm in the quote\'s first moment and its route always restates the amount and recipient',async()=>{
  const {readFileSync}=await import('node:fs');
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.match(wallet,/const submit=\(\)=>\{if\(quote\)\{if\(!quotes\.confirmable\(quoteContext\)\)return;const dest=to\.trim\(\);void run\(/,'returns before run(), so no failed sheet opens');
+ assert.match(wallet,/const submit=\(\)=>\{if\(quote\)\{if\(!quotes\.confirmable\(quoteContext\)\)return;let started=false;const dest=to\.trim\(\);void run\(/,'returns before run(), so no failed sheet opens');
  assert.ok(wallet.includes('review=shownQuote&&paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),asset:assetId?assetText(units!,assetId,sendMeta):undefined})'));
  const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8');
  assert.match(review,/<dl>\s*<dt>You send<\/dt><dd className="stock-review-amount">\{review\.send\}<\/dd>\s*<dt>To<\/dt><dd>/,'not only when there is a fee');

@@ -49,6 +49,6 @@ export function SendResult({review,error,unknown,onDone,onAnother,onBack,onActiv
  if(error===undefined)return <div className="stock-send stock-review"><span className="stock-result-mark" aria-hidden="true"><Icon name="check" size={22}/></span><h3 tabIndex={-1} ref={focusOnMount}>Sent</h3><p className="stock-review-amount">{review.amount}</p><p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">{routeCopy(review.railId).title}</p>
   <button type="button" className="stock-primary" onClick={onDone}>Done</button><button type="button" className="stock-ghost" onClick={onAnother}>Send another</button></div>;
  const back=<button type="button" className={unknown?'stock-ghost':'stock-primary'} onClick={onBack}>Back to payment</button>;
- return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>{unknown?'Not confirmed yet':'Not sent'}</h3><p className={unknown?'stock-caution':'stock-blocked'} role="alert">{error}</p>
+ return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>{unknown?'Not confirmed yet':'Not sent'}</h3>{unknown?<><p className="stock-caution" role="alert">This payment may still go through. Check Activity before you try again.</p>{error&&<p className="stock-muted">{error}</p>}</>:<p className="stock-blocked" role="alert">{error}</p>}
   {unknown?<><button type="button" className="stock-primary" onClick={onActivity}>Open Activity</button>{back}</>:back}</div>;
 }
