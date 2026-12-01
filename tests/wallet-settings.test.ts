@@ -207,3 +207,7 @@ test('the web About link hands its click to the wallet, which replaces the Setti
  assert.equal(about.props.href,'/');(about.props.onClick as (e:unknown)=>void)(event);assert.deepEqual(seen,[event]);
  assert.ok(page().includes("onAboutLink={e=>{if(e.button!==0||e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!history.state?.shieldedSettings)return;e.preventDefault();location.replace('/');}}"));
 });
+
+test('a row with no description centres its title on the row',()=>{
+ assert.match(css(),/\.stock-page \.stock-security-choice>strong:not\(:has\(\+small\)\)\{grid-row:1\/3\}/);
+});
