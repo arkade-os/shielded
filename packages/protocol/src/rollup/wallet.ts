@@ -77,7 +77,8 @@ export async function openRollupNotes(record: Uint8Array, viewSecret: Uint8Array
   if (record[32 + i * SEALED] !== tag) return undefined;
   try {
    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: IV }, key, record.slice(33 + i * SEALED, 32 + (i + 1) * SEALED)));
-   return { amount: fromLe(plain.subarray(0, 8)), asset: fromLe(plain.subarray(8, 40)), rho: fromLe(plain.subarray(40, 72)) };
+   // Reduced, not refused: the commitment hashes these mod q, so a wider encoding is still this note, and refusing would hide it.
+   return { amount: fromLe(plain.subarray(0, 8)), asset: fromLe(plain.subarray(8, 40)) % ROLLUP_FIELD, rho: fromLe(plain.subarray(40, 72)) % ROLLUP_FIELD };
   } catch { return undefined; }
  }));
 }

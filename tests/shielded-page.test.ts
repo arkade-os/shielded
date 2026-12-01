@@ -790,3 +790,72 @@ test('a phrase restore removes the asset cache with the birth markers',async()=>
  await restorePageWallet('11'.repeat(32),{cache,storage,stop:async()=>{},reload:()=>{}});
  assert.equal(storage.getItem('shielded-asset-metadata-v1:'+'ab'.repeat(34)),null);assert.equal(storage.getItem('other'),'keep');
 });
+
+test('a quote cannot be confirmed in the first moment it is shown, so a double activation of Get quote does not send',async()=>{
+ let clock=1_000,sends=0;const quotes=pageQuotes(()=>{},()=>clock),context={wallet:{},revision:1,key:'recipient:500'};
+ const submit=()=>{const {quote}=quotes.read(context);if(quote&&quotes.confirmable(context))void quotes.send(context,quote);};
+ assert.equal(quotes.confirmable(context),false,'nothing is shown');
+ quotes.load(context,async()=>quoteOf('shielded',async()=>{sends++;}));await flush();
+ clock+=page.QUOTE_SETTLE_MS-1;submit();await flush();assert.equal(sends,0);
+ clock+=1;submit();await flush();assert.equal(sends,1);
+});
+
+test('an action the wallet announces while a user payment owns the sheet leaves that payment\'s progress and failure on it',()=>{
+ const states:any[]=[],fake=()=>({subscribe:(cb:(s:{status:'pending'})=>void)=>{cb({status:'pending'});return()=>{};}}) as never;
+ const sheet=pageSheet(s=>states.push(s)),payment=fake();
+ sheet.begin('Private payment');sheet.announce(payment,'Sending 500 sats',true);
+ const owner=sheet.watch(payment,'Private payment');assert.equal(states.at(-1).title,'Sending 500 sats','the handle keeps its own title');
+ sheet.announce(fake(),'Shielding 330 sats',true);
+ owner.fail(new Error('The payment changed. Review its route again.'));
+ assert.equal(states.at(-1).title,'Sending 500 sats');assert.equal(states.at(-1).error,'The payment changed. Review its route again.');
+ sheet.announce(fake(),'Merging two notes',false);assert.equal(states.at(-1).title,'Merging two notes','with no user action running, a wallet action still shows');
+});
+
+const background=(title:string)=>{const gate=deferred<Error|undefined>();const handle=shieldedHandle({title,steps:['Prepare','Included'],railId:'shielded-deposit'},async()=>{const error=await gate.promise;if(error)throw error;return {};});return {handle,finish:(error?:Error)=>gate.resolve(error)};};
+const userPayment=async(sheet:ReturnType<typeof pageSheet>,outcome:'ok'|'fail')=>{
+ const gate=deferred(),own=shieldedHandle({title:'Sending 500 sats',steps:['Prove','Sent'],railId:'shielded'},async()=>{await gate.promise;if(outcome==='fail')throw new Error('The payment changed. Review its route again.');return {};});
+ sheet.begin('Private payment');sheet.announce(own,'Sending 500 sats',true);const owner=sheet.watch(own,'Private payment');
+ return {own,owner,end:async()=>{gate.resolve();await own.settled().catch(error=>owner.fail(error));await flush();}};
+};
+test('a background action deferred behind a user payment and still running takes the sheet once the payment\'s outcome is dismissed',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),pay=await userPayment(sheet,'ok'),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',true);await pay.end();sheet.release();
+ assert.equal(states.at(-1).title,'Sending 500 sats');assert.equal(states.at(-1).done,true,'the payment\'s own outcome shows first');
+ sheet.clear();assert.equal(states.at(-1).title,'Shielding 330 sats');
+ bg.finish(new Error('The pool dropped this spend.'));await bg.handle.settled().catch(()=>{});await flush();
+ assert.equal(states.at(-1).error,'The pool dropped this spend.');
+});
+test('a background action that failed while deferred shows its failure after the payment\'s failure is dismissed',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),pay=await userPayment(sheet,'fail'),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',true);bg.finish(new Error('The pool dropped this spend.'));await bg.handle.settled().catch(()=>{});
+ await pay.end();sheet.release();assert.equal(states.at(-1).error,'The payment changed. Review its route again.');
+ sheet.clear();assert.equal(states.at(-1).title,'Shielding 330 sats');assert.equal(states.at(-1).error,'The pool dropped this spend.');
+});
+test('a background action that succeeded while deferred shows nothing more',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),pay=await userPayment(sheet,'ok'),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',true);bg.finish();await bg.handle.settled();await pay.end();sheet.release();sheet.clear();await flush();
+ assert.equal(states.at(-1),undefined);assert.ok(!states.some(s=>s?.title==='Shielding 330 sats'));
+});
+test('an action replayed while the wallet is still being created is watched as soon as ownership ends',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Merging two notes');
+ sheet.announce(bg.handle,'Merging two notes',true);assert.equal(states.length,0);
+ sheet.release();assert.equal(states.at(-1).title,'Merging two notes');
+ bg.finish(new Error('merge refused'));await bg.handle.settled().catch(()=>{});await flush();assert.equal(states.at(-1).error,'merge refused');
+});
+
+test('the confirm guard runs on a monotonic clock, so a wall clock stepped backwards does not hold it shut',async t=>{
+ const wall=Date.now(),clock=t.mock.method(Date,'now',()=>wall);
+ const quotes=pageQuotes(()=>{}),context={wallet:{},revision:1,key:'recipient:500'};
+ quotes.load(context,async()=>quoteOf('shielded'));await flush();
+ clock.mock.mockImplementation(()=>wall-3_600_000);
+ await new Promise(resolve=>setTimeout(resolve,page.QUOTE_SETTLE_MS+20));
+ assert.equal(quotes.confirmable(context),true);
+});
+test('the newest deferred handle that has not succeeded is shown, even when a newer one succeeded',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),a=background('Shielding A'),b=background('Shielding B'),c=background('Shielding C');
+ for(const {handle} of [a,b,c])sheet.announce(handle,handle.title,true);
+ a.finish(new Error('A refused'));b.finish(new Error('B refused'));c.finish();
+ for(const {handle} of [a,b,c])await handle.settled().catch(()=>{});await flush();
+ sheet.release();assert.equal(states.at(-1)?.title,'Shielding B');assert.equal(states.at(-1).error,'B refused');
+ sheet.clear();assert.equal(states.at(-1),undefined,'the list was cleared, so A does not follow');
+});

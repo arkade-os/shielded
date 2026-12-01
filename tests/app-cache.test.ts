@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {mock,test} from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {appCacheManifest} from '../app/app-cache-manifest.ts';
+import {securityHeaders} from '../src/security-headers.ts';
 import {registerAppCache} from '../app/src/app-cache.ts';
 
 const origin='https://shielded.example',version='0123456789ab',shell=`shielded-shell-${version}`;
@@ -12,7 +13,7 @@ const sri=(body:string)=>`sha256-${createHash('sha256').update(body).digest('bas
 type Entry={headers:Headers;response:Response};
 
 // app/sw.js over Map-backed caches; `fetch` is the network, which also answers every request the worker leaves alone.
-function worker({force=false,off=false,integrity=sri('cached /index.html'),tabs:paths=['/wallet']}={}){
+function worker({force=false,off=false,integrity=sri('cached /index.html'),tabs:paths=['/wallet'],served=securityHeaders()}={}){
  const listeners=new Map<string,(event:object)=>void>(),stores=new Map<string,Map<string,Entry>>(),added:(Request|string)[]=[];
  const key=(request:Request|string)=>new URL(typeof request==='string'?request:request.url,origin).href;
  const headers=(request:Request|string)=>typeof request==='string'?new Headers():request.headers;
@@ -28,7 +29,7 @@ function worker({force=false,off=false,integrity=sri('cached /index.html'),tabs:
     added.push(...requests);
     const answers=requests.map(request=>{const body=`cached ${new URL(key(request)).pathname}`;
      if(typeof request!=='string'&&request.integrity&&request.integrity!==sri(body))throw new TypeError(`${request.url} fails its integrity check`);
-     return [key(request),{headers:new Headers(),response:new Response(body,{headers:{vary:'Origin'}})}] as const;});
+     return [key(request),{headers:new Headers(),response:new Response(body,{headers:{vary:'Origin',...(body==='cached /index.html'?served:{})}})}] as const;});
     for(const [url,entry] of answers)entries.set(url,entry);
    },
   };
@@ -37,7 +38,7 @@ function worker({force=false,off=false,integrity=sri('cached /index.html'),tabs:
  const tabs=paths.map(path=>({url:origin+path,navigate:mock.fn(async(_url:string)=>null)})),matchAll=mock.fn(async(_options:{type?:string})=>tabs);
  const self={addEventListener:(type:string,listener:(event:object)=>void)=>listeners.set(type,listener),skipWaiting,location:{origin},registration:{unregister},clients:{matchAll}};
  class WorkerRequest extends Request{constructor(input:RequestInfo|URL,init?:RequestInit){super(typeof input==='string'?new URL(input,origin):input,init);}}
- runInNewContext(readFileSync(off?'app/sw-off.js':'app/sw.js','utf8').replace(/^const APP_CACHE=__APP_CACHE__;/,`const APP_CACHE=${JSON.stringify({version,files,force,integrity})};`),{self,caches,fetch,Request:WorkerRequest,Response,URL});
+ runInNewContext(readFileSync(off?'app/sw-off.js':'app/sw.js','utf8').replace(/^const APP_CACHE=__APP_CACHE__;/,`const APP_CACHE=${JSON.stringify({version,files,force,integrity,headers:securityHeaders()})};`),{self,caches,fetch,Request:WorkerRequest,Response,URL});
  const dispatch=async(type:string,event:object={})=>{
   const pending:Promise<unknown>[]=[];let answer=undefined as Promise<Response>|undefined;
   listeners.get(type)?.({...event,respondWith:(response:Promise<Response>)=>{answer=response;},waitUntil:(promise:Promise<unknown>)=>pending.push(promise)});
@@ -65,6 +66,19 @@ test('an install whose index.html is not the one this build hashed fails and cac
  const sw=worker({integrity:sri('cached /index.html of another build')});
  await assert.rejects(sw.dispatch('install'));
  assert.deepEqual([...sw.stores.get(shell)!.keys()],[]);
+});
+
+test('an install keeps index.html only when it carries the headers of this build, Strict-Transport-Security aside',async()=>{
+ const expected=securityHeaders(),{'Content-Security-Policy':_csp,...noCsp}=expected,{'Strict-Transport-Security':_hsts,...noHsts}=expected;
+ const install=async(served:Record<string,string>,force=false)=>{const sw=worker({served,force});return {installed:await sw.dispatch('install').then(()=>true,()=>false),stores:[...sw.stores.keys()],sw};};
+ const exact=await install(Object.fromEntries(Object.entries(expected).map(([name,value])=>[name.toLowerCase(),value])));
+ assert.deepEqual([exact.installed,exact.stores],[true,[shell]],'exactly the expected headers, names in any case');
+ assert.equal((await exact.sw.get('/wallet',{navigate:true})).body,'cached /index.html');
+ for(const [name,served] of [['no CSP',noCsp],['another CSP',{...expected,'Content-Security-Policy':"default-src 'self'"}],['the headers of the previous build',{}]] as const)
+  assert.deepEqual(await install(served).then(({installed,stores})=>[installed,stores]),[false,[]],`${name} fails the install and stores nothing`);
+ for(const [name,served] of [['no HSTS',noHsts],['another HSTS',{...expected,'Strict-Transport-Security':'max-age=31536000; includeSubDomains'}]] as const)
+  assert.equal((await install(served)).installed,true,name);
+ assert.equal((await install({},true)).installed,true,'a forced build, the way out of a bad release, gains no check');
 });
 
 test('a navigation to any app route is answered with the cached index.html',async()=>{
@@ -205,8 +219,8 @@ test('the manifest lists every emitted file once and its version follows the fil
  const names=['assets/index-a1.js','index.html','sw.js','assets/geist-b2.woff2','assets/plex-c3.woff'],html='<!doctype html><title>a</title>';
  const manifest=appCacheManifest(names,false,html);
  assert.deepEqual(manifest.files,['/assets/geist-b2.woff2','/assets/index-a1.js','/index.html'],'sorted, without sw.js or a woff fallback');
- assert.equal(manifest.version,createHash('sha256').update(manifest.files.join('\n')).update('\0').update(html).digest('hex').slice(0,12));
- assert.equal(manifest.integrity,sri(html));
+ assert.equal(manifest.version,createHash('sha256').update(manifest.files.join('\n')).update('\0').update(html).update('\0').update(JSON.stringify(securityHeaders())).digest('hex').slice(0,12));
+ assert.equal(manifest.integrity,sri(html));assert.deepEqual(manifest.headers,securityHeaders());
  assert.equal(manifest.force,false);
  assert.deepEqual(appCacheManifest(names.filter(name=>name!=='index.html').reverse(),true,html),{...manifest,force:true},'index.html is added when missing, and order does not matter');
  assert.notEqual(appCacheManifest(names.map(name=>name.replace('a1','a2')),false,html).version,manifest.version);
@@ -216,6 +230,13 @@ test('a deploy that changes only index.html gets a new version',()=>{
  const names=['assets/index-a1.js','index.html'],version=(html:string)=>appCacheManifest(names,false,html).version;
  assert.notEqual(version('<title>a</title>'),version('<title>b</title>'));
  assert.equal(version('<title>a</title>'),version('<title>a</title>'));
+});
+
+test('a change to the security headers alone gets a new version, so installed wallets fetch index.html with them',()=>{
+ const names=['assets/index-a1.js','index.html'],html='<title>a</title>',version=(headers:Record<string,string>)=>appCacheManifest(names,false,html,headers).version;
+ assert.notEqual(version({'X-Frame-Options':'DENY'}),version({'X-Frame-Options':'SAMEORIGIN'}));
+ assert.equal(version({'X-Frame-Options':'DENY'}),version({'X-Frame-Options':'DENY'}));
+ assert.equal(appCacheManifest(names,false,html).version,version(securityHeaders()),'the build hashes the headers the server sends');
 });
 
 test('the build fails when the bundle has no index.html asset, instead of hashing an empty page',async()=>{

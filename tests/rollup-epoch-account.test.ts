@@ -5,13 +5,13 @@ import { buildPoseidon } from 'circomlibjs';
 import type { RollupEpochRecord } from '../packages/protocol/src/rollup/epoch-record.ts';
 import type { PoolApi } from '../src/shielded/pool.ts';
 import type { SpendRequest } from '../packages/protocol/src/rollup/account.ts';
-import { BTC_ASSET, CHECKPOINT_EVERY, NOTE_DEPTH, ROLLUP_DOMAIN } from '../packages/protocol/src/rollup/constants.ts';
+import { BTC_ASSET, CHECKPOINT_EVERY, NOTE_DEPTH, ROLLUP_DOMAIN, ROLLUP_FIELD } from '../packages/protocol/src/rollup/constants.ts';
 import { EpochAccount, type EpochOwnedNote } from '../packages/protocol/src/rollup/epoch-account.ts';
 import type { EpochBuiltSpend } from '../packages/protocol/src/rollup/epoch-circuit.ts';
 import { decodeEpochScan } from '../packages/protocol/src/rollup/epoch-scan.ts';
 import { NoteFrontier } from '../packages/protocol/src/rollup/frontier.ts';
-import { destinationFieldOf, groupIdOf, noteOf } from '../packages/protocol/src/rollup/notes.ts';
-import { rollupRecipientOf, type RollupRecipient } from '../packages/protocol/src/rollup/wallet.ts';
+import { destinationFieldOf, groupIdOf, noteOf, nullifierOf } from '../packages/protocol/src/rollup/notes.ts';
+import { ctDigestOf, openRollupNotes, rollupRecipientOf, sealRollupNotes, type RollupRecipient } from '../packages/protocol/src/rollup/wallet.ts';
 import { deriveRollupKeys2 } from '../packages/protocol/src/wallet-keys.ts';
 import { foldPath } from './fixtures/epoch.ts';
 import { epochPool, opens, posted, type PoolSpend } from './fixtures/epoch-pool.ts';
@@ -327,4 +327,27 @@ test('consolidation joins the two smallest notes, and only when there are more t
  await replay(account, pool.api);
  assert.deepEqual((await account.consolidate(aliceTo))!.inputs.map(n => n.amount), [100n, 200n]);
  assert.equal(await account.consolidate(aliceTo, BTC_ASSET, new Set(), 9), undefined, 'nine notes are not above nine');
+});
+
+for (const [name, shift] of [['asset', { asset: 2n * ROLLUP_FIELD, rho: 0n }], ['rho', { asset: 0n, rho: ROLLUP_FIELD }]] as const) test(`a note's ${name} is read in canonical form, so the note counts and spends`, async () => {
+ const pool = epochPool(hash, 4), account = alice(4), honest = await pool.deposit(aliceTo, 1000n);
+ const [note, change] = await openRollupNotes(honest.ciphertext!, aliceKeys.viewSecret);
+ const ciphertext = await sealRollupNotes([aliceTo, aliceTo], [{ ...note!, asset: note!.asset + shift.asset, rho: note!.rho + shift.rho }, change!]);
+ const record = pool.land('spend', [{ ...honest, slot: { ...honest.slot, ctDigest: ctDigestOf(ciphertext) }, ciphertext }]);
+ assert.equal((await account.apply(record)).length, 1, 'the note matches its leaf');
+ const [held] = account.notes(BTC_ASSET);
+ assert.deepEqual([held?.asset, held?.rho, held?.amount, account.balance()], [BTC_ASSET, note!.rho, 1000n, 1000n]);
+ assert.ok(opens(hash, account.owner, await account.spend({ input: held! }, aliceTo), [held!]));
+});
+
+test('a saved note and its history row are loaded in canonical form', async () => {
+ const pool = epochPool(hash, 4), account = alice(4);
+ pool.land('spend', [await pool.deposit(aliceTo, 1000n)]);
+ await replay(account, pool.api);
+ const saved = account.snapshot(), [note] = account.notes(), wide = { asset: String(2n * ROLLUP_FIELD), rho: String(note!.rho + ROLLUP_FIELD) };
+ assert.equal(nullifierOf(hash, ROLLUP_DOMAIN, aliceKeys.nk, note!.rho + ROLLUP_FIELD), note!.nullifier);
+ saved.owned = saved.owned.map(n => ({ ...n, ...wide }));
+ saved.history = saved.history.map(e => ({ ...e, amounts: e.amounts.map(([, amount]) => [wide.asset, amount]), created: e.created.map(n => ({ ...n, ...wide })) }));
+ const loaded = EpochAccount.fromSnapshot(hash, aliceKeys, saved, 4);
+ assert.deepEqual([loaded.notes(BTC_ASSET), loaded.balance(), loaded.history], [account.notes(), 1000n, account.history]);
 });
