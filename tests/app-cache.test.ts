@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {mock,test} from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {appCacheManifest} from '../app/app-cache-manifest.ts';
+import {securityHeaders} from '../src/security-headers.ts';
 import {registerAppCache} from '../app/src/app-cache.ts';
 
 const origin='https://shielded.example',version='0123456789ab',shell=`shielded-shell-${version}`;
@@ -205,7 +206,7 @@ test('the manifest lists every emitted file once and its version follows the fil
  const names=['assets/index-a1.js','index.html','sw.js','assets/geist-b2.woff2','assets/plex-c3.woff'],html='<!doctype html><title>a</title>';
  const manifest=appCacheManifest(names,false,html);
  assert.deepEqual(manifest.files,['/assets/geist-b2.woff2','/assets/index-a1.js','/index.html'],'sorted, without sw.js or a woff fallback');
- assert.equal(manifest.version,createHash('sha256').update(manifest.files.join('\n')).update('\0').update(html).digest('hex').slice(0,12));
+ assert.equal(manifest.version,createHash('sha256').update(manifest.files.join('\n')).update('\0').update(html).update('\0').update(JSON.stringify(securityHeaders())).digest('hex').slice(0,12));
  assert.equal(manifest.integrity,sri(html));
  assert.equal(manifest.force,false);
  assert.deepEqual(appCacheManifest(names.filter(name=>name!=='index.html').reverse(),true,html),{...manifest,force:true},'index.html is added when missing, and order does not matter');
@@ -216,6 +217,13 @@ test('a deploy that changes only index.html gets a new version',()=>{
  const names=['assets/index-a1.js','index.html'],version=(html:string)=>appCacheManifest(names,false,html).version;
  assert.notEqual(version('<title>a</title>'),version('<title>b</title>'));
  assert.equal(version('<title>a</title>'),version('<title>a</title>'));
+});
+
+test('a change to the security headers alone gets a new version, so installed wallets fetch index.html with them',()=>{
+ const names=['assets/index-a1.js','index.html'],html='<title>a</title>',version=(headers:Record<string,string>)=>appCacheManifest(names,false,html,headers).version;
+ assert.notEqual(version({'X-Frame-Options':'DENY'}),version({'X-Frame-Options':'SAMEORIGIN'}));
+ assert.equal(version({'X-Frame-Options':'DENY'}),version({'X-Frame-Options':'DENY'}));
+ assert.equal(appCacheManifest(names,false,html).version,version(securityHeaders()),'the build hashes the headers the server sends');
 });
 
 test('the build fails when the bundle has no index.html asset, instead of hashing an empty page',async()=>{

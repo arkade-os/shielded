@@ -20,6 +20,8 @@ The browser wallet runs from a service worker cache. Worker registrations revali
 
 **Rollback.** A forced build of the last good commit. If that commit predates the app cache, its build has no worker and answers `/sw.js` with a 404, which leaves the old worker in control. Deploy a cache-enabled build with `SHIELDED_APP_CACHE_OFF=1` first, keep it deployed until affected browsers have fetched it (at least a day, plus however long their users take to visit), and only then roll back to the older commit.
 
+**Security headers.** The response headers, the Content-Security-Policy among them, live in `src/security-headers.ts`, and the build hashes them into the worker version, so a policy change ships as a new worker. The worker serves wallet pages with the headers it stored, so an installed wallet gets a new policy only when its user taps Update or closes every tab. A wrong policy is therefore fixed forward with a new build, or a `SHIELDED_APP_CACHE_FORCE=1` build, not by reverting the server. `Strict-Transport-Security` starts at one day, because browsers keep it after a revert.
+
 **Removal.** `SHIELDED_APP_CACHE_OFF=1` ships a worker that deletes the app's caches, unregisters itself and reloads the tabs it controlled, and the page stops registering one. A browser removes its copy the next time it checks `/sw.js`, so keep the argument set for as long as the cache should stay off.
 
 **Wallet reloads stay on the installed version.** An open or returning wallet keeps its version until the user taps Update or every tab using it has closed. Server changes must remain compatible with those clients. Public `/` and `/download` pages use the current HTML without replacing the pinned wallet shell; no wallet storage needs clearing.

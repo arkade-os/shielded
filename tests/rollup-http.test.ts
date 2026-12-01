@@ -131,6 +131,26 @@ test('each address gets a budget of submissions per minute; reads and deposit si
  assert.equal((await post(api.base+'/spends',spend)).status,202);
 });
 
+test('cross-origin POSTs are refused before they count against the address budget',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_000_000});
+ const api=await serve({ready:()=>true,submit:async()=>{}});t.after(api.close);
+ for(let i=0;i<61;i++)assert.equal((await post(api.base+'/spends',spend,'https://evil.example')).status,403,`cross-origin POST ${i+1}`);
+ assert.equal((await post(api.base+'/spends',spend,new URL(api.base).origin)).status,202);
+});
+
+test('a full budget table drops expired entries, not the budgets still running',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_000_000});
+ const app=express();app.set('trust proxy',true);app.use('/api/rollup',createRollupRouter(()=>({ready:()=>true,submit:async()=>{}}) as unknown as RollupService));
+ const server=app.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const base=`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/rollup`,from=(address:string)=>post(base+'/spends',spend,undefined,{'x-forwarded-for':address});
+ for(let i=0;i<10_000;i+=100)await Promise.all(Array.from({length:100},(_,j)=>post(base+'/x',{},undefined,{'x-forwarded-for':`10.0.${(i+j)>>8}.${(i+j)&255}`})));
+ t.mock.timers.tick(30_000);
+ for(let i=0;i<60;i++)assert.equal((await from('203.0.113.1')).status,202,`POST ${i+1}`);
+ t.mock.timers.tick(30_001);
+ assert.equal((await from('198.51.100.1')).status,202,'a new address arrives once the first 10,000 have expired');
+ assert.equal((await from('203.0.113.1')).status,429,'the running budget survives');
+});
+
 const TOKEN='per-process-token',claim={'x-shielded-gateway':TOKEN};
 
 test('gateway traffic on loopback skips the per-address POST limit',async t=>{

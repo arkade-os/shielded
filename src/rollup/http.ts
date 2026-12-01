@@ -68,16 +68,21 @@ export function createRollupRouter(service:()=>RollupService|undefined,{allowedO
  const writes=new Map<string,{count:number;since:number}>();
  // The gateway's loopback hop is every sealed caller at once and limits itself, so it skips this budget.
  const fromGateway=gatewayCaller(gatewayToken);
+ // Before the budget, which a page on any site could otherwise spend for its visitor.
+ router.use((req,res,next)=>{
+  if(req.method==='POST'&&req.get('origin')&&!allowed.has(req.get('origin')!)){let origin:string;try{origin=new URL(req.get('origin')!).host;}catch{res.status(403).json({error:'Invalid origin'});return;}if(origin!==req.get('host')){res.status(403).json({error:'Same-origin request required'});return;}}
+  next();
+ });
  router.use((req,res,next)=>{
   if(req.method!=='POST'||/^\/spends\/[^/]+\/sign$/.test(req.path)||fromGateway(req))return next();
   const now=Date.now(),key=req.ip??'',seen=writes.get(key);
-  if(!seen||now-seen.since>60_000){if(writes.size>10_000)writes.clear();writes.set(key,{count:1,since:now});return next();} // ponytail: crude reset, an LRU if the map ever matters
+  // Deleted before it is set again, so the map stays in start order: the expired, or past the cap the oldest, are dropped from the front, never a running budget wholesale.
+  if(!seen||now-seen.since>60_000){writes.delete(key);for(const [old,entry] of writes){if(writes.size<=10_000&&now-entry.since<=60_000)break;writes.delete(old);}writes.set(key,{count:1,since:now});return next();}
   if(++seen.count>POSTS_PER_MINUTE){res.setHeader('Retry-After',Math.floor((60_000-(now-seen.since))/1000)+1);res.status(429).json({error:'Too many requests from this address; try again in a minute.',code:'admission-rate-limit'});return;}
   next();
  });
  router.use(express.json({limit:'64kb',strict:true}));
- router.use((req,res,next)=>{
-  if(req.method==='POST'&&req.get('origin')&&!allowed.has(req.get('origin')!)){let origin:string;try{origin=new URL(req.get('origin')!).host;}catch{res.status(403).json({error:'Invalid origin'});return;}if(origin!==req.get('host')){res.status(403).json({error:'Same-origin request required'});return;}}
+ router.use((_req,res,next)=>{
   if(!service()){res.status(503).json({error:'The rollup pool is starting.'});return;}
   next();
  });
