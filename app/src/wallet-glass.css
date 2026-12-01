@@ -138,6 +138,7 @@
 @media(min-width:761px){.stock-page .tx-sheet-layer[open],.stock-page .stock-settings-layer[open]{align-items:center;padding:24px}.stock-page .stock-card.tx-sheet,.stock-page .stock-card.stock-settings{border-radius:26px}}
 .stock-page .stock-card.stock-settings{--sheet-veil:1;--sheet-blur:24px;background:linear-gradient(150deg,rgba(249,253,255,calc(.9*var(--sheet-veil))),rgba(246,249,248,calc(.84*var(--sheet-veil))) 65%,rgba(247,241,230,calc(.88*var(--sheet-veil))));-webkit-backdrop-filter:blur(var(--sheet-blur)) saturate(1.35);backdrop-filter:blur(var(--sheet-blur)) saturate(1.35)}
 .stock-page .stock-settings>header h2{margin:0;font-size:21px}
+.stock-page .stock-settings>header .icon-button:focus-visible{outline:2px solid var(--or-ink);outline-offset:-4px}
 .stock-page .stock-settings .stock-security-menu{padding:0 14px;border:1px solid var(--rule);border-radius:18px;background:rgba(255,253,248,.72)}
 .stock-page .stock-settings-badge{margin-left:8px;padding:2px 8px;border-radius:999px;background:rgba(143,29,58,.1);color:var(--gules);font-size:12px;font-weight:600;font-style:normal;vertical-align:1px}
 .stock-page .stock-settings-open,.stock-page .stock-card button.stock-balance-eye{display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--slate);box-shadow:none;cursor:pointer}

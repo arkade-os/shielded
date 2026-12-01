@@ -167,3 +167,8 @@ test('closing Settings returns focus to the gear when the opener never took focu
  assert.ok(sheet.includes("gear=node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open')"));
  assert.ok(sheet.includes('(previous&&previous!==document.body&&previous.isConnected?previous:gear)?.focus();'));
 });
+
+test('the Settings close button wears the docked sheets\' close ring',()=>{
+ assert.match(css(),/\.stock-page \.stock-panel-head button:focus-visible\{outline:2px solid var\(--or-ink\);outline-offset:-4px\}/);
+ assert.match(css(),/\.stock-page \.stock-settings>header \.icon-button:focus-visible\{outline:2px solid var\(--or-ink\);outline-offset:-4px\}/);
+});
