@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {NATIVE_FOREGROUND_HOLD,nativeForegroundHold,openNativeVault,reopenNativeForeground,resumeNativeForeground} from '../app/src/native-open.ts';
+import {NATIVE_FOREGROUND_HOLD,nativeForegroundHold,nativePhase,openNativeVault,reopenNativeForeground,resumeNativeForeground} from '../app/src/native-open.ts';
 import {createNativeViewHandoff} from '../app/src/native-view-handoff.ts';
 
 test('native-only interruption retires a first opening candidate before reconstructing it',async()=>{
@@ -109,7 +109,7 @@ test('a visible renderer whose host still reports the background explains the wa
  assert.equal(nativeForegroundHold(undefined,waiting),undefined);
  // Reconnect routes through open(), so its guard must explain itself and still refuse to start.
  const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
- assert.match(native,/if\(!pageForeground\(\)\|\|!nativeForeground\.current\)\{setBusy\(false\);setPhase\(!pageForeground\(\)\?'Private connection paused':NATIVE_FOREGROUND_HOLD\);return Promise\.resolve\(\);\}/);
+ assert.match(native,/if\(!pageForeground\(\)\|\|!nativeForeground\.current\)\{setBusy\(false\);setPhase\(!pageForeground\(\)\?nativePhase\(selectedMode\.current,'paused'\):NATIVE_FOREGROUND_HOLD\);return Promise\.resolve\(\);\}/);
  assert.match(native,/const held=nativeForegroundHold\(health\.status,\{visible:pageForeground\(\),live:!!liveShown\(\),paused:manualLock\.current\|\|clearing\.current\}\);\s*if\(held\)\{setBusy\(false\);setPhase\(held\);\}/);
  assert.match(native,/onReconnect=\{\(\)=>\{if\(transition\.current\|\|creating\.current\|\|setupOperation\.current\)return;manualLock\.current=false;void \(resetPending\?finishReset\(\):open\(\)\);\}\}/,'reconnect gains no path around the latch');
 });
@@ -198,4 +198,20 @@ test('locking during foreground reconciliation cannot open a replacement wallet'
  const resumed=resumeNativeForeground(Promise.resolve(),()=>current,async()=>{starts++;},()=>status.promise);
  await Promise.resolve();current=false;status.resolve(false);await resumed;
  assert.equal(starts,0);
+});
+
+test('phase copy follows the selected mode, and only Tor is called private',async()=>{
+ const phases=['starting','paused','reconnecting'] as const;
+ assert.deepEqual(phases.map(phase=>[nativePhase('tor',phase),nativePhase('direct',phase),nativePhase(undefined,phase)]),[
+  ['Starting your private connection','Starting your connection','Starting your connection'],
+  ['Private connection paused','Connection paused','Connection paused'],
+  ['Reconnecting your private session','Reconnecting','Reconnecting'],
+ ]);
+ const bridge=new NativeBridge({invoke:async()=>({phase:'paused',generation:4,mode:'direct'}),channel:()=>{}},new NativePolicy('https://pool.example'));
+ assert.equal((await bridge.status()).mode,'tor','before its first start the bridge reports its default mode, so the view waits for the selected one');
+ const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
+ assert.match(native,/\[phase,setPhase\]=useState\('Opening Shielded'\)/);
+ assert.doesNotMatch(native,/useState\('Connecting to Tor'\)|'(?:Private connection paused|Reconnecting your private session|Starting your private connection)'/);
+ assert.equal(native.match(/nativePhase\(selectedMode\.current,'(?:starting|paused|reconnecting)'\)/g)?.length,5);
+ assert.match(native,/torHealth=\{selectedMode\.current!==undefined&&\(torHealth\.status\.mode\?\?'tor'\)===selectedMode\.current\?torHealth:undefined\}/);
 });

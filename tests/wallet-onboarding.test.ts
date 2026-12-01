@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {Children,createElement,Fragment,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {WalletOnboardingProps} from '../app/src/WalletOnboarding.tsx';
-import {NATIVE_FOREGROUND_HOLD} from '../app/src/native-open.ts';
+import {NATIVE_FOREGROUND_HOLD,nativePhase} from '../app/src/native-open.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {default:WalletOnboarding}=await import('../app/src/WalletOnboarding.tsx');
@@ -30,12 +30,26 @@ test('native onboarding retains checked Tor health and its network privacy limit
 });
 
 test('transport-specific opening screens do not promise the browser a private route',()=>{
- const browser=render({setup:false,busy:true,phase:'Opening your wallet'}),native=render({transport:'tor',setup:false,busy:true,phase:'Connecting to Tor'});
+ const browser=render({setup:false,busy:true,phase:'Opening your wallet'}),native=render({transport:'tor',setup:false,busy:true,phase:'Connecting to Tor',torHealth:{status:{phase:'bootstrapping',generation:1,mode:'tor'},check:'idle'}});
  assert.match(browser,/>Opening your<\/span>/);
  assert.doesNotMatch(browser,/private route|Unlock and reconnect|Privately\./);
  assert.match(native,/private route/);
  assert.match(native,/before any wallet traffic leaves this device/);
  assert.match(render({setup:false}),/>Reload wallet<\/button>/);
+});
+
+test('direct and not-yet-known connections never claim a private route or Tor',()=>{
+ const direct={status:{phase:'paused' as const,generation:2,mode:'direct' as const},check:'idle' as const};
+ const copy=(html:string)=>[...html.matchAll(/<h1[\s\S]*?<\/h1>|<p class="wallet-onboarding-(?:description|phase)[^>]*>[\s\S]*?<\/p>/g)].map(match=>match[0]).join(' ').replace(/[^.>]*Tor is off[^.<]*\./g,'');
+ for(const phase of ['starting','paused','reconnecting'] as const)for(const busy of [true,false]){
+  const html=render({transport:'tor',setup:false,busy,phase:nativePhase('direct',phase),torHealth:direct});
+  assert.ok(html.includes(`${nativePhase('direct',phase)}</p>`),phase);assert.doesNotMatch(copy(html),/private connection|private session|private route|Tor/,`${phase}, busy ${busy}`);
+ }
+ const cold=render({transport:'tor',setup:false,busy:true,phase:'Opening your wallet'});
+ assert.match(cold,/<span>Opening<\/span><span>Shielded\.<\/span>/);
+ assert.match(cold,/tabindex="0"><p>Your connection is still starting\.(?:<!-- -->)? Deposits into and withdrawals from the private pool are public\.<\/p>/);
+ for(const html of [cold,render(),render({transport:'tor',torHealth:direct}),render({transport:'tor',torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'}})])assert.doesNotMatch(html,/tabindex="0"><p>(?:<!-- -->)?\s/,'no branch starts with a bare space');
+ for(const html of [cold,render({transport:'tor',setup:false,busy:true,phase:'Opening Shielded'}),render({transport:'tor',setup:false,busy:false,phase:''})])assert.doesNotMatch(html,/Tor|private route|private connection/);
 });
 
 test('busy setup blocks both key creation and restore selection while errors stay readable',()=>{
@@ -89,16 +103,54 @@ test('ready direct native setup enables creation with an honest privacy warning'
  assert.doesNotMatch(html,/Wallet traffic uses Tor|Your wallet connects through Tor|Separate Tor scopes/);
 });
 
-const buttons=(props:Partial<WalletOnboardingProps>)=>{
- const found:Record<string,()=>void>={};
- const walk=(node:ReactNode)=>Children.forEach(node,child=>{
+const collect=(node:ReactNode,found:Record<string,()=>void>={})=>{
+ Children.forEach(node,child=>{
   if(!isValidElement<{children?:ReactNode;onClick?:()=>void}>(child))return;
   if(child.type==='button'&&typeof child.props.children==='string'&&child.props.onClick)found[child.props.children]=child.props.onClick;
-  walk(child.props.children);
+  collect(child.props.children,found);
  });
- function Capture(){const view=WalletOnboarding({...defaults,...props});walk(view);return view;}
+ return found;
+};
+const buttons=(props:Partial<WalletOnboardingProps>)=>{
+ let found:Record<string,()=>void>={};
+ function Capture(){const view=WalletOnboarding({...defaults,...props});found=collect(view);return view;}
  renderToStaticMarkup(createElement(Capture));return found;
 };
+const flow=(props:Partial<WalletOnboardingProps>,clicks:string[])=>{
+ let step=0;
+ function Capture(){const view=WalletOnboarding({...defaults,...props}),label=clicks[step];if(label!==undefined){const click=collect(view)[label];assert.ok(click,label);step++;click();}return view;}
+ return renderToStaticMarkup(createElement(Capture));
+};
+
+test('a native wallet whose vault lost its key offers Try again, restore and erase, and never Create',()=>{
+ let retried=0,erased=0;
+ const lost={detail:'The native wallet secret is unavailable. Keep the app data and restore access to its vault.',onErase:()=>{erased++;}};
+ const props:Partial<WalletOnboardingProps>={transport:'tor',torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'},lost,onReconnect:()=>{retried++;},passkey:{onCreate:()=>{},onRestore:()=>{}}};
+ const html=render(props);
+ assert.ok(html.includes('This device no longer holds your wallet’s key. Try again, or restore the wallet with your recovery phrase.'));assert.ok(html.includes(lost.detail));
+ assert.match(html,/>Try again<\/button><button[^>]*>Restore with recovery phrase<\/button><button[^>]*>Erase this device’s wallet data<\/button>/);
+ assert.doesNotMatch(html,/Create wallet|Create with a passkey|Restore a wallet|<textarea/);
+ buttons(props)['Try again']!();assert.equal(retried,1);
+ const restoring=flow(props,['Restore with recovery phrase']);
+ assert.ok(restoring.includes('This replaces the missing wallet on this device. Your funds are safe if this is its recovery phrase.'));assert.doesNotMatch(restoring,/<textarea/);
+ assert.match(flow(props,['Restore with recovery phrase','Enter recovery phrase']),/<textarea[^>]*placeholder="Enter your recovery phrase"[\s\S]*>Restore wallet<\/button>/);
+ const erasing=flow(props,['Erase this device’s wallet data']);
+ assert.ok(erasing.includes('Without the recovery phrase this wallet cannot be recovered, and pending Lightning swaps kept only on this device are lost.'));
+ assert.match(erasing,/<button class="wallet-onboarding-primary" type="button" autofocus="">Keep wallet data<\/button>/,'a second Enter keeps the data');
+ assert.match(flow(props,['Erase this device’s wallet data','Keep wallet data']),/>Try again<\/button>/);assert.equal(erased,0);
+ flow(props,['Erase this device’s wallet data','Erase wallet data']);assert.equal(erased,1);assert.equal(retried,1);
+ const refused='Wait for the current wallet operation to finish before clearing it.';
+ const after=flow({...props,error:refused},['Erase this device’s wallet data','Erase wallet data']);
+ assert.ok(after.includes(`role="alert">${refused}</p>`));assert.match(after,/>Try again<\/button>/,'an erase that did not run returns to the lost view with its reason');
+});
+
+test('a vault that still holds a secret beside an unsettled setup record keeps its message and offers only the retry',()=>{
+ for(const error of ['The vault secret does not match the pending setup. Keep the app data.','The native setup record is invalid. Keep the app data.','Invalid native wallet secret.']){
+  const html=render({transport:'tor',setup:false,busy:false,error,torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'}});
+  assert.ok(html.includes(`role="alert">${error}</p>`),error);assert.match(html,/>Unlock and reconnect<\/button>/);
+  assert.doesNotMatch(html,/Restore with recovery phrase|Erase|Restore a wallet|Create wallet|<textarea|no longer holds your wallet/,error);
+ }
+});
 
 test('browser onboarding offers passkeys as a beta beside the phrase actions, at 12 words unless asked for 24',()=>{
  const created:number[]=[];let restored=0;
