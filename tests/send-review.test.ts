@@ -5,7 +5,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {bech32} from '@scure/base';
 import {registerHooks} from 'node:module';
-import {ArkAddress,FetchError,PaymentRouter,arkRail} from '@arkade-os/sdk';
+import {ArkAddress,FetchError,PaymentRouter,arkRail,invoiceTarget} from '@arkade-os/sdk';
 import {buildPoseidon} from 'circomlibjs';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
@@ -81,12 +81,12 @@ test('the review lists what is paid, to whom and how, each row only when it appl
 
 test('an invoice shows its own amount, its memo and itself shortened',()=>{
  const bolt11=invoiceWith('Two coffees'),html=view({review:paymentReview(quote({railId:'lightning',amount:2100,fee:21,total:2121}),{to:'lightning:'+bolt11})});
- assert.deepEqual(rows(html),['You send','To','Memo','Fee','Total','Route']);
+ assert.deepEqual(rows(html),['You send','To','Invoice memo','Fee','Total','Route']);
  assert.ok(html.includes('<dt>You send</dt><dd class="stock-review-amount">2,100 sats</dd>'));
- assert.ok(html.includes('<dt>Memo</dt><dd>Two coffees</dd>'));
+ assert.ok(html.includes('<dt>Invoice memo</dt><dd>Two coffees</dd>'),'labelled as words the payee wrote');
  assert.ok(html.includes(`<code>${bolt11.slice(0,8)}…${bolt11.slice(-4)}</code>`),'shortened, without its lightning: prefix');
  assert.ok(!html.includes(bolt11));
- assert.ok(!view({review:paymentReview(quote({railId:'lightning'}),{to:'someone@example.com'})}).includes('<dt>Memo</dt>'),'a Lightning address has no memo row');
+ assert.ok(!view({review:paymentReview(quote({railId:'lightning'}),{to:'someone@example.com'})}).includes('Invoice memo'),'a Lightning address has no memo row');
 });
 
 test('an expired quote offers Review again and never Send',()=>{
@@ -319,4 +319,14 @@ test('Send as a link opens a review; only its Create link mints, after the settl
  assert.ok(wallet.includes('payment.current=undefined;setSent(undefined);setLinkReview(undefined);'),'a field change from outside drops it');
  assert.ok(wallet.includes('useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);'),'leaving Send drops it');
  assert.ok(wallet.includes('useEffect(()=>{setLinkReview(undefined);},[wallet]);'),'a wallet change drops it');
+});
+
+test('a link paid over Lightning shows its invoice, shortened, and that invoice\'s memo',()=>{
+ const bolt11=invoiceWith('Two coffees'),link=`bitcoin:tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx?amount=0.000021&lightning=${bolt11}`;
+ assert.equal(paidTo({railId:'lightning'},link,link),invoiceTarget(link),'the extractor the swap\'s lightning rail applies to req.raw');
+ assert.equal(paidTo({railId:'lightning'},link,link),bolt11);
+ const review=paymentReview(quote({railId:'lightning',amount:2100,fee:21,total:2121}),{to:link,raw:link}),html=view({review});
+ assert.equal(review.memo,'Two coffees','read from the destination shown, not the typed link');
+ assert.ok(html.includes(`<code>${bolt11.slice(0,8)}…${bolt11.slice(-4)}</code>`)&&!html.includes('bitcoin:'));
+ assert.equal(paidTo({railId:'lnurl-lightning'},'alice@example.com','alice@example.com'),'alice@example.com','a Lightning address stays as typed');
 });

@@ -1,4 +1,4 @@
-import {arkTarget,btcTarget,type RouteQuote} from '@arkade-os/sdk';
+import {arkTarget,btcTarget,invoiceTarget,type RouteQuote} from '@arkade-os/sdk';
 import {invoiceDescription} from '../../src/shielded/lightning-receipt.ts';
 import {shieldedTargetOf} from '../../src/shielded/rails.ts';
 import {Icon} from './components.tsx';
@@ -12,7 +12,7 @@ const focusOnMount=(el:HTMLElement|null)=>{el?.focus();};
 export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:string):string{
  const id=quote.railId;
  try{
-  const found=id==='shielded'?shieldedTargetOf(raw):id==='shielded-withdraw'?(quote.meta as {to?:string}|undefined)?.to:id==='ark'||id==='ark-asset'?arkTarget(raw):id==='onchain'||id==='shielded-exit'?btcTarget(raw):undefined;
+  const found=id==='shielded'?shieldedTargetOf(raw):id==='shielded-withdraw'?(quote.meta as {to?:string}|undefined)?.to:id==='ark'||id==='ark-asset'?arkTarget(raw):id==='onchain'||id==='shielded-exit'?btcTarget(raw):id==='lightning'?invoiceTarget(raw):undefined;
   if(found)return found;
  }catch{}
  return typed.trim();
@@ -22,7 +22,7 @@ export type PaymentReview={amount:string;send:string;to:string;name?:string;memo
 /** A snapshot of the quote, kept for the expired, sending and result states after the quote itself is gone. */
 export function paymentReview(quote:Pick<RouteQuote,'railId'|'amount'|'fee'|'total'|'meta'>,o:{to:string;raw?:string;name?:(to:string)=>string|undefined;asset?:string}):PaymentReview{
  const typed=o.to.trim(),to=o.raw===undefined?typed:paidTo(quote,o.raw,typed),amount=o.asset??`${sats(quote.amount)} sats`;
- return {amount,send:o.asset&&quote.amount>0?`${amount} with ${sats(quote.amount)} sats`:amount,to,name:o.name?.(to),memo:isInvoice(typed)?invoiceDescription(typed.replace(/^lightning:/i,'')):undefined,
+ return {amount,send:o.asset&&quote.amount>0?`${amount} with ${sats(quote.amount)} sats`:amount,to,name:o.name?.(to),memo:isInvoice(to)?invoiceDescription(to.replace(/^lightning:/i,'')):undefined,
   fee:quote.fee,total:quote.total,expiresAt:(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,railId:quote.railId};
 }
 export function sendMax({synced,maxSend,asset,decimals,to}:{synced:boolean;maxSend:bigint;asset?:HeldAsset;decimals:number;to:string}):string|undefined{
@@ -37,7 +37,7 @@ export function SendReview({review,expired,busy=false,started=false,sendDisabled
  return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Review payment</h3><dl>
   <dt>You send</dt><dd className="stock-review-amount">{review.send}</dd>
   <dt>To</dt><dd>{review.name&&<b>{review.name}</b>}<code>{isInvoice(review.to)?shortTo(review.to):review.to}</code></dd>
-  {review.memo&&<><dt>Memo</dt><dd>{review.memo}</dd></>}
+  {review.memo&&<><dt>Invoice memo</dt><dd>{review.memo}</dd></>}
   <dt className="stock-review-line">Fee</dt><dd className="stock-review-line">{review.fee===0?'None':`${sats(review.fee)} sats`}</dd>
   <dt className="stock-review-line">Total</dt><dd className="stock-review-line">{sats(review.total)} sats</dd>
   {review.expiresAt!==undefined&&<><dt className="stock-review-line">Valid until</dt><dd className="stock-review-line">{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'})}</dd></>}
