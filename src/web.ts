@@ -28,4 +28,6 @@ export function serveWeb(app:Express,web:string,data:string,mirror:NativeRelease
  app.use('/assets',express.static(join(web,'assets'),{immutable:true,maxAge:'365d'}));
  app.get('/sw.js',(_req,res)=>res.sendFile('sw.js',{root:web,headers:{'Cache-Control':'private, no-cache'}}));
  app.use(express.static(web));
+ // A page no route claims gets the shell, which renders "Page not found"; API, asset, download and non-navigation requests keep a plain 404.
+ app.use((req,res,next)=>{if(req.method!=='GET'&&req.method!=='HEAD'||/^\/(api|assets|downloads)\//.test(req.path)||!req.get('accept')?.includes('text/html')){next();return;}res.status(404).sendFile('index.html',{root:web,headers:{'Cache-Control':'no-cache'}});});
 }

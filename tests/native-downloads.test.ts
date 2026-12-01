@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import {test} from 'node:test';
 import {createElement} from 'react';
@@ -10,7 +11,7 @@ import {androidUpdateFixture,nativeReleaseFixture} from './fixtures/native-relea
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:/\/app\/src\/AppUpdates\.(?:tsx|js)(?:\?|$)/.test(url)?{format:'module',source:"export const AppUpdateNotice=()=> 'Update available';",shortCircuit:true}:next(url,context)});
 const {NativeDownloadsContent,NativeDownloadQr,detectNativeDownloadPlatform,nativeDownloadPlatforms,loadNativeDownloads,createNativeDownloadsLoader}=await import('../app/src/NativeDownloads.tsx');
-const {default:ShieldedHome}=await import('../app/src/ShieldedHome.tsx');
+const {default:ShieldedHome,MotionToggle}=await import('../app/src/ShieldedHome.tsx');
 const commit='a'.repeat(40),tag=`native-mutinynet-${commit.slice(0,12)}-run123-attempt1`;
 const formats:[NativePlatform,string,'release'|'debug',boolean][]=[
  ['windows-x86_64','.exe','release',false],['linux-x86_64','.deb','release',false],['linux-x86_64','.AppImage','release',false],
@@ -37,6 +38,8 @@ test('all five install guides remain available while public downloads are unavai
  assert.equal([...html.matchAll(/<ol>/g)].length,5);
  assert.match(html,/build from source/);
  assert.match(html,/Mutinynet test coins only/);
+ assert.ok(html.includes('keep your wallet’s key in the device vault.')&&html.includes('macOS Keychain holds the wallet’s key on this device.'));
+ assert.doesNotMatch(html,/recovery (phrase|secret) in the device vault|holds the wallet’s recovery/,'the vault holds the key the phrase encodes');
  assert.doesNotMatch(html,/href=""|github\.com\/[^" ]*\/actions\/|releases\/latest|releases\/download\/latest/);
  assert.equal([...html.matchAll(/class="nd-download"/g)].length,0);
 });
@@ -54,7 +57,7 @@ test('public packages keep their signing requirements and exact build identity v
  const html=render(release),rows=[...html.matchAll(/<article class="nd-platform"[\s\S]*?<\/article>/g)].map(match=>match[0]);
  assert.equal(rows.length,5);
  assert.match(html,/Version 0\.1\.0/);assert.match(html,/Build 123/);assert.match(html,/aaaaaaaaaaaa/);assert.match(html,/Published 2026-11-07/);
- assert.match(html,/Reproducible build inputs are pinned/);assert.match(html,/Node <code>24\.22\.2<\/code> · Rust <code>1\.96\.0<\/code>/);assert.match(html,/npm lock <code>cccccccccccc<\/code>/);
+ assert.ok(html.includes('Build inputs are pinned: toolchain, lockfiles and timestamps. Byte-for-byte reproducibility is not verified yet. Each package’s SHA-256 is listed so you can check your download.'));assert.doesNotMatch(html,/Reproducible build inputs|Rebuild the source commit|Compare Android build output/);assert.ok(html.includes('The unsigned Android APK is listed for anyone who rebuilds and compares; its publisher signature needs the private signing key.'));assert.match(html,/Node <code>24\.22\.2<\/code> · Rust <code>1\.96\.0<\/code>/);assert.match(html,/npm lock <code>cccccccccccc<\/code>/);
  assert.match(rows[2]!,/Unsigned and not notarized/);
  const primaryAndroid=rows[3]!.match(/<div class="nd-package-links">([\s\S]*?)<\/div>/)![1]!;
  assert.match(primaryAndroid,/Download unavailable/);assert.doesNotMatch(primaryAndroid,/Debug APK|Unsigned release APK|unsigned/);
@@ -107,6 +110,17 @@ test('the landing page offers visible download anchors and retains the web walle
  assert.doesNotMatch(html,/Your keys never leave your browser/);
 });
 
+test('headings on / and /download descend one level at a time, the platform guides a level under the downloads title',()=>{
+ const levels=(html:string)=>[...html.replace(/<dialog[\s\S]*?<\/dialog>/g,'').matchAll(/<h([1-6])\b/g)].map(m=>Number(m[1]));
+ const gaps=(list:number[])=>list.flatMap((level,i)=>i&&level>list[i-1]!+1?[`h${list[i-1]}→h${level}`]:[]);
+ const downloads=renderToStaticMarkup(createElement(NativeDownloadsContent,{release,heading:'h1'})),section=render(release),landing=renderToStaticMarkup(createElement(ShieldedHome));
+ assert.deepEqual([...new Set(levels(downloads))],[1,2,3]);assert.match(downloads,/<h2 id="nd-windows-x86_64">/);
+ assert.deepEqual([...new Set(levels(section))],[2,3,4]);assert.match(section,/<h3 id="nd-windows-x86_64">/);
+ for(const [page,list] of [['/download',levels(downloads)],['the downloads section',levels(section)],['/',levels(landing)],['/download page',levels(renderToStaticMarkup(createElement(ShieldedHome,{downloadOnly:true})))]] as const)assert.deepEqual(gaps(list),[],page);
+ const css=readFileSync('app/src/native-downloads.css','utf8');
+ assert.doesNotMatch(css,/\.nd-platform-heading h3\b|\.nd-checks h4\b/,'styled by both levels, so the two pages look alike');
+});
+
 test('the marketing header never offers a wallet update even when one is available',()=>{
  const html=renderToStaticMarkup(createElement(ShieldedHome)),header=html.match(/<header\b[\s\S]*?<\/header>/)![0];
  assert.doesNotMatch(header,/Update available|app-update-notice/);
@@ -118,6 +132,36 @@ test('the dedicated downloads page starts with downloads instead of the large he
  assert.match(html,/id="download"/);assert.match(html,/sh-download-page/);
  assert.doesNotMatch(html,/class="sh-hero"|class="sh-art"/);
  assert.match(html,/href="\/#privacy"/);
+ assert.deepEqual([...html.matchAll(/<h1\b[^>]*>/g)].map(m=>m[0]),['<h1 id="nd-title">'],'the downloads heading is the page\'s one h1');
+ const landing=renderToStaticMarkup(createElement(ShieldedHome));
+ assert.deepEqual([[...landing.matchAll(/<h1\b[^>]*>/g)].map(m=>m[0]),/<h2 id="nd-title">/.test(landing)],[['<h1 id="sh-title">'],true],'on / the downloads keep their h2 under the hero');
+});
+
+test('focus rings on the paper pages are --or-ink, at 3:1 or more on paper and card, and gold only on the dark plate',()=>{
+ const home=readFileSync('app/src/shielded-home.css','utf8'),downloads=readFileSync('app/src/native-downloads.css','utf8');
+ const token=(name:string)=>new RegExp(`\\.shielded-home\\{[^}]*--${name}:(#[0-9a-f]{6})`).exec(home)?.[1]??'',plate=(name:string)=>new RegExp(`\\.sh-plate\\{[^}]*--${name}:(#[0-9a-f]{6})`).exec(home)?.[1]??'';
+ const lum=(hex:string)=>{const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*r!+.7152*g!+.0722*b!;};
+ const ratio=(a:string,b:string)=>{const [x,y]=[lum(a),lum(b)].sort((p,q)=>q-p);return (x!+.05)/(y!+.05);};
+ assert.equal(token('or-ink'),'#795712');
+ for(const ground of ['paper','card'])assert.ok(ratio(token('or-ink'),token(ground))>=3,ground);
+ assert.ok(ratio(token('or'),plate('plate'))>=3,'--or on the plate');
+ const rings=[...`${home}\n${downloads}`.matchAll(/([^{}]*:focus-visible[^{}]*)\{([^}]*)\}/g)].map(([,selector,body])=>[selector!.trim(),/outline(?:-color)?:[^;}]*?var\((--[\w-]+)\)/.exec(body!)?.[1]]);
+ assert.ok(rings.length>=5);
+ assert.ok(ratio(token('or'),token('navy'))>=3,'--or on the navy footer');
+ for(const [selector,color] of rings)assert.equal(color,/\.sh-plate|\.sh-footer/.test(selector!)?'--or':'--or-ink',selector);
+});
+
+test('the footer pauses every endless animation on the landing, and says which way it will switch',()=>{
+ const html=renderToStaticMarkup(createElement(ShieldedHome)),footer=html.match(/<footer\b[\s\S]*?<\/footer>/)![0];
+ assert.match(html,/^<div class="shielded-home">/);
+ assert.match(footer,/<button type="button" class="sh-motion">Pause motion<\/button>/,'the label is the state, so no aria-pressed');
+ assert.equal(renderToStaticMarkup(createElement(MotionToggle,{still:true,onToggle:()=>{}})),'<button type="button" class="sh-motion">Play motion</button>');
+ let toggles=0;(MotionToggle({still:false,onToggle:()=>{toggles++;}}) as {props:{onClick:()=>void}}).props.onClick();assert.equal(toggles,1);
+ const css=['app/src/shielded-home.css','app/src/guilloche.css'].map(file=>readFileSync(file,'utf8')).join('\n');
+ const endless=[...css.matchAll(/(?:^|[{}])([^{}@]+)\{[^}]*animation:[^;}]*infinite/g)].map(m=>m[1]!.trim());
+ const paused=/([^{}]+)\{animation-play-state:paused\}/.exec(css)?.[1]?.split(',')??[];
+ assert.ok(endless.length>=11);
+ for(const selector of endless)assert.ok(paused.includes(`.sh-still ${selector}`),selector);
 });
 
 test('download metadata uses the same-origin endpoint and the shared validated response reader',async()=>{
