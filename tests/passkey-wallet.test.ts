@@ -11,7 +11,7 @@ import {PASSKEY_SEED_SALT,type PasskeyFallback,type PasskeyWordCount} from '../p
 import {parseMasterSecret} from '../packages/protocol/src/wallet-keys.ts';
 import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {LOCKED,createLockedPageWallet,lockedRecordOf,unlockPageWallet} from '../app/src/locked-wallet.ts';
-import {BORN,CREATED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,passkeyConfirmable,pageCache,passkeyFailureView,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
+import {BORN,CREATED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,passkeyConfirmable,pageCache,passkeyFailureView,passkeyRestored,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
 import {WalletBackupCard,WalletPhrase} from '../app/src/WalletSecurityMenu.tsx';
 
 const RP='shielded.mutinynet.arkade.sh';
@@ -367,4 +367,15 @@ test('the browser keeps passkeys on and offers Confirm passkey after that cancel
  assert.ok(wallet.includes('confirm={passkeyConfirm&&!secret?{onConfirm:()=>void confirmPasskey(),onStartOver:()=>setPasskeyConfirm(undefined)}:undefined}'));
  assert.ok(wallet.includes("try{const made=await confirmPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,...pending});"));
  assert.doesNotMatch(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),/passkeyConfirmable/);
+});
+
+test('only a wallet restored with a passkey can carry the empty-restore notice (G-08)',async()=>{
+ const synced=syncedPasskeys(),made=storageOf(),restored=storageOf(),phrase=storageOf();
+ await createPasskeyPageWallet(made,{rpId:RP,wordCount:12,client:synced.client()});
+ await restorePasskeyPageWallet({...restoreInto(restored,[]),rpId:RP,client:synced.client()});
+ await restorePageWallet('abandon '.repeat(11)+'about',restoreInto(phrase,[]));
+ assert.deepEqual([made,restored,phrase].map(passkeyRestored),[false,true,false]);
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("{restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className=\"stock-warning\" role=\"status\"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>setEmptyDismissed(true)}>Dismiss</button></p></section>}"));
+ assert.ok(wallet.includes('[restoredByPasskey]=useState(()=>passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(false)'));
 });

@@ -309,6 +309,8 @@ export async function restorePasskeyPageWallet(o:Parameters<typeof restorePageWa
   await restorePageWallet(bytesToHex(seed.master),{...o,passkey:passkeyRecord(seed),refuseExisting:true});
  }finally{seed.master.fill(0);}
 }
+/** A passkey restore keeps the passkey record and, having no birthday, no creation date; a create writes both. */
+export const passkeyRestored=(storage:Pick<Storage,'getItem'>)=>!!passkeyRecordOf(storage)&&!storage.getItem(CREATED);
 /** Twelve words cannot be read back from their stretched secret, so they come from the wallet's own passkey again, checked against that secret. */
 export async function passkeyWords(storage:Pick<Storage,'getItem'>,o:{rpId:string;client?:WebAuthnClient}){
  const record=passkeyRecordOf(storage),secret=storage.getItem(SECRET);
