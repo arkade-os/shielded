@@ -114,7 +114,7 @@ test('a browser with no secret says so and offers nothing to reveal',()=>{
  assert.doesNotMatch(html,/<button/);
 });
 
-test('the Settings phrase view is the panel, wired to the reveal state every hiding path clears',()=>{
+test('one phrasePanel builds the phrase view from reveal, the held phrase, showPhrase and hidePhrase (a wiring pin; Hide is tested below)',()=>{
  assert.ok(page().includes("const phrasePanel=(onSaved?:()=>void)=><WalletPhrasePanel words={wordBackup?24:phraseWords} secret={!!secret} reveal={reveal} phrase={phrase} error={revealError} created={created} onReveal={showPhrase} onHide={hidePhrase}"));
 });
 
