@@ -11,7 +11,7 @@ import {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {akOf} from '../packages/protocol/src/rollup/notes.ts';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
-import {Results,checkDisclosure,fullViewOf,noteStateOf,type Checked} from '../app/src/Disclose.tsx';
+import Disclose,{Results,checkDisclosure,fullViewOf,noteStateOf,type Checked} from '../app/src/Disclose.tsx';
 import {epochIncomingNotes,epochRevealLinkOf} from '../src/shielded/epoch-disclosure.ts';
 import type {EpochBatchPage} from '../src/shielded/epoch-sync.ts';
 import {markPrivateFetch,markPrivatePoolPage,markSealedFetch} from '../src/shielded/network-privacy.ts';
@@ -154,6 +154,19 @@ async function readsOneBatchAtATime(transport?:(raw:typeof fetch)=>typeof fetch)
 }
 test('a direct verify still reads one batch at a time',()=>readsOneBatchAtATime());
 test('a native verify, private but not sealed, still reads one batch at a time',()=>readsOneBatchAtATime(markPrivateFetch));
+
+test('a malformed link on /verify or /watch opens the empty form and says the link is not valid',t=>{
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'location');
+ t.after(()=>{if(previous)Object.defineProperty(globalThis,'location',previous);else Reflect.deleteProperty(globalThis,'location');});
+ for(const [pathname,hash] of [['/verify','#%'],['/watch','#%E0'],['/verify','#ab%2']]){
+  Object.defineProperty(globalThis,'location',{configurable:true,value:{pathname,hash}});
+  const html=renderToStaticMarkup(createElement(Disclose));
+  assert.match(html,/<p class="stock-blocked">This link is not valid\. Check that all of it was copied\.<\/p>/,pathname+hash);
+  assert.match(html,/<form class="stock-send"><label>[^<]*<input [^>]*value=""\/>/,pathname+hash);
+ }
+ Object.defineProperty(globalThis,'location',{configurable:true,value:{pathname:'/verify',hash:'#a%20b'}});
+ assert.doesNotMatch(renderToStaticMarkup(createElement(Disclose)),/not valid/,'a well-formed link is not refused');
+});
 
 test('/watch refuses a pool that is not an open epoch pool in words, not with a TypeError',async()=>{
  const key=parseFullViewKey(hash,fullViewKeyOf(akOf(hash,aliceKeys.ask),aliceKeys.nk,aliceKeys.viewSecret));

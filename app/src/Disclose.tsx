@@ -80,14 +80,17 @@ export function Results({checked,watched}:{checked?:Checked;watched?:Watched}){
  </>;
 }
 
+const BAD_LINK='This link is not valid. Check that all of it was copied.';
+// undefined is a fragment decodeURIComponent refuses, such as a link cut inside a %-escape.
+const fragment=()=>{try{return decodeURIComponent(location.hash.slice(1));}catch{return undefined;}};
 /** /verify#<disclosure> checks one revealed payment; /watch#<view key> lists every note a view key can see. */
 export default function Disclose(){
- const watch=location.pathname.startsWith('/watch'),[input,setInput]=useState(decodeURIComponent(location.hash.slice(1)));
- const [checked,setChecked]=useState<Checked>(),[watched,setWatched]=useState<Watched>(),[error,setError]=useState(''),[working,setWorking]=useState(false);
+ const watch=location.pathname.startsWith('/watch'),[first]=useState(fragment),[input,setInput]=useState(first??'');
+ const [checked,setChecked]=useState<Checked>(),[watched,setWatched]=useState<Watched>(),[error,setError]=useState(first===undefined?BAD_LINK:''),[working,setWorking]=useState(false);
  const latest=useRef(0);
- const run=async(value:string)=>{
+ const run=async(value:string|undefined)=>{
   const mine=++latest.current,live=()=>mine===latest.current;
-  setError('');setChecked(undefined);setWatched(undefined);if(!value.trim()){setWorking(false);return;}setWorking(true);
+  setError(value===undefined?BAD_LINK:'');setChecked(undefined);setWatched(undefined);if(!value?.trim()){setWorking(false);return;}setWorking(true);
   try{
    const hash=await hashFn();
    if(watch&&value.trim().startsWith('shfvk')){
@@ -102,8 +105,8 @@ export default function Disclose(){
   }catch(error){if(live())setError((error as Error).message);}finally{if(live())setWorking(false);}
  };
  useEffect(()=>{
-  void run(input);
-  const changed=()=>{const value=decodeURIComponent(location.hash.slice(1));setInput(value);void run(value);};
+  void run(first);
+  const changed=()=>{const value=fragment();setInput(value??'');void run(value);};
   addEventListener('hashchange',changed);return()=>removeEventListener('hashchange',changed);
  },[]);
  return <div className="stock-page"><main className="stock-shell"><header className="stock-header"><a className="stock-brand" href="/"><BrandMark/>Shielded<span>{watch?'View key':'Verify'}</span></a><div className="app-header-status"><AppUpdateNotice/><a className="stock-home" href="/wallet">Wallet</a></div></header>
