@@ -10,10 +10,10 @@ const WU={spend:35_368,join:36_652,recover:11_360},n=(v:number)=>v.toLocaleStrin
 const confidential=['Who you pay, and who pays you','How much each private payment moves','Your balance','Which note a payment spends. A proof reveals only a one-time mark that stops the note being spent twice.','Which of your notes were refreshed, and when. A refresh is an ordinary private payment to yourself.'];
 const publicRecord=['Bitcoin entering the pool, with its amount and source','Bitcoin leaving the pool, with its amount and destination','When transactions happen','The total the pool holds','That notes spent together in one payment belong to one owner','That an epoch rotated, and when.','That someone recovered an older note, and which epoch it came from — never whose it was, or how much it held.'];
 const steps=[
- {numeral:'I',name:'Deposit',tone:'azure',text:'Fund your wallet. It moves new bitcoin into the pool for you. It becomes a private note that only your keys can spend.'},
+ {numeral:'I',name:'Deposit',tone:'azure',text:'Fund your wallet. It moves new bitcoin into the pool for you, where it becomes a private note that only your keys can spend.'},
  {numeral:'II',name:'Pay privately',tone:'gules',text:'Send to another wallet’s shielded address. Your device proves you own enough and that the books balance, without revealing which note is yours or how much moves.'},
  {numeral:'III',name:'Withdraw',tone:'vert',text:'Withdraw to your Arkade address and the Bitcoin leaves the pool. Like a deposit, this step is public.'},
- {numeral:'IV',name:'Stay fresh',tone:'purpure',text:'The pool forgets in epochs, so a note is spent normally for two of them. Your wallet refreshes its own notes in the background, at a random moment, long before the deadline. While your wallet is open it refreshes on its own, and nobody can tell a refresh from a payment.'},
+ {numeral:'IV',name:'Stay fresh',tone:'purpure',text:'The pool forgets in epochs, so a note is spent normally for two of them. While your wallet is open it refreshes its own notes in the background, at a random moment, long before the deadline, and nobody can tell a refresh from a payment.'},
 ] as const;
 const lanes=[
  {name:'Sealed epochs',tone:'is-sealed',text:'Note tree and spent-note set frozen and published. A recovery proves against these.'},
@@ -214,7 +214,7 @@ export default function ShieldedHome({downloadOnly=false,missing=false}:{downloa
      <h1 id="sh-title">Bitcoin, held in confidence.</h1>
      <p className="sh-lead">Shielded is a private pool for Bitcoin on Arkade. Inside it, payments move as private notes: each one is checked for validity, yet no one learns who paid whom, or how much.</p>
      <div className="sh-actions"><a className="sh-cta" href="/download#download">Download Shielded</a><a href="/wallet">Open the wallet</a></div>
-     <p className="sh-caveat">Unaudited research software on Mutinynet. Test funds only.</p>
+     <p className="sh-caveat">Unaudited research software. Test funds only.</p>
      <p className={'sh-status '+tone} role="status"><i aria-hidden="true"/>{status}</p>
     </div>
     <Rosette still={still}/>
