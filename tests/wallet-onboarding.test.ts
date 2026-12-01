@@ -197,7 +197,7 @@ test('a wallet that cannot open offers its recovery phrase, and only then',()=>{
 test('the passkey step says what the passkey is, asks for Options before the button, and goes Back (G-06)',()=>{
  const created:number[]=[];const passkey={onCreate:(words:number)=>{created.push(words);},onRestore:()=>{}};
  const html=flow({passkey},['Use a passkey instead']);
- assert.match(html,/<h1 id="[^"]+"><span>Create with a passkey<\/span><\/h1>/);
+ assert.match(html,/<h1 id="[^"]+" tabindex="-1"><span>Create with a passkey<\/span><\/h1>/);
  const warning=/<p id="([^"]+)" class="wallet-onboarding-description">Your passkey becomes the key to this wallet\. Anyone who can use it, including through the account it syncs with, can spend from this wallet\.<\/p>/.exec(html);
  assert.ok(warning,'the warning sentence');
  assert.ok(html.includes('<p class="wallet-onboarding-description">You will be asked for it twice: once to create it, once to check it works.</p>'));
@@ -261,4 +261,14 @@ test('a waiting passkey restore says so, and a later phrase submit reads Restori
  assert.equal(step,steps.length+1,'every step ran');
  assert.deepEqual(seen[0]!.slice(-2),['Restore wallet','Waiting for your passkey…'],'the phrase button does not claim the passkey restore');
  assert.deepEqual(seen[1]!.slice(-2),['Restoring wallet…','Restore with a passkey'],'a phrase submit after a passkey attempt reads as a restore');
+});
+
+test('a step change takes focus to the step heading, and Back returns it to the control that opened the step',()=>{
+ const source=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
+ assert.ok(source.includes('<h1 ref={heading} id={titleId} tabIndex={-1}>'));
+ assert.ok(source.includes("useEffect(()=>{const was=from.current;from.current=step;if(step!=='start')heading.current?.focus();else if(was!=='start')(stage.current?.querySelector<HTMLElement>(`[data-opens=\"${was}\"]`)??heading.current)?.focus();},[step]);"));
+ const html=render({passkey:{onCreate:()=>{},onRestore:()=>{}}});
+ assert.match(html,/data-opens="restore"[^>]*>I already have a wallet</);assert.match(html,/data-opens="passkey"[^>]*>Use a passkey instead</);
+ assert.doesNotMatch(flow({},['I already have a wallet']),/<textarea[^>]*autofocus/i,'the heading takes focus, not the field');
+ assert.match(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),/\.wallet-onboarding-content h1:focus \{outline:none\}/);
 });
