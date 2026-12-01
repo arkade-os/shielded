@@ -228,3 +228,9 @@ test('a cancelled second passkey prompt asks for the passkey once more, or a fre
  assert.equal(confirmed,1);assert.equal(restarted,1);
  assert.match(flow({passkey,confirm,busy:true},[]),/disabled="">Waiting for your passkey…<\/button>/);
 });
+
+test('the first screen fits 360x640 and Options shows that it opens',()=>{
+ const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ assert.match(css,/@media\(max-height:720px\) and \(max-width:799px\) \{[^@]*\.wallet-onboarding-passkey-entry \{margin-top:-6px\}/,'measured: 4px over at 360x640 without it');
+ assert.match(css,/\.wallet-onboarding-options>summary::after \{content:'\+'/);
+});
