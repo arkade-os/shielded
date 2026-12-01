@@ -6,6 +6,7 @@ const directives=[
  ['manifest-src',"'self'"],['media-src',"'self'",'blob:'],['base-uri',"'none'"],['form-action',"'none'"],['frame-ancestors',"'none'"],['object-src',"'none'"],
 ];
 export const CONTENT_SECURITY_POLICY=directives.map(directive=>directive.join(' ')).join('; ');
+// No Cross-Origin-Embedder-Policy: the prover uses no SharedArrayBuffer, and COEP would demand CORP from every host connect-src reaches.
 const HEADERS:Readonly<Record<string,string>>={
  'Content-Security-Policy':CONTENT_SECURITY_POLICY,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cross-Origin-Opener-Policy':'same-origin','X-Frame-Options':'DENY',
  'Permissions-Policy':'camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=(), hid=(), midi=(), display-capture=()',
