@@ -656,7 +656,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(!wallet||tab!=='send'||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError||busyRef.current||restoring.current||quoting)return;
   const funds=fundsRef.current;if(funds?.wallet!==wallet)return;
   quotes.load({...quoteContext,revision:funds.watch.update()},()=>{
-   const request:PaymentRequest={raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}:sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{})};
+   const request:PaymentRequest={raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}:sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{})};
    return pageQuoteRoute(()=>wallet.router().route(request),()=>startingRef.current);
   });
  };

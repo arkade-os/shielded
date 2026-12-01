@@ -24,7 +24,8 @@ import {historyDirection,pageActivityHistory,pageActivityNotice,pageSheet} from 
 import {createLnurlClient} from '@arkade-os/lnurl-client';
 import {lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
-import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
+import {PAUSED_ERROR,payTarget} from '../app/src/rollup-client.ts';
+import {sendTarget} from '../app/src/wallet-assets.ts';
 import type {SyncProgressObserver} from '../src/shielded/sync-progress.ts';
 
 const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
@@ -1143,6 +1144,19 @@ async function fundPrivate(wallet:ShieldedWallet,notes:{amount:bigint;asset?:big
  return pool;
 }
 const recipient=shieldedKeysOf(hash,'22'.repeat(32));
+
+test('a two-leg link pays privately when the pool covers it, on its Arkade leg when only that balance can, and says why when neither can',async()=>{
+ const wallet=await open(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();
+ const link=payTarget(`bitcoin:?ark=${elsewhere}&shielded=${wallet.shieldedAddress()}&amount=0.000005`).to,target=()=>sendTarget(undefined,link,500n,wallet.maxPrivatePayment());
+ const route=()=>wallet.router().route({raw:target(),amount:500});
+ try{
+  await assert.rejects(route(),{message:'No single note in the pool covers this amount, and your Arkade balance holds only 0 sats.'});
+  wallet.getSpendableVtxos=async()=>[{value:500}] as never;
+  assert.deepEqual([target(),(await route()).railId],[elsewhere,'ark'],'the payee and rail a scanned link got on main');
+  await fundPrivate(wallet,[{amount:500n}]);
+  assert.deepEqual([target(),(await route()).railId],[link,'shielded']);
+ }finally{await wallet.dispose();}
+});
 
 test('an Arkade payment the pool leaves to the public rail is refused at quote time when the Arkade balance is short',async()=>{
  const wallet=await open(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();

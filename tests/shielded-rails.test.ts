@@ -280,6 +280,14 @@ test('an asset held only on Arkade routes a unified link on its Arkade leg, so i
  assert.equal(sendTarget(undefined,` ${unified} `),unified);
 });
 
+test('an asset the pool holds too little of goes out on a unified link\'s Arkade leg; a covered amount or a single-leg target is unchanged',async()=>{
+ const unified=`bitcoin:?ark=${ELSEWHERE}&shielded=${SHROL}`,held={assetId:ASSET,shielded:4n,unshielded:9n};
+ const router=routerOf(fake({canWithdraw:false,coins:[coin(9n)]}));
+ assert.equal(sendTarget(held,unified,9n,4n),ELSEWHERE);
+ assert.equal((await router.route({raw:sendTarget(held,unified,9n,4n),amount:330,assets:[{assetId:ASSET,amount:9n}]})).railId,'ark-asset');
+ assert.deepEqual([sendTarget(held,unified,4n,4n),sendTarget(held,unified,undefined,0n),sendTarget(undefined,SHROL,900n,0n),sendTarget(undefined,ELSEWHERE,900n,0n)],[unified,unified,SHROL,ELSEWHERE]);
+});
+
 test('a scanned or pasted link with a shielded and an Arkade leg reaches the router whole, as if typed',async()=>{
  const unified=`bitcoin:?ark=${ELSEWHERE}&shielded=${SHROL}`,held={assetId:ASSET,shielded:0n,unshielded:9n};
  const asset=payTarget(`${unified}&assetid=${ASSET}&amount=9`);

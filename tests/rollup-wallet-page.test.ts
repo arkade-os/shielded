@@ -260,7 +260,7 @@ test('an asset send reads display units, keys its quote on the atomic units, and
  const wallet=walletPage(),form=/<form className="stock-send"[\s\S]*?<\/form>/.exec(wallet)?.[0]??'',early=wallet.indexOf('if(!secret||!wallet)return');
  assert.ok(wallet.includes('units=assetId?parseAssetAmount(amount,decimals):undefined'));
  assert.ok(wallet.includes('const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);'),'details arriving change the units, so the quote is redone');
- assert.ok(wallet.includes('{raw:sendTarget(sendAsset,to),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'),'a unified link pays an Arkade-only asset on its Arkade leg');
+ assert.ok(wallet.includes('{raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'),'a unified link pays on its Arkade leg an Arkade-only asset, or an amount above the private limit');
  assert.doesNotMatch(wallet,/amount:BigInt\(amount\)|raw:to\.trim\(\)/);
  assert.ok(form.includes(`{held.length>0&&<label>Asset<select value={assetId} onChange={e=>{setAssetId(e.target.value);setAmount('');setPendingLink(undefined);setCodeError(c=>c===ASSET_DETAILS_PENDING?'':c);}}><option value="">Bitcoin</option>{held.map(h=>{const meta=metadata?.get(h.assetId);return <option key={h.assetId} value={h.assetId}>{assetTitle(h.assetId,meta)} · {UNVERIFIED}</option>;})}</select></label>}`));
  assert.doesNotMatch(form,/reserves\.map/);
