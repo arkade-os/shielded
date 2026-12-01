@@ -159,7 +159,7 @@ test('Clear wallet asks for the recovery phrase first until it is saved or seen 
 
 test('an empty Home says so and offers Receive; the Activity sheet keeps its own empty state',()=>{
  const wallet=page(),preview=wallet.slice(wallet.indexOf('const recentPreview='),wallet.indexOf('const saveOffer='));
- assert.ok(preview.includes("{historyRead&&!rows.length?<><p className=\"stock-muted\">No payments yet.</p><button type=\"button\" className=\"stock-ghost\" onClick={()=>docked?openPanel('receive'):selectTab('receive')}>Receive</button></>:historyContent(historyItems.slice(0,3))}"));
+ assert.ok(preview.includes("{historyRead&&!rows.length&&!historyError?<><p className=\"stock-muted\">No payments yet.</p><button type=\"button\" className=\"stock-ghost\" onClick={()=>docked?openPanel('receive'):selectTab('receive')}>Receive</button></>:historyContent(historyItems.slice(0,3))}"));
  assert.ok(wallet.includes('Receive your first payment</button>'));
 });
 
