@@ -245,7 +245,7 @@ test('the phrase form reached from an unlock or a lost vault offers no passkey r
 
 test('a waiting passkey restore says so, and a later phrase submit reads Restoring wallet',()=>{
  const live:Partial<WalletOnboardingProps>={phrase:'abandon',passkey:{onCreate:()=>{},onRestore:()=>{live.busy=true;}},onRestore:()=>{live.busy=true;}};
- const find=(node:ReactNode,type:string):{props:Record<string,(...a:unknown[])=>void>}|undefined=>{let hit;Children.forEach(node,child=>{if(hit||!isValidElement<{children?:ReactNode}>(child))return;if(child.type===type)hit=child;else hit=find(child.props.children,type);});return hit;};
+ const find=(node:ReactNode,type:string):{props:Record<string,(...a:unknown[])=>void>}|undefined=>{let hit:{props:Record<string,(...a:unknown[])=>void>}|undefined;Children.forEach(node,child=>{if(hit||!isValidElement<{children?:ReactNode}>(child))return;if(child.type===type)hit=child as unknown as typeof hit;else hit=find(child.props.children,type);});return hit;};
  const labels=(node:ReactNode,found:string[]=[])=>{Children.forEach(node,child=>{if(!isValidElement<{children?:ReactNode}>(child))return;if(child.type==='button'&&typeof child.props.children==='string')found.push(child.props.children);else labels(child.props.children,found);});return found;};
  const seen:string[][]=[];
  const steps:((view:ReactNode)=>void)[]=[
