@@ -93,8 +93,10 @@ test('with passkeys, a narrow onboarding scales its shield and gaps by height, a
  assert.match(view,/<main ref=\{stage\} className="wallet-onboarding-stage">/);assert.match(view,/bindScrollHint\(/);
 });
 
-test('a disabled brass primary keeps its fill and only fades',()=>{
+test('a disabled brass primary is a legible ghost of the primary, not a faded fill',()=>{
  const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
- assert.match(css,/\.wallet-onboarding \.wallet-onboarding-primary:disabled \{opacity:\.42\}/);
- assert.doesNotMatch(css,/wallet-onboarding-primary:disabled \{[^}]*(background|color|filter|border)/);
+ assert.match(css,/\.wallet-onboarding \.wallet-onboarding-primary:disabled \{opacity:1;background:rgba\(210,174,117,\.14\);border-color:rgba\(210,174,117,\.22\);color:rgba\(222,192,141,\.62\);box-shadow:none\}/);
+ const shared=css.indexOf('.wallet-onboarding button:disabled {'),ghost=css.indexOf('.wallet-onboarding .wallet-onboarding-primary:disabled {');
+ assert.ok(shared>=0&&ghost>shared,'it overrides the shared .48 fade, which keeps the not-allowed cursor');
+ assert.match(css,/\.wallet-onboarding-primary:hover:not\(:disabled\)/,'hover never reaches a disabled primary');
 });
