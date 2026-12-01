@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import {test} from 'node:test';
 import {createElement} from 'react';
@@ -109,6 +110,19 @@ test('the dedicated downloads page starts with downloads instead of the large he
  assert.deepEqual([...html.matchAll(/<h1\b[^>]*>/g)].map(m=>m[0]),['<h1 id="nd-title">'],'the downloads heading is the page\'s one h1');
  const landing=renderToStaticMarkup(createElement(ShieldedHome));
  assert.deepEqual([[...landing.matchAll(/<h1\b[^>]*>/g)].map(m=>m[0]),/<h2 id="nd-title">/.test(landing)],[['<h1 id="sh-title">'],true],'on / the downloads keep their h2 under the hero');
+});
+
+test('focus rings on the paper pages are --or-ink, at 3:1 or more on paper and card, and gold only on the dark plate',()=>{
+ const home=readFileSync('app/src/shielded-home.css','utf8'),downloads=readFileSync('app/src/native-downloads.css','utf8');
+ const token=(name:string)=>new RegExp(`\\.shielded-home\\{[^}]*--${name}:(#[0-9a-f]{6})`).exec(home)?.[1]??'',plate=(name:string)=>new RegExp(`\\.sh-plate\\{[^}]*--${name}:(#[0-9a-f]{6})`).exec(home)?.[1]??'';
+ const lum=(hex:string)=>{const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*r!+.7152*g!+.0722*b!;};
+ const ratio=(a:string,b:string)=>{const [x,y]=[lum(a),lum(b)].sort((p,q)=>q-p);return (x!+.05)/(y!+.05);};
+ assert.equal(token('or-ink'),'#795712');
+ for(const ground of ['paper','card'])assert.ok(ratio(token('or-ink'),token(ground))>=3,ground);
+ assert.ok(ratio(token('or'),plate('plate'))>=3,'--or on the plate');
+ const rings=[...`${home}\n${downloads}`.matchAll(/([^{}]*:focus-visible[^{}]*)\{([^}]*)\}/g)].map(([,selector,body])=>[selector!.trim(),/outline(?:-color)?:[^;}]*?var\((--[\w-]+)\)/.exec(body!)?.[1]]);
+ assert.ok(rings.length>=5);
+ for(const [selector,color] of rings)assert.equal(color,/\.sh-plate/.test(selector!)?'--or':'--or-ink',selector);
 });
 
 test('download metadata uses the same-origin endpoint and the shared validated response reader',async()=>{
