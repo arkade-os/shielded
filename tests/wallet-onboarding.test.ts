@@ -47,6 +47,8 @@ test('direct and not-yet-known connections never claim a private route or Tor',(
  }
  const cold=render({transport:'tor',setup:false,busy:true,phase:'Opening your wallet'});
  assert.match(cold,/<span>Opening<\/span><span>Shielded\.<\/span>/);
+ assert.match(cold,/tabindex="0"><p>Your connection is still starting\.(?:<!-- -->)? Deposits into and withdrawals from the private pool are public\.<\/p>/);
+ for(const html of [cold,render(),render({transport:'tor',torHealth:direct}),render({transport:'tor',torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'}})])assert.doesNotMatch(html,/tabindex="0"><p>(?:<!-- -->)?\s/,'no branch starts with a bare space');
  for(const html of [cold,render({transport:'tor',setup:false,busy:true,phase:'Opening Shielded'}),render({transport:'tor',setup:false,busy:false,phase:''})])assert.doesNotMatch(html,/Tor|private route|private connection/);
 });
 
