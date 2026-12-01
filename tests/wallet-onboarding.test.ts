@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {Children,createElement,Fragment,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {WalletOnboardingProps} from '../app/src/WalletOnboarding.tsx';
-import {NATIVE_FOREGROUND_HOLD} from '../app/src/native-open.ts';
+import {NATIVE_FOREGROUND_HOLD,nativePhase} from '../app/src/native-open.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {default:WalletOnboarding}=await import('../app/src/WalletOnboarding.tsx');
@@ -30,12 +30,24 @@ test('native onboarding retains checked Tor health and its network privacy limit
 });
 
 test('transport-specific opening screens do not promise the browser a private route',()=>{
- const browser=render({setup:false,busy:true,phase:'Opening your wallet'}),native=render({transport:'tor',setup:false,busy:true,phase:'Connecting to Tor'});
+ const browser=render({setup:false,busy:true,phase:'Opening your wallet'}),native=render({transport:'tor',setup:false,busy:true,phase:'Connecting to Tor',torHealth:{status:{phase:'bootstrapping',generation:1,mode:'tor'},check:'idle'}});
  assert.match(browser,/>Opening your<\/span>/);
  assert.doesNotMatch(browser,/private route|Unlock and reconnect|Privately\./);
  assert.match(native,/private route/);
  assert.match(native,/before any wallet traffic leaves this device/);
  assert.match(render({setup:false}),/>Reload wallet<\/button>/);
+});
+
+test('direct and not-yet-known connections never claim a private route or Tor',()=>{
+ const direct={status:{phase:'paused' as const,generation:2,mode:'direct' as const},check:'idle' as const};
+ const copy=(html:string)=>[...html.matchAll(/<h1[\s\S]*?<\/h1>|<p class="wallet-onboarding-(?:description|phase)[^>]*>[\s\S]*?<\/p>/g)].map(match=>match[0]).join(' ').replace(/[^.>]*Tor is off[^.<]*\./g,'');
+ for(const phase of ['starting','paused','reconnecting'] as const)for(const busy of [true,false]){
+  const html=render({transport:'tor',setup:false,busy,phase:nativePhase('direct',phase),torHealth:direct});
+  assert.ok(html.includes(`${nativePhase('direct',phase)}</p>`),phase);assert.doesNotMatch(copy(html),/private connection|private session|private route|Tor/,`${phase}, busy ${busy}`);
+ }
+ const cold=render({transport:'tor',setup:false,busy:true,phase:'Opening your wallet'});
+ assert.match(cold,/<span>Opening<\/span><span>Shielded\.<\/span>/);
+ for(const html of [cold,render({transport:'tor',setup:false,busy:true,phase:'Opening Shielded'}),render({transport:'tor',setup:false,busy:false,phase:''})])assert.doesNotMatch(html,/Tor|private route|private connection/);
 });
 
 test('busy setup blocks both key creation and restore selection while errors stay readable',()=>{

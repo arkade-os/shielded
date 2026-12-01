@@ -11,6 +11,9 @@ export async function openNativeVault(start:()=>Promise<NativeStatus>,read:()=>P
  return {status,secret};
 }
 
+const PHASES={tor:{starting:'Starting your private connection',paused:'Private connection paused',reconnecting:'Reconnecting your private session'},other:{starting:'Starting your connection',paused:'Connection paused',reconnecting:'Reconnecting'}};
+export const nativePhase=(mode:NativeMode|undefined,phase:keyof typeof PHASES.tor)=>PHASES[mode==='tor'?'tor':'other'][phase];
+
 export const NATIVE_FOREGROUND_HOLD='Shielded is waiting for Android to bring it back to the foreground. Switch to another app and back to continue.';
 
 // Android can leave the host believing the app is still in the background, and it then refuses every new connection.
