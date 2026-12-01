@@ -55,7 +55,7 @@ test('public packages keep their signing requirements and exact build identity v
  const html=render(release),rows=[...html.matchAll(/<article class="nd-platform"[\s\S]*?<\/article>/g)].map(match=>match[0]);
  assert.equal(rows.length,5);
  assert.match(html,/Version 0\.1\.0/);assert.match(html,/Build 123/);assert.match(html,/aaaaaaaaaaaa/);assert.match(html,/Published 2026-11-07/);
- assert.match(html,/Reproducible build inputs are pinned/);assert.match(html,/Node <code>24\.22\.2<\/code> · Rust <code>1\.96\.0<\/code>/);assert.match(html,/npm lock <code>cccccccccccc<\/code>/);
+ assert.ok(html.includes('Build inputs are pinned: toolchain, lockfiles and timestamps. Byte-for-byte reproducibility is not verified yet. Each package’s SHA-256 is listed so you can check your download.'));assert.doesNotMatch(html,/Reproducible build inputs|Rebuild the source commit/);assert.match(html,/Node <code>24\.22\.2<\/code> · Rust <code>1\.96\.0<\/code>/);assert.match(html,/npm lock <code>cccccccccccc<\/code>/);
  assert.match(rows[2]!,/Unsigned and not notarized/);
  const primaryAndroid=rows[3]!.match(/<div class="nd-package-links">([\s\S]*?)<\/div>/)![1]!;
  assert.match(primaryAndroid,/Debug APK/);assert.doesNotMatch(primaryAndroid,/Unsigned release APK|unsigned/);
@@ -106,6 +106,9 @@ test('the dedicated downloads page starts with downloads instead of the large he
  assert.match(html,/id="download"/);assert.match(html,/sh-download-page/);
  assert.doesNotMatch(html,/class="sh-hero"|class="sh-art"/);
  assert.match(html,/href="\/#privacy"/);
+ assert.deepEqual([...html.matchAll(/<h1\b[^>]*>/g)].map(m=>m[0]),['<h1 id="nd-title">'],'the downloads heading is the page\'s one h1');
+ const landing=renderToStaticMarkup(createElement(ShieldedHome));
+ assert.deepEqual([[...landing.matchAll(/<h1\b[^>]*>/g)].map(m=>m[0]),/<h2 id="nd-title">/.test(landing)],[['<h1 id="sh-title">'],true],'on / the downloads keep their h2 under the hero');
 });
 
 test('download metadata uses the same-origin endpoint and the shared validated response reader',async()=>{

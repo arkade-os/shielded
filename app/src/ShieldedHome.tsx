@@ -202,7 +202,7 @@ export default function ShieldedHome({downloadOnly=false}:{downloadOnly?:boolean
  return <div className={'shielded-home'+(downloadOnly?' sh-download-page':'')}>
   <header className="sh-header"><a className="sh-wordmark" href="/">Shielded<span>on Arkade</span></a><nav aria-label="Main"><a href={downloadOnly?'/#privacy':'#privacy'}>Privacy</a><a href={downloadOnly?'/#how':'#how'}>How it works</a><a className="sh-download-nav" href="/download#download">Download</a><a className="sh-cta" href="/wallet">Open wallet</a></nav></header>
   <main>
-   {downloadOnly?<NativeDownloads/>:<>
+   {downloadOnly?<NativeDownloads heading="h1"/>:<>
    <section className="sh-hero" aria-labelledby="sh-title">
     <div className="sh-hero-text">
      <p className="sh-kicker">Private · Your keys · On Arkade</p>
