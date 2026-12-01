@@ -19,7 +19,12 @@ export function poolFunded(wallet:ShieldedWallet,rail:PaymentRail):PaymentRail{
   if(req.amount!==undefined&&(!Number.isSafeInteger(req.amount)||req.amount<=0||!wallet.canWithdraw(BigInt(req.amount))))throw new Error(req.amount!>0&&req.amount!<DUST?POOL_FLOOR:'No single unreserved pool note covers this Lightning payment.');
   let quote:RouteQuote;
   try{quote=await rail.quote(req,ctx);}
-  catch(error){if(error instanceof AmbiguousDestination)throw new Error(`This Lightning invoice cannot be paid: ${error.message.slice(`cannot route ${JSON.stringify(error.destination)}: `.length).replace(/^lightning: /,'')}.`);throw error;}
+  catch(error){
+   if(!(error instanceof AmbiguousDestination))throw error;
+   const detail=error.message.slice(`cannot route ${JSON.stringify(error.destination)}: `.length).replace(/^lightning: /,'');
+   // A decoder error quotes the invoice back, whole or in part.
+   throw new Error(detail.includes(error.destination)||/[a-z0-9]{20,}/i.test(detail)?'This Lightning invoice is not valid. Check that all of it was copied.':`This Lightning invoice cannot be paid: ${detail}.`);
+  }
   const check=()=>{if(!Number.isSafeInteger(quote.total)||quote.total<=0||!wallet.canWithdraw(BigInt(quote.total)))throw new Error(quote.total>0&&quote.total<DUST?POOL_FLOOR:`No single unreserved pool note covers the ${sats(quote.total)} sats this Lightning payment needs.`);};
   check();return {...quote,send:async()=>{await wallet.restoreLightningSpends();check();const expiresAt=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt;if(expiresAt!==undefined&&expiresAt*1000<=Date.now())throw new Error('This Lightning quote expired. Request a new quote before paying.');return quote.send();}};
  }};

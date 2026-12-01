@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {ArkAddress,PaymentRouter,SingleKey,makeHandle,type PaymentRail,type PaymentRequest,type RouteQuote} from '@arkade-os/sdk';
-import {AmbiguousDestination,type SwapRailClient} from '@arkade-os/swap';
+import {AmbiguousDestination,createSwapClient,type SwapRailClient} from '@arkade-os/swap';
+import {decodeBolt11} from '@arkade-os/swap/advanced';
+import {bech32} from '@scure/base';
 import {FOREIGN_LNURL,LNURL_BASE,lightningRails,poolFunded} from '../src/shielded/lightning.ts';
 import {markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
@@ -128,6 +130,25 @@ test('a refused invoice says why, without echoing the invoice, while a link with
  assert.equal(error?.message,'This Lightning invoice cannot be paid: the invoice expired 30s ago.');
  assert.ok(!error.message.includes(INVOICE));
  assert.equal((await router.route(req(`bitcoin:${BTC}?amount=0.00001&lightning=${INVOICE}`))).railId,'onchain');
+});
+
+test('through the real swap library, a mistyped invoice is refused without any part of it, and a readable reason is kept',async t=>{
+ t.mock.method(globalThis,'fetch',async()=>{throw new Error('offline');});
+ const swaps=createSwapClient({wallet:{getArkadeInfo:async()=>({network:'mutinynet',signerPubkey:'02'+'11'.repeat(32),unilateralExitDelay:'512',dust:330n,deprecatedSigners:[]})} as never,policy:{drive:'readonly'}});
+ const {wallet}=fakeWallet({arkade:0}),router=new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never);
+ for(const rail of lightningRails(wallet,swaps))router.use(rail);
+ const refusal=(raw:string)=>router.route(req(raw)).then(()=>'',(e:Error)=>e.message);
+ try{
+  for(const raw of [INVOICE.slice(0,-3),INVOICE.slice(0,-1)+(INVOICE.endsWith('q')?'p':'q')]){
+   const message=await refusal(raw);
+   assert.equal(message,'This Lightning invoice is not valid. Check that all of it was copied.');
+   for(let i=0;i+12<=raw.length;i+=6)assert.ok(!message.includes(raw.slice(i,i+12)),message);
+  }
+  assert.match(await refusal(INVOICE),/^This Lightning invoice cannot be paid: the invoice expired \d+s ago\.$/);
+  assert.equal(await refusal('lnbc'+INVOICE.slice(5)),'This Lightning invoice cannot be paid: this is a bitcoin invoice and the wallet is on mutinynet.');
+  t.mock.timers.enable({apis:['Date'],now:(decodeBolt11(INVOICE).expiresAt-100)*1000});
+  assert.equal(await refusal(bech32.encode('lntbs',bech32.decode(INVOICE as `${string}1${string}`,2000).words,2000)),'This Lightning invoice cannot be paid: the invoice names no amount, and a send route needs one.');
+ }finally{await swaps[Symbol.asyncDispose]();}
 });
 
 test('a Lightning address paid on its Arkade option records the address with the pool withdrawal',async t=>{
