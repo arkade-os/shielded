@@ -190,7 +190,7 @@ function Plate(){
 export const landingStatus=(fetcher:typeof fetch=fetch,ms=20_000)=>{const read=new AbortController(),timer=setTimeout(()=>read.abort(new Error('The pool did not answer in time.')),ms);return fetcher('/api/rollup/status',{cache:'no-store',signal:read.signal}).then(response=>response.ok?response.json() as Promise<RollupPoolStatus>:Promise.reject(new Error(`The pool answered ${response.status}.`))).finally(()=>clearTimeout(timer));};
 export const statusLine=(pool:RollupPoolStatus|undefined,error:boolean)=>error?'Pool status is unavailable right now.':pool?.phase==='ready'?'The test pool is open on Mutinynet.':!pool?'Checking the pool…':pool.message?.trim()||'The pool is not open right now.';
 export function MotionToggle({still,onToggle}:{still:boolean;onToggle:()=>void}){
- return <button type="button" className="sh-motion" aria-pressed={still} onClick={onToggle}>{still?'Play motion':'Pause motion'}</button>;
+ return <button type="button" className="sh-motion" onClick={onToggle}>{still?'Play motion':'Pause motion'}</button>;
 }
 export default function ShieldedHome({downloadOnly=false,missing=false}:{downloadOnly?:boolean;missing?:boolean}){
  useEffect(()=>{

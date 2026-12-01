@@ -130,8 +130,8 @@ test('focus rings on the paper pages are --or-ink, at 3:1 or more on paper and c
 test('the footer pauses every endless animation on the landing, and says which way it will switch',()=>{
  const html=renderToStaticMarkup(createElement(ShieldedHome)),footer=html.match(/<footer\b[\s\S]*?<\/footer>/)![0];
  assert.match(html,/^<div class="shielded-home">/);
- assert.match(footer,/<button type="button" class="sh-motion" aria-pressed="false">Pause motion<\/button>/);
- assert.match(renderToStaticMarkup(createElement(MotionToggle,{still:true,onToggle:()=>{}})),/aria-pressed="true">Play motion</);
+ assert.match(footer,/<button type="button" class="sh-motion">Pause motion<\/button>/,'the label is the state, so no aria-pressed');
+ assert.equal(renderToStaticMarkup(createElement(MotionToggle,{still:true,onToggle:()=>{}})),'<button type="button" class="sh-motion">Play motion</button>');
  let toggles=0;(MotionToggle({still:false,onToggle:()=>{toggles++;}}) as {props:{onClick:()=>void}}).props.onClick();assert.equal(toggles,1);
  const css=['app/src/shielded-home.css','app/src/guilloche.css'].map(file=>readFileSync(file,'utf8')).join('\n');
  const endless=[...css.matchAll(/(?:^|[{}])([^{}@]+)\{[^}]*animation:[^;}]*infinite/g)].map(m=>m[1]!.trim());
