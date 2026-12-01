@@ -14,7 +14,7 @@ import {destinationFieldOf} from '../packages/protocol/src/rollup/notes.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {IndexedDbLightningRepository,InMemoryLightningRepository,type LightningRepository} from '../src/shielded/lightning-repository.ts';
 import {LightningSessionBusy,artifactWallet,createPrivateLightning,lightningOwner,lightningSigner,materializeLightningArtifact,sealedContractReads,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
-import {ShieldedWallet} from '../src/shielded/wallet.ts';
+import {SHIELD_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
 import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shielded/lightning-exit-witness.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
@@ -586,6 +586,34 @@ test('receipt history refreshes when shielding starts before its durable submiss
   assert.ok(f.changes.length>before);assert.equal((await service.getActivityHistory())[0]!.intent?.outcome,'shielding');assert.deepEqual(await journal.list(owner,pool),[]);
   finish();await flushTasks();assert.equal((await service.getActivityHistory())[0]!.intent?.outcome,'received');
  }finally{finish();await service[Symbol.asyncDispose]();}
+});
+
+test('a Lightning payout inside the shield floor is not shielded, and reads as expiring',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],now=Date.now();
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});const contract=f.contracts[0]!,coin={...payoutCoin(contract.script),expiresAt:new Date(now+SHIELD_FLOOR_MS+1)};
+  contract.vtxos=[coin];f.base.getVtxos=async()=>[coin] as never;
+  const outcome=async()=>(await service.getActivityHistory())[0]!.intent?.outcome,scan=async()=>{for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:contract.script});await flushTasks();};
+  assert.equal(await outcome(),'received');
+  coin.expiresAt=new Date(now+SHIELD_FLOOR_MS);await scan();
+  assert.deepEqual([f.shielded.length,errors,await outcome()],[0,[],'expiring'],'the pool would drop it, so no proof is made or posted, and no error repeats');
+  await journal.create(shieldingRecord('saved',coin));await scan();
+  assert.deepEqual([f.shielded.length,await outcome()],[1,'shielding'],'a prepared attempt still goes on');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a swept Lightning payout reads as swept in history, and one past its expiry as expired',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000});
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),now=Date.now();
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await service.receive({via:'lightning',amount:1000n});const contract=f.contracts[0]!,base=payoutCoin(contract.script),past=new Date(now-1);
+  contract.vtxos=[{...base,vout:0,isSwept:true,expiresAt:past},{...base,vout:1,expiresAt:new Date(now)},{...base,vout:2,expiresAt:past,isSpent:true,spentBy:'ef'.repeat(32)},{...base,vout:3,value:329,expiresAt:new Date(now+60_000)},{...base,vout:4}];
+  const outcomes=Object.fromEntries((await service.getActivityHistory()).map(row=>[(row.intent?.metadata as {outpoint:string}).outpoint.slice(-1),row.intent?.outcome]));
+  assert.deepEqual(outcomes,{0:'swept',1:'expired',2:'received',3:'expiring',4:'received'},'a spent payout keeps its old reading; a coin with no expiry is unchanged');
+ }finally{await service[Symbol.asyncDispose]();}
 });
 
 test('subdust Lightning receipts remain visible, distinct outpoints do not merge and unrelated events do not refresh them',async()=>{
