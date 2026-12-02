@@ -115,6 +115,10 @@ test('every literal the gallery copies is still in the file it was copied from',
 });
 
 const read=(path:string)=>readFileSync(path,'utf8');
+test('a state is marked ready only once each of its play steps has finished',()=>{
+ assert.ok(read('app/gallery/main.tsx').includes('for(const step of state.play??[]){await new Promise(requestAnimationFrame);await step(root);}'));
+});
+
 /** Every file an HTML entry reaches through static imports, import() and new URL(…, import.meta.url). */
 function graph(html:string){
  const files=new Set<string>(),missing:string[]=[],queue=[...read(html).matchAll(/<script[^>]*\ssrc="\/([^"]+)"/g)].map(m=>resolve(dirname(html),m[1]!));

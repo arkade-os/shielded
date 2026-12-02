@@ -31,7 +31,7 @@ function Index({missing}:{missing?:string}){
 }
 
 async function play(state:GalleryState,root:HTMLElement){
- for(const step of state.play??[]){await new Promise(requestAnimationFrame);step(root);}
+ for(const step of state.play??[]){await new Promise(requestAnimationFrame);await step(root);}
  await new Promise(requestAnimationFrame);
 }
 
