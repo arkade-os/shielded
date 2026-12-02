@@ -377,7 +377,7 @@ test('an expired review drops its Valid until row; the caution already says it e
  assert.deepEqual(rows(view({review,expired:'This quote expired. Review again for a new one.'})),['You send','To','Fee','Total','Route']);
 });
 
-test('a memo past MEMO_FOLD, about three lines on a phone, folds into a native disclosure clamped to three lines; a shorter one renders as before',()=>{
+test('a memo past MEMO_FOLD, about three lines on a phone, folds into a native disclosure clamped to two lines with a Show all cue; a shorter one renders as before',()=>{
  const memoOf=(memo:string)=>view({review:{...paymentReview(quote({railId:'lightning'}),{to:ADDRESS}),memo}});
  assert.equal(MEMO_FOLD,96);
  const fits='m'.repeat(MEMO_FOLD),long='m'.repeat(MEMO_FOLD+1);
@@ -390,8 +390,9 @@ test('a memo past MEMO_FOLD, about three lines on a phone, folds into a native d
  assert.doesNotMatch(view(),/<details/);
  const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
  assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary{list-style:none;cursor:pointer}.stock-page .stock-review .stock-review-memo>summary::-webkit-details-marker{display:none}'));
- assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.stock-page .stock-review .stock-review-memo[open]>summary>span{display:block}'),'the clamp sits on the span');
+ assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.stock-page .stock-review .stock-review-memo[open]>summary>span{display:block}'),'the clamp sits on the span');
  assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary:focus-visible{outline:2px solid var(--or);outline-offset:2px}'),'the ring the page gives other summary text');
+ assert.ok(glass.includes(".stock-page .stock-review .stock-review-memo>summary::after{content:'Show all';display:block;margin-top:3px;font-size:13px;font-weight:560;line-height:18px;color:var(--or-ink)}.stock-page .stock-review .stock-review-memo[open]>summary::after{content:'Show less'}"),'the look .stock-more summary has');
 });
 
 test('the secondary action of the review and result panels is a full-width stack under the primary, and no other ghost changes',()=>{

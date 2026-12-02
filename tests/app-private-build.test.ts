@@ -2,8 +2,30 @@ import assert from 'node:assert/strict';
 import {existsSync,readFileSync,statSync} from 'node:fs';
 import {dirname,relative,resolve} from 'node:path';
 import {test} from 'node:test';
+import {parseAst} from 'vite';
 
 const read=(path:string)=>readFileSync(path,'utf8');
+type Node={type:string;start:number;end:number;name?:string;[key:string]:unknown};
+const children=(node:Node)=>Object.entries(node).flatMap(([key,value])=>key==='parent'?[]:(Array.isArray(value)?value:[value]).filter((child):child is Node=>typeof (child as Node|null)?.type==='string'));
+// An import() may run only in the app or screen function handed to bootInOrder, or in the install closure; the gate runs before the install resolves, so it may not import.
+function earlyImports(source:string):string[]{
+ const nodes:{node:Node;parents:Node[]}[]=[],walk=(node:Node,parents:Node[])=>{nodes.push({node,parents});for(const child of children(node))walk(child,[...parents,node]);};
+ walk(parseAst(source,{lang:'tsx'}) as unknown as Node,[]);
+ const boots=nodes.filter(({node})=>node.type==='CallExpression'&&(node.callee as Node).name==='bootInOrder');
+ if(boots.length!==1)return [`${boots.length} bootInOrder calls`];
+ const boot=boots[0]!.node,allowed=new Set<Node>(),names=new Set(['install']),fn=(node:Node|undefined)=>node&&/Function/.test(node.type)?node:undefined;
+ for(const property of (((boot.arguments as Node[])[1]?.properties)??[]) as Node[])if(['app','screen'].includes((property.key as Node).name!)){const value=property.value as Node;if(value.type==='Identifier')names.add(value.name!);else if(fn(value))allowed.add(value);}
+ const install=new Set<Node>();
+ for(const {node} of nodes)if(node.type==='VariableDeclarator'&&names.has((node.id as Node).name!)){const init=node.init as Node;for(const value of init?.type==='ConditionalExpression'?[init.consequent as Node,init.alternate as Node]:[init])if(fn(value)){allowed.add(value);if((node.id as Node).name==='install')install.add(value);}}
+ const found:string[]=[],installs=nodes.filter(({node,parents})=>node.type==='ImportExpression'&&install.has(parents.findLast(parent=>fn(parent))!)).map(({node})=>node.source as Node);
+ if(installs.length!==1||!/^\.\/private-install(\.ts)?$/.test(String(installs[0]!.value)))found.push(`the install closure imports ${installs.map(source=>source.type==='Literal'?String(source.value):source.type).join(', ')||'nothing'}, not exactly ./private-install`);
+ for(const {node,parents} of nodes){
+  if(node.type==='Identifier'&&names.has(node.name!)&&parents.at(-1)?.type!=='VariableDeclarator'&&(node.start<boot.start||node.end>boot.end))found.push(`${node.name} used outside bootInOrder at ${node.start}`);
+  if(node.type==='ImportExpression'&&!allowed.has(parents.findLast(parent=>fn(parent))!))found.push(`import() at ${node.start}: ${source.slice(node.start,node.end)}`);
+  if(node.type==='MemberExpression'&&(node.object as Node).type==='MetaProperty'&&/^glob/.test((node.property as Node).name??''))found.push(`import.meta.${(node.property as Node).name} at ${node.start}`);
+ }
+ return found;
+}
 const FLAGS=['SHIELDED_OHTTP_CONFIG','SHIELDED_NOSTR_GATEWAY','SHIELDED_NOSTR_RELAYS','SHIELDED_PUBLIC_ORIGIN'];
 
 test('every private build flag is declared as an app-build ARG',()=>{
@@ -20,8 +42,49 @@ test('every private define is declared for TypeScript',()=>{
  for(const name of names)assert.match(declared,new RegExp(`^declare const ${name}:string;$`,'m'),name);
 });
 
-test('the transport is the first module main.tsx imports',()=>{
- assert.match(/^import\b.*$/m.exec(read('app/src/main.tsx'))?.[0]??'',/^import '\.\/private-boot(\.ts)?';/);
+test('main.tsx imports the app only after the private install has resolved, and nothing of it statically',()=>{
+ const main=read('app/src/main.tsx');
+ assert.deepEqual(staticGraph('app/src/main.tsx').files.filter(file=>!file.endsWith('.css')),['app/src/main.tsx','app/src/private-boot.ts','src/routes.ts']);
+ assert.match(main,/void bootInOrder\(\(\)=>bootPrivate\(__NATIVE_BUILD__,install,location\.search,storage\),\{/,'bootInOrder runs the gate before the screen and the app');
+ assert.deepEqual(earlyImports(main),[]);
+ assert.match(main,/const screen=__NATIVE_BUILD__\?undefined:\(\)=>\{const route=routeScreen\(routePath\(location\.pathname\)\);return route==='wallet'\?import\('\.\/RollupWallet(\.tsx)?'\):route==='disclose'\?import\('\.\/Disclose(\.tsx)?'\):undefined;\};/,'a ternary on the define, so a native build starts nothing early');
+ assert.equal(main.match(/import\('\.\/(RollupWallet|Disclose)(\.tsx)?'\)/g)?.length,2);
+ assert.doesNotMatch(main,/await import\('\.\/(RollupWallet|Disclose)/);
+ assert.equal(main.match(/import\('\.\/app(\.tsx)?'\)/g)?.length,1);
+ assert.match(main,/const install=__SHIELDED_OHTTP_CONFIG__&&__SHIELDED_NOSTR_GATEWAY__\?\(\)=>codeLoaded\(import\('\.\/private-install(\.ts)?'\)\)\.then\(/,'a ternary on the defines, so an unpinned build folds the transport away; only the download, not the install, reads as a connection problem');
+ assert.match(main,/closed:error=>root\?\.replaceChildren\(closedMessage\(error\)\)/);
+});
+
+test('an early import of the app is caught in each spelling listed here, not only the one main.tsx uses',()=>{
+ const main=read('app/src/main.tsx'),before=main.indexOf('void bootInOrder(');
+ assert.ok(before>0);
+ for(const early of ['const early=import(`./app`);\n','void import("./app");\n','const warm=()=>import(\'./ap\'+\'p\');warm();\n','screen?.();\n','import.meta.glob(\'./app.tsx\');\n'])assert.notDeepEqual(earlyImports(main.slice(0,before)+early+main.slice(before)),[],early);
+ const mutated=(from:string,to:string)=>{assert.ok(main.includes(from),from);return main.replace(from,to);};
+ assert.notDeepEqual(earlyImports(mutated('void bootInOrder(()=>bootPrivate(__NATIVE_BUILD__,install,location.search,storage),{','void bootInOrder(()=>(import(\'./app\'),bootPrivate(__NATIVE_BUILD__,install,location.search,storage)),{')),[],'an import inside the gate runs before the install');
+ assert.notDeepEqual(earlyImports(mutated('location.search,storage,location.origin)):undefined;','location.search,storage,location.origin)).then(x=>x,void import(`./app`)):undefined;')),[],'a second import inside the install closure runs before the install resolves');
+});
+
+test('one import-free module decides which screen a path opens, for the entry, the app and the server alike',()=>{
+ assert.doesNotMatch(read('src/routes.ts'),/\bimport\b/);
+ for(const file of ['app/src/main.tsx','app/src/app.tsx'])assert.match(read(file),/^import \{routePath,routeScreen\} from '\.\.\/\.\.\/src\/routes\.ts';$/m,file);
+ assert.match(read('src/web.ts'),/^import \{routePath,routeScreen\} from '\.\/routes\.ts';$/m,'the server cannot import app/src: the runtime image copies src, packages and app/dist only');
+ const app=read('app/src/app.tsx');
+ assert.match(app,/const path=routePath\(location\.pathname\),route=routeScreen\(path\);/);
+ assert.match(app,/route==='wallet'\?<Suspense fallback=\{walletLoading\}><RollupWallet\/><\/Suspense>:route==='disclose'\?<Suspense fallback=\{loading\}><Disclose\/><\/Suspense>:/);
+ assert.doesNotMatch(app,/path==='\/(wallet|rollup|claim|verify|watch)'/,'no second copy of the route lists');
+});
+
+test('the app reaches the wallet, viewing and native screens only through import()',()=>{
+ const app=read('app/src/app.tsx'),{files}=staticGraph('app/src/app.tsx');
+ for(const screen of ['RollupWallet','Disclose','NativeWallet']){
+  assert.match(app,new RegExp(`const ${screen}=lazy\\(\\(\\)=>import\\('\\./${screen}(\\.tsx)?'\\)\\);`),screen);
+  assert.ok(!files.includes(`app/src/${screen}.tsx`),`${screen}: RollupWallet reads privateTransport() as it evaluates`);
+ }
+});
+
+test('only constants and data evaluate both before the private install and in the app',()=>{
+ const app=new Set(staticGraph('app/src/app.tsx').files);
+ assert.deepEqual(staticGraph('app/src/private-install.ts').files.filter(file=>app.has(file)).sort(),['packages/protocol/src/rollup/constants.ts','src-tauri/android-signing.json','src/native-release.ts']);
 });
 
 const PREDICATES=/const lightningOn=nativeHost\|\|!PRIVATE\|\|initialPool\?\.privateLightning===true,batchStreams=nativeHost\|\|!PRIVATE;/;
@@ -55,17 +118,18 @@ function staticGraph(entry:string,skip:string[]=[]){
 }
 const ENGINE=/^(@arkade-os\/|snarkjs$|circomlibjs$)/;
 test('the landing paints without the wallet\'s engine: nothing it imports statically reaches the Arkade SDK, snarkjs, circomlibjs or pool.ts',()=>{
- for(const [entry,skip] of [['app/src/ShieldedHome.tsx',[]],['app/src/main.tsx',['./private-boot']]] as const){
-  const {files,packages}=staticGraph(entry,[...skip]);
+ for(const entry of ['app/src/ShieldedHome.tsx','app/src/app.tsx']){
+  const {files,packages}=staticGraph(entry);
   assert.ok(files.includes('app/src/NativeDownloads.tsx')&&packages.includes('react'),`${entry}: the walk reaches the landing`);
   assert.deepEqual(packages.filter(name=>ENGINE.test(name)),[],entry);
   assert.ok(!files.includes('src/shielded/pool.ts'),entry);
  }
- assert.ok(staticGraph('app/src/main.tsx').packages.includes('@arkade-os/sdk'),'private-boot is the one static path, through private-transport.ts; a pinned build ships it to every route');
+ assert.deepEqual(staticGraph('app/src/main.tsx').packages.filter(name=>!name.endsWith('.css')),[],'the entry reaches no package at all');
+ assert.ok(staticGraph('app/src/private-install.ts').packages.includes('@arkade-os/sdk'),'the transport is reached only through private-install, which only a flagged pinned build imports');
 });
 
 test('the private boot never loads the swap package, whose Nostr module captures WebSocket as it evaluates',()=>{
- for(const file of ['app/src/private-boot.ts','src/shielded/private-transport.ts','src/shielded/sealed-fetch.ts','src/shielded/network-privacy.ts','src/native/policy.ts'])assert.doesNotMatch(read(file),/from '@arkade-os\/swap|private-swap/,file);
+ for(const file of ['app/src/main.tsx','app/src/private-boot.ts','app/src/private-install.ts','src/shielded/private-transport.ts','src/shielded/sealed-fetch.ts','src/shielded/network-privacy.ts','src/native/policy.ts'])assert.doesNotMatch(read(file),/from '@arkade-os\/swap|private-swap/,file);
  assert.match(read('src/shielded/private-swap.ts'),/from '@arkade-os\/swap\/nostr'/,'the swap\'s Nostr module is reached only from the lazily loaded wallet');
 });
 

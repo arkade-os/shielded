@@ -134,10 +134,17 @@ function graph(html:string){
 }
 const GALLERY=/^app\/(gallery\/|gallery\.html$|vite\.gallery\.config\.ts$)/;
 
+test('the gallery imports the stylesheets app/src/main.tsx puts in the head, in the same order',()=>{
+ const sheets=(file:string,prefix:string)=>[...read(file).matchAll(/^import '([^']+\.css)';$/gm)].map(m=>m[1]!.replace(prefix,'./'));
+ const app=sheets('app/src/main.tsx','./');
+ assert.ok(app.includes('./stock-wallet.css')&&app.length>10);
+ assert.deepEqual(sheets('app/gallery/main.tsx','../src/'),app);
+});
+
 test('nothing app/index.html loads, statically or lazily, reaches a gallery file',()=>{
  const app=graph('app/index.html'),gallery=graph('app/gallery.html');
  assert.deepEqual(app.missing,[],'every relative import resolves, so the walk is complete');
- assert.ok(app.files.includes('app/src/RollupWallet.tsx')&&app.files.includes('app/src/SendReview.tsx'),'the walk follows import() into the wallet');
+ assert.ok(app.files.includes('app/src/app.tsx')&&app.files.includes('app/src/RollupWallet.tsx')&&app.files.includes('app/src/SendReview.tsx'),'the walk follows main.tsx\'s import() into app.tsx and the wallet');
  assert.ok(gallery.files.includes('app/gallery/states.tsx')&&gallery.files.includes('app/src/SendReview.tsx'),'the same walk does find the gallery from its own page');
  assert.deepEqual(app.files.filter(file=>GALLERY.test(file)),[]);
 });
@@ -150,4 +157,10 @@ test('the production build emits no gallery file and bundles no gallery module',
  const modules=outputs.flatMap(item=>item.type==='chunk'?item.moduleIds:[]).map(id=>relative('.',id).replaceAll('\\','/'));
  assert.ok(modules.includes('app/src/RollupWallet.tsx'));
  assert.deepEqual(modules.filter(id=>GALLERY.test(id)||/gallery/i.test(id)),[]);
+});
+
+test('the gallery itself builds, with its page and its own stylesheet',async()=>{
+ const result=await build({configFile:'app/vite.gallery.config.ts',logLevel:'silent',build:{write:false,emptyOutDir:false}});
+ const names=(Array.isArray(result)?result:[result]).flatMap(bundle=>'output' in bundle?bundle.output:[]).map(item=>item.fileName);
+ assert.ok(names.includes('gallery.html')&&names.some(name=>/^assets\/gallery-.*\.css$/.test(name)),names.join(' '));
 });
