@@ -705,7 +705,7 @@ export class ShieldedWallet extends Wallet {
   const api:PoolApi=async<T,>(path:string,body?:unknown)=>{
    const id=path==='/spends'?(body as {id:string}).id:undefined,read=body===undefined&&path.startsWith('/spends/')?path.slice('/spends/'.length):undefined;
    const asked=Date.now();if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,asked);spent.set(id,(body as {slot:{nullifiers:string[]}}).slot.nullifiers.map(BigInt));}
-   if(body!==undefined&&/^\/spends\/[^/]+\/sign$/.test(path))offered=true;
+   const signing=body!==undefined&&/^\/spends\/[^/]+\/sign$/.test(path);if(signing)offered=true;
    // The pool refuses a stale anchor before admitting the spend, so it holds nothing; a fee refusal comes on a unit's last member and drops the whole unit.
    const result=await this.api<T>(path,body).finally(()=>{if(id!==undefined)endedAt.set(id,Date.now());}).catch(async(error:unknown)=>{
     if(id!==undefined){
@@ -714,6 +714,8 @@ export class ShieldedWallet extends Wallet {
      // A copy may have been admitted, so its id decides, as for an unreadable 202. Private modes keep failing here: their journal is the authority on an unanswered POST.
      if(direct&&(lost||!settled&&uncertainAnswer(error)))return {} as T;
     }
+    // A resent signature the pool already stored is refused 409, so a lost or refused one is left to the id's status; private modes keep their journal's rule.
+    if(direct&&signing&&((error as {lost?:unknown})?.lost===true||(error as {transient?:unknown})?.transient===true||(error as {status?:unknown})?.status===409))return {unconfirmed:true} as T;
     // The pool forgets an id an hour after admitting it, and a default POST has no time bound, so only a 404 past the grace after the POST ended and inside that hour can mean it never arrived.
     if(direct&&read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){
      const at=Date.now();if(offered||!(asked-endedAt.get(read)!>NATIVE_GRACE_MS&&at-sentAt.get(read)!<TRACKED_MS-NATIVE_GRACE_MS))return {status:'pending'} as T;

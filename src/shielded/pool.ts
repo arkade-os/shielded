@@ -131,7 +131,7 @@ export async function signDeposit(identity:Identity,request:SpendStatus){
 }
 
 /** Polls a spend until it is settled or the deadline passes; a rebuilt batch asks the depositor to sign again. */
-export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Promise<void>,api:PoolApi=poolApiOf(''),pollMs=1000,deadlineMs=Infinity,landed?:()=>Promise<SpendStatus|undefined>,paced=!!landed):Promise<SpendStatus>{
+export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Promise<void|boolean>,api:PoolApi=poolApiOf(''),pollMs=1000,deadlineMs=Infinity,landed?:()=>Promise<SpendStatus|undefined>,paced=!!landed):Promise<SpendStatus>{
  let signed='',interval=pollMs;
  for(let round=0,end=Date.now()+deadlineMs;;round++){
   if(Date.now()>end)throw Object.assign(new Error('The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),{code:'outcome-unknown'});
@@ -143,7 +143,7 @@ export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Pr
    catch(error){if(!(error instanceof PoolRequestError)||!error.transient)throw error;}
    if(status?.status==='included'||status?.status==='dropped')return status;
    if(status?.status==='signing'){
-    if(status.arkTx!==signed){await onSigning(status);signed=status.arkTx!;}
+    if(status.arkTx!==signed&&await onSigning(status)!==false)signed=status.arkTx!;
     interval=pollMs;
    }
   }

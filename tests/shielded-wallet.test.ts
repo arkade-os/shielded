@@ -1322,12 +1322,12 @@ let directOrigins=0;
 /** A funded wallet on a real default-mode poolApiOf: `post` answers each attempt at POST /spends (undefined: its answer is lost), `read` each GET of that id. */
 async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response|Promise<Response>,mode?:'native'|'sealed'){
  const wallet=await open();clearTimeout((wallet as any).timer);
- const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,ids:new Set<string>(),read:new Set<string>(),down:false,ahead:false,body:undefined as EpochSpendBody|undefined};
+ const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,ids:new Set<string>(),read:new Set<string>(),down:false,ahead:false,signWith:(()=>Response.json({})) as (sign:number)=>Response|undefined,body:undefined as EpochSpendBody|undefined};
  const land=()=>{pool.land('spend',[fromBody(seen.body!)]);return pool.records.at(-1)!.txid!;};
  const raw=(async(url:string,init?:RequestInit)=>{
   const {pathname,search}=new URL(url),path=pathname.replace('/api/rollup','');
   if(path==='/spends'){seen.body=JSON.parse(String(init!.body));seen.ids.add(seen.body!.id);const answer=await post(++seen.posts);seen.postedAt=Date.now();if(!answer)throw new TypeError('Failed to fetch');return answer;}
-  if(path.endsWith('/sign')){seen.signs++;return Response.json({});}
+  if(path.endsWith('/sign')){const answer=seen.signWith(++seen.signs);if(!answer)throw new TypeError('Failed to fetch');return answer;}
   if(path===`/spends/${seen.body?.id}`){seen.read.add(seen.body!.id);return read(++seen.reads,land);}
   if(seen.down&&path.startsWith('/batches'))throw new TypeError('Failed to fetch');
   if(seen.ahead&&path==='/status'){const status=await (await up(path)).json();status.pool.batches+=5;return Response.json(status);}
@@ -1445,6 +1445,47 @@ test('the account shows a landed merge by the nullifiers it spent',async()=>{
   await (await wallet.merge(BTC_ASSET,1))!.settled();
   assert.equal((wallet as any).landedSpend(inputs)?.status,'included');
  }finally{await wallet.dispose();}
+});
+
+/** A deposit wallet whose signing requests spend `input` at vin 1; `rebuilt` adds an output, so the batch is another transaction. */
+function depositSigning(wallet:ShieldedWallet,statement=1n){
+ const input=coin(),script=hex.decode(POOL_SCRIPT),user=hex.decode('0014'+'bb'.repeat(20));
+ const tx=(inputs:{txid:string;script:Uint8Array}[])=>{const x=new Transaction({allowUnknownOutputs:true});for(const i of inputs)x.addInput({txid:i.txid,index:0,witnessUtxo:{script:i.script,amount:1000n}});x.addOutput({script:user,amount:1000n});return x;};
+ const head=tx([{txid:'dd'.repeat(32),script}]),mine=tx([{txid:input.txid,script:user}]);
+ const signing=(rebuilt=false)=>{const ark=tx([{txid:head.id,script},{txid:mine.id,script:user}]);ark.addOutput(batchWitnessOutput([statement]));if(rebuilt)ark.addOutput({script:user,amount:1n});return {status:'signing',arkTx:base64.encode(ark.toPSBT()),checkpoints:[base64.encode(head.toPSBT()),base64.encode(mine.toPSBT())],checkpoint:base64.encode(mine.toPSBT()),vin:1};};
+ readyDeposit(wallet);wallet.account.spend=async()=>{const s=fakeSpend();return {...s,witness:{...s.witness,publicSignals:[1n]}} as never;};
+ (wallet as any).identity={sign:async(x:Transaction)=>x};
+ return {input,signing};
+}
+const noRound=()=>Response.json({error:'This spend has no open signing round.'},{status:409});
+test('a signature whose answer is lost is decided by the id: a stored copy, a round still open, a rebuilt round',async t=>{
+ for(const [name,signWith,reads,signs] of [
+  ['stored, then refused 409',(n:number)=>n===1?undefined:noRound(),(round:number,s:(r?:boolean)=>unknown)=>round===1?s():{status:'included',txid:'ef'.repeat(32)},2],
+  ['every copy lost while the round stays open',(n:number)=>n<=5?undefined:Response.json({}),(_:number,s:(r?:boolean)=>unknown,signed=0)=>signed<6?s():{status:'included',txid:'ef'.repeat(32)},6],
+  ['refused 409 as the round was rebuilt',(n:number)=>n===1?noRound():Response.json({}),(_:number,s:(r?:boolean)=>unknown,signed=0)=>signed===0?s():signed===1?s(true):{status:'included',txid:'ef'.repeat(32)},2],
+ ] as const){
+  let sign!:ReturnType<typeof depositSigning>;
+  const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),round=>Response.json((reads as (round:number,s:(r?:boolean)=>unknown,signed:number)=>unknown)(round,sign.signing,seen.signs)));
+  sign=depositSigning(wallet);seen.signWith=signWith;
+  try{
+   const handle=(await wallet.shield([sign.input]))!,done=settledOf(handle);
+   await until(()=>handle.status!=='pending');
+   assert.deepEqual([await done,seen.signs],[undefined,signs],name);
+  }finally{t.mock.timers.reset();await wallet.dispose();}
+ }
+});
+
+test('a native or sealed signature write that fails, and a signing request that does not carry the deposit, still fail the deposit at once',async t=>{
+ for(const [name,mode,statement,error] of [['native',('native' as const),1n,'Failed to fetch'],['sealed',('sealed' as const),1n,'Failed to fetch'],['direct, not this deposit',undefined,2n,'The batch does not carry this deposit; not signing.']] as const){
+  let sign!:ReturnType<typeof depositSigning>;
+  const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),()=>Response.json(sign.signing()),mode);
+  sign=depositSigning(wallet,statement);seen.signWith=()=>undefined;
+  try{
+   const handle=(await wallet.shield([sign.input]))!,done=settledOf(handle);
+   await until(()=>handle.status!=='pending',10*60_000);await flush();
+   assert.deepEqual([(await done)?.message,seen.signs,wallet.planFor([sign.input],false)],[error,mode?1:0,undefined],name);
+  }finally{t.mock.timers.reset();await wallet.dispose();}
+ }
 });
 
 test('a spend POST refused by the admission limit after a lost copy is resolved by its id',async t=>{
