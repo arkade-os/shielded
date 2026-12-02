@@ -250,7 +250,7 @@ export const STATES:GalleryState[]=[
  {id:'status-lightning-recovery',group:'status',render:()=>recovery},
  {id:'status-lightning-recovery-quote',group:'status',render:()=>recovery,play:[press('button','Check on-chain recovery')]},
  {id:'status-pending',group:'status',render:()=><Wallet warnings={pending(<p><button type="button" className="stock-ghost stock-mini">{T.stopWaiting}</button></p>)}/>},
- {id:'status-pending-confirm',group:'status',render:()=><Wallet warnings={pending(<><span>{T.stopConfirm}</span><p><button type="button" className="stock-ghost stock-mini">{T.stopWaiting}</button><button type="button" className="stock-ghost stock-mini">{T.keepWaiting}</button></p></>)}/>},
+ {id:'status-pending-confirm',group:'status',render:()=><Wallet warnings={pending(<><p>{T.stopConfirm}</p><p><button type="button" className="stock-ghost stock-mini">{T.stopWaiting}</button><button type="button" className="stock-ghost stock-mini">{T.keepWaiting}</button></p></>)}/>},
  {id:'status-pending-released',group:'status',render:()=><Wallet warnings={released(releaseLine({released:1,payments:0,waiting:0}))}/>},
  {id:'status-pending-nothing',group:'status',render:()=><Wallet warnings={<>{pending()}{released(releaseLine({released:0,payments:1,waiting:1}))}</>}/>},
  {id:'status-pending-check-failed',group:'status',render:()=><Wallet warnings={<section className="stock-warning" role="status"><span>{T.checkFailed}</span><details><summary>{T.details}</summary>{T.journalInvalid}</details></section>}/>},

@@ -49,7 +49,15 @@ test('Home prints one notice for a failed read, wired to the one retry, and no s
  assert.ok(wallet.includes('{readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}'));
  assert.ok(wallet.includes("const readProblem=ready?[...new Set([startupError,refreshError,pullSyncError].filter(Boolean))].join(' '):'';"));
  assert.ok(wallet.includes('<WalletSyncStatus privateReady={synced} error={startupError||refreshError||pullSyncError||refreshBusy} retrying={retrying}/>'));
- assert.ok(wallet.includes("const readRetry=nativeHost||startupError||refreshFailed.current?(walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;setRetrying(true);reload();}):()=>{setRetrying(true);setPullSyncError('');void refreshRef.current?.request(true).finally(()=>{if(mounted.current)setRetrying(false);});};"),'the browser keeps its reload or re-read; native reopens like the panel\'s Reconnect, under the same guard');
+ assert.ok(wallet.includes("const readRetry=nativeHost||startupError||refreshFailed.current?(walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;setPullSyncError('');if(!refresh)return;setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current)setRetrying(false);});};"),'the browser keeps its reload or re-read; native reopens like the panel\'s Reconnect, under the same guard');
+});
+
+test('"Trying…" cannot stick: a reload never sets it, and a re-read sets it only when there is a read to await',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),retry=/const readRetry=([^\n]*)/.exec(wallet)?.[1]??'';
+ const [reloadBranch,reread]=retry.split('):()=>');
+ assert.doesNotMatch(reloadBranch??'',/setRetrying/,'a native host can reconnect without remounting this view, so nothing would clear it');
+ assert.match(reread??'',/^\{const refresh=refreshRef\.current;setPullSyncError\(''\);if\(!refresh\)return;setRetrying\(true\);/);
+ assert.match(reread??'',/\.finally\(\(\)=>\{if\(mounted\.current\)setRetrying\(false\);\}\)/);
 });
 
 test('Activity says it is reading until history arrives, says quietly when a read failed or is paused, and only then is empty',async()=>{
@@ -99,4 +107,12 @@ test('a user reads "on-chain" with one spelling, hyphenated, everywhere in the a
  const prose=/\b[Oo]nchain [a-z]|[a-z] onchain\b/;
  const found=readdirSync(new URL('../app/src/',import.meta.url)).filter(name=>/\.tsx?$/.test(name)).filter(name=>prose.test(readFileSync(new URL(`../app/src/${name}`,import.meta.url),'utf8')));
  assert.deepEqual(found,[]);
+});
+
+test('in a notice, two buttons in a row keep apart and Details is one control; the network note keeps its More',()=>{
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const rules=['.stock-page .stock-warning p>button+button{margin-left:8px}','.stock-page .stock-warning details summary{color:var(--or-ink)}','.stock-page .stock-warning details summary::after{content:none}'];
+ for(const rule of rules)assert.ok(glass.includes(rule),rule);
+ assert.ok(glass.indexOf(rules[1]!)>glass.indexOf('.stock-page .stock-warning summary::after{color:var(--or-ink);text-decoration:none}'),'after the hint rule it overrides');
+ assert.ok(readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8').includes(".stock-warning summary::after{content:'More';"),'the network note, whose summary is the notice\'s own, keeps its hint');
 });

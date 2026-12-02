@@ -350,7 +350,7 @@ test('the soundbar shows actions and recovery, leaving passive sync in the walle
 
 test('a failed action is red only on the run\'s proof that nothing was sent; without it, it may still go through',()=>{
  const idle={recovering:false,inFlight:false,recoveryLine:''},sheet={title:'Sending privately',steps:['Pick notes','Submit to the pool'],current:1};
- assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,error:'The spend did not settle in time; the pool may still include it.',unknown:true}}),{title:'Sending privately may still go through. Check Activity.',line:'',state:'unknown',steps:{...sheet,error:'The spend did not settle in time; the pool may still include it.',unknown:true}});
+ assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,error:'The spend did not settle in time; the pool may still include it.',unknown:true}}),{title:'Not confirmed yet',line:'Sending privately may still go through. Check Activity.',state:'unknown',steps:{...sheet,error:'The spend did not settle in time; the pool may still include it.',unknown:true}});
  assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'Failed to fetch'}})?.state,'unknown','a handle the wallet started has no run to prove it, so it is not called a failure');
  assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,error:'Not a shielded address.',unknown:false}}),{title:'Sending privately didn’t go through.',line:'',state:'failed',steps:{...sheet,error:'Not a shielded address.',unknown:false}});
  assert.equal(soundbarItem({...idle,sheet:{...sheet,title:'Shielding 3,000 sats',error:PAUSED_ERROR}})?.state,'failed','the paused line says itself that the deposit did not go through');
@@ -361,7 +361,8 @@ test('the bar keeps the raw text under its steps, never as the main line',()=>{
  const html=renderToStaticMarkup(createElement(Soundbar,{item:soundbarItem({sheet,recovering:false,inFlight:false,recoveryLine:''}),onDismiss(){}}));
  assert.match(html,/<ol class="stock-steps" id="stock-soundbar-steps">.*<li>The pool answered 503\.<\/li><\/ol>/);
  assert.match(html,/class="stock-soundbar is-unknown is-idle|class="stock-soundbar is-unknown"/);
- assert.match(html,/<b>Sending privately may still go through\. Check Activity\.<\/b>/);
+ assert.match(html,/<b>Not confirmed yet<\/b><span>Sending privately may still go through\. Check Activity\.<\/span>/,'the words the Send result uses, and one bold line');
+ assert.equal(soundbarItem({sheet:{...sheet,title:'Shielding 3,000 sats'},recovering:false,inFlight:false,recoveryLine:''})?.line,'Shielding 3,000 sats may still go through. Check Activity. It tries again in a minute.');
  assert.doesNotMatch(html,/class="error"/,'no red step under an amber bar');
  assert.match(renderToStaticMarkup(createElement(Soundbar,{item:soundbarItem({sheet:{...sheet,unknown:false},recovering:false,inFlight:false,recoveryLine:''}),onDismiss(){}})),/<li class="error"><i><\/i>Submit to the pool<\/li>/);
 });
@@ -477,7 +478,7 @@ test('a paused deposit reads in the page\'s words wherever the pause sits in the
  assert.ok(PAUSED_ERROR.includes(PAUSED_LINE),'it says what the banner and the funding card say');
  const idle={recovering:false,inFlight:false,syncing:false,recoveryLine:''},sheet={title:'Shielding 3,000 sats',steps:['Prepare the deposit coin'],current:0};
  assert.equal(soundbarItem({...idle,sheet:{...sheet,error:PAUSED_ERROR}})?.line,PAUSED_ERROR,'a paused deposit waits for the user, not for a minute');
- assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'The pool dropped this spend.'}})?.line,'It tries again in a minute.');
+ assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'The pool dropped this spend.'}})?.line,'Shielding 3,000 sats may still go through. Check Activity. It tries again in a minute.');
 });
 
 test('the amount line states the fee a deposit pays and what reaches the pool, and nothing when it pays none',()=>{
