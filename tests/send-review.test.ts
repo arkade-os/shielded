@@ -393,3 +393,14 @@ test('a memo past MEMO_FOLD folds into a native disclosure clamped to three line
  assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.stock-page .stock-review .stock-review-memo[open]>summary>span{display:block}'),'the clamp sits on the span');
  assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary:focus-visible{outline:2px solid var(--or);outline-offset:2px}'),'the ring the page gives other summary text');
 });
+
+test('the secondary action of the review and result panels is a full-width stack under the primary, and no other ghost changes',()=>{
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.ok(glass.includes('.stock-page .stock-review>button.stock-ghost{justify-self:stretch;width:100%;border-radius:16px;min-height:47px}'));
+ assert.equal(glass.match(/stock-review>button\.stock-ghost/g)?.length,1,'one selector');
+ const panels=[view(),renderToStaticMarkup(createElement(LinkReview,{amount:'1 sats',onCreate:()=>{},onEdit:()=>{}})),...[{},{error:'x'},{error:'x',unknown:true}].map(props=>renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{},...props})))];
+ for(const html of panels)if(html.includes('stock-ghost'))assert.match(html,/^<div class="stock-send stock-review">(?:(?!<div).)*<button type="button" class="stock-ghost"/,'a direct child of the panel');
+ const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8'),wallet=page();
+ assert.equal(review.match(/className="stock-send stock-review"/g)?.length,4,'the four panel roots: review, link review, sent, not sent or not confirmed');
+ assert.doesNotMatch(wallet,/stock-review"/,'no other panel wears the class');
+});
