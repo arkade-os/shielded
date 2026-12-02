@@ -1,0 +1,210 @@
+import type {CSSProperties,ReactElement,ReactNode} from 'react';
+import {bech32} from '@scure/base';
+import WalletOnboarding from '../src/WalletOnboarding.tsx';
+import WalletSettings from '../src/WalletSettings.tsx';
+import WalletSyncStatus,{ActivityEmpty} from '../src/WalletSyncStatus.tsx';
+import NativeConnectionWarning from '../src/NativeConnectionWarning.tsx';
+import PasskeyFallbackSheet,{deviceLockName} from '../src/PasskeyFallbackSheet.tsx';
+import {NativeUpdateLink} from '../src/AppUpdates.tsx';
+import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu} from '../src/WalletSecurityMenu.tsx';
+import {LinkReview,SendResult,SendReview,paymentReview,type PaymentReview} from '../src/SendReview.tsx';
+import {ContactPicker,ContactsCard,SaveContactOffer} from '../src/WalletContacts.tsx';
+import {ReceivePortal} from '../src/wallet-receive.tsx';
+import {LightningRecoveryQuote} from '../src/lightning-recovery.tsx';
+import {TxSheet,type TxSource,type TxView} from '../src/tx-details.tsx';
+import {WalletBrand} from '../src/WalletHeaderActions.tsx';
+import {Icon,WalletBalanceNotice} from '../src/components.tsx';
+import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
+import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
+import {NO_SWAP_LINE,lightningAddressQr} from '../src/rollup-client.ts';
+import {OFFLINE_TEXT,earlyPhraseOffered,failedSend,pageBusyText,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
+import {nativePhase} from '../src/native-open.ts';
+import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
+import type {StepState} from '../../src/shielded/handle.ts';
+
+export interface GalleryState {id:string;group:string;render:()=>ReactElement;play?:((root:HTMLElement)=>Promise<void>|void)[]}
+
+/** Strings and wrapper words that exist only as literals in another file; tests/gallery.test.ts checks each still is, inside `pin` where a bare word would match anywhere. */
+export const COPIED:[file:string,text:string,pin:string][]=[];
+const copied=(file:string,text:string,pin=text)=>{COPIED.push([file,text,pin]);return text;};
+const RW='app/src/RollupWallet.tsx';
+const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">Shielded wallet</h1>"),settings:copied(RW,'Settings',"aria-label=\"Settings\""),network:copied(RW,'Mutinynet',"<strong>Mutinynet</strong>"),test:copied(RW,'Test funds only.',"<span>Test funds only.</span>"),networkNote:copied(RW,'The proving keys come from a small testnet ceremony: one contribution per circuit, sealed by a Bitcoin beacon. Payments inside the pool hide their amount, sender and recipient; deposits and withdrawals show their amounts.'),sections:copied(RW,'Wallet sections',"aria-label=\"Wallet sections\""),navigation:copied(RW,'Wallet navigation',"aria-label=\"Wallet navigation\""),close:copied(RW,'Close',"<button type=\"button\" aria-label=\"Close\" onClick={()=>setSheetOpen(false)}>"),
+ balance:copied(RW,'Your private balance'),hide:copied(RW,'Hide balance',"aria-label=\"Hide balance\""),recent:copied(RW,'Recent activity',"<h2>Recent activity</h2>"),seeAll:copied(RW,'See all',">See all</button>"),noPayments:copied(RW,'No payments yet.'),receive:copied(RW,'Receive',">Receive</button>"),activity:copied(RW,'Activity',"{!docked&&<h2>Activity</h2>}"),firstPayment:copied(RW,'Receive your first payment'),
+ couldNotOpen:copied(RW,'Wallet could not open'),phrase:copied(RW,'Recovery phrase',"title=\"Recovery phrase\""),where:copied(RW,'Where',"<dt>Where</dt>"),status:copied(RW,'Status',"<dt>Status</dt>"),payoutPublic:copied(RW,'The payout is public until it enters the pool.'),waitingToShield:copied(RW,'Received; waiting to shield'),
+ to:copied(RW,'To',"<label>To<input"),toPlaceholder:copied(RW,'Address or invoice'),scan:copied(RW,'Scan a payment code',"aria-label=\"Scan a payment code\""),paste:copied(RW,'Paste',"aria-label=\"Paste\""),amount:copied(RW,'Amount',"[['Amount',amount]"),time:copied(RW,'Time',"['Time',when(item.createdAt)]"),
+ unifiedLine:copied(RW,'Any Lightning wallet can pay this address.'),shieldedLine:copied(RW,'Share this for direct private payments inside the pool.'),arkadeLine:copied(RW,'Eligible deposits move into your private balance while this wallet is open.'),shieldedLoading:copied(RW,'Preparing your shielded address…'),
+ expired:copied('app/src/shielded-page.ts','This quote expired. Review again for a new one.'),ownUnknown:copied('src/shielded/sealed-fetch.ts','The request went out and no answer came back, so it may have run.'),settleTimeout:copied('src/shielded/pool.ts','The spend did not settle in time; the pool may still include it.'),
+ settled:copied(RW,'Settled',"item.settled?'Settled':'Preconfirmed'"),preconfirmed:copied(RW,'Preconfirmed',"item.settled?'Settled':'Preconfirmed'"),funding:copied(RW,'Arkade funding'),
+ lost:copied('app/src/native-setup-journal.ts','The native wallet secret is unavailable. Keep the app data and restore access to its vault.')};
+
+const noop=()=>{};
+const TABS=['home','activity','receive','send'] as const,DOCK=['activity','receive','send'] as const,NAV_ICON={home:'wallet',activity:'clock',receive:'receive',send:'send'} as const;
+const PEEK={activity:Array<string>(9).fill('row'),receive:['pill','qr','line','line','button'],send:['label','field','label','field','text','text','text','bar','chip']} as const;
+const titled=(name:string)=>name[0]!.toUpperCase()+name.slice(1);
+type Tab=typeof TABS[number];
+
+/** The page RollupWallet renders once the pool is ready, with its docked sheet below 761 px as there. */
+function Wallet({tab='home',sheet=false,home=<><Balance/><Recent/></>,notice,header,children,after,overlay}:{tab?:Tab;sheet?:boolean;home?:ReactNode;notice?:ReactNode;header?:ReactNode;children?:ReactNode;after?:ReactNode;overlay?:ReactNode}){
+ const dock=useMedia('(max-width:760px)'),open=dock&&sheet;
+ return <div className={'stock-page'+(dock?' has-dock':'')+(open?' has-sheet':'')+(open&&tab==='activity'?' has-activity':'')}>
+  {notice}
+  <div className="wallet-glass-field" aria-hidden="true"><svg viewBox="0 0 640 900" preserveAspectRatio="xMidYMid slice"><defs><pattern id="wallet-contours" width="96" height="96" patternUnits="userSpaceOnUse"><path d="M-24 48Q24 0 72 48T168 48M-24 64Q24 16 72 64T168 64M-24 80Q24 32 72 80T168 80M-24 96Q24 48 72 96T168 96" fill="none" stroke="currentColor" strokeWidth=".6"/></pattern></defs><path d="M320 76Q442 130 542 130V394Q542 610 320 752Q98 610 98 394V130Q198 130 320 76Z" fill="url(#wallet-contours)" stroke="currentColor"/></svg></div>
+  <main className="stock-shell"><header className="stock-header"><h1 className="visually-hidden">{T.wallet}</h1><WalletBrand native={false} onAbout={noop}/><div className="app-header-status">{header}<button type="button" className="stock-settings-open" aria-label={T.settings} aria-haspopup="dialog"><Icon name="gear"/></button></div></header>
+   <details className="stock-warning stock-network"><summary><strong>{T.network}</strong><span>{T.test}</span></summary><p>{T.networkNote}</p></details>
+   {!dock&&<nav className="stock-tabs stock-main-tabs wallet-glass-track" style={{'--glass-index':TABS.indexOf(tab),'--glass-count':4} as CSSProperties} aria-label={T.sections}><span className="wallet-glass-lens" aria-hidden="true"/>{TABS.map(name=><button key={name} type="button" aria-current={tab===name?'page':undefined} className={tab===name?'selected':''}><Icon name={NAV_ICON[name]} size={18}/>{titled(name)}</button>)}</nav>}
+   <div className="stock-grid"><div className="stock-col">
+    {dock&&home}
+    <section id="stock-panel" className={'stock-card stock-panel'+(open?' is-open':'')+(dock&&tab==='activity'?' is-activity':'')+(dock&&tab==='receive'?' is-receive':'')+(dock&&tab==='send'?' is-send':'')} {...(dock?{role:'dialog','aria-modal':open&&tab!=='activity','aria-labelledby':'stock-panel-title',inert:!open}:{})}>
+     {dock&&<div className="stock-panel-head"><h2 id="stock-panel-title" data-sheet-page="">{titled(tab)}</h2><span className="stock-grabber" aria-hidden="true"/><button type="button" aria-label={T.close}><Icon name="close" size={18}/></button></div>}
+     <div className="stock-panel-body" data-sheet-page="">{tab==='home'?(!dock?<div className="stock-home-view">{home}</div>:null):tab==='activity'?<section className="stock-card stock-history stock-history-full">{!dock&&<h2>{T.activity}</h2>}{children}</section>:tab==='receive'?<div className="stock-receive">{children}</div>:children}</div>
+     {open&&(['previous','next'] as const).map(side=>{const name=DOCK[(DOCK as readonly string[]).indexOf(tab)+(side==='next'?1:-1)];return name&&<div key={side} className={'stock-panel-peek is-'+side} data-sheet-page={side} aria-hidden="true"><h2>{titled(name)}</h2><div className={'is-'+name}>{PEEK[name].map((shape,i)=><i key={i} className={'is-'+shape}/>)}</div></div>;})}
+    </section></div></div>
+   {after}
+  </main>
+  {dock&&<>{open&&<div className="stock-backdrop" aria-hidden="true"/>}<nav className={'stock-dock wallet-glass-track'+(open?'':' is-home')} style={{'--glass-index':Math.max(0,(DOCK as readonly string[]).indexOf(tab)),'--glass-count':DOCK.length} as CSSProperties} aria-label={T.navigation}><span className="wallet-glass-lens" aria-hidden="true"/>{DOCK.map(name=><button key={name} type="button" aria-controls="stock-panel" aria-expanded={open&&tab===name} className={open&&tab===name?'selected':''}><Icon name={NAV_ICON[name]} size={18}/>{titled(name)}</button>)}</nav></>}
+  {overlay}
+ </div>;
+}
+function Balance({sats='184,250',privateReady=true,error='',onRetry}:{sats?:string;privateReady?:boolean;error?:string;onRetry?:()=>void}){
+ return <section className="stock-card stock-balance"><div className="stock-balance-main"><div className="stock-balance-head"><small>{T.balance}</small><button type="button" className="stock-balance-eye" aria-pressed={false} aria-label={T.hide}><Icon name="eye"/></button></div><strong><span>{sats}</span> <em>sats</em></strong><WalletSyncStatus privateReady={privateReady} error={error} onRetry={onRetry}/></div></section>;
+}
+function Recent({read=true,error=''}:{read?:boolean;error?:string}){
+ return <section className="stock-card stock-history stock-history-preview"><div className="stock-recent-head"><h2>{T.recent}</h2><button type="button">{T.seeAll}</button></div>{read&&!error?<><p className="stock-muted">{T.noPayments}</p><button type="button" className="stock-ghost">{T.receive}</button></>:<ActivityEmpty read={read} error={error} onRetry={noop}/>}</section>;
+}
+
+const field=(type:number,bytes:Uint8Array)=>{const words=bech32.toWords(bytes);return [type,words.length>>5,words.length&31,...words];};
+/** A signet invoice for 2,100 sats carrying `memo`; only its prefix and description field are ever read here. */
+const invoiceWith=(memo:string)=>bech32.encode('lntbs21u',[...Array(7).fill(0),...field(1,new Uint8Array(32).fill(1)),...field(13,new TextEncoder().encode(memo)),...Array(104).fill(0)],false);
+const AT=Date.UTC(2026,11,1,14,30),ARK='tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x';
+const SHIELDED='shrol21fwljy697marav7lxj5uspcpncmusg35wxjzf4l3s2fzs5cy0yqzyg8a6jqchj66k4jvtdvg0dez79z4memfsu4m36d8e9nxcpgsuc6clprr5h',LN_ADDRESS='k7qm2x9wdj@lnurl.mutinynet.arkade.sh';
+const TXID='5e3c1f0a9b8d7c6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e',LONG_NAME='Alexandra Konstantinopoulou-Vanderbilt';
+const PHRASE_12='legal winner thank year wave sausage worth useful legal winner thank yellow';
+const PHRASE_24='letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless';
+const torReady:NativeTorHealthState={status:{phase:'ready',generation:1,mode:'tor'},check:'ok',checkedAt:AT,latencyMs:840};
+const direct:NativeTorHealthState={status:{phase:'ready',generation:1,mode:'direct'},check:'ok',checkedAt:AT,latencyMs:120};
+
+const until=async(find:()=>HTMLElement|undefined)=>{for(let i=0;i<240;i++){const found=find();if(found)return found;await new Promise(requestAnimationFrame);}throw new Error('the control to press never appeared');};
+/** Presses the component's own control: the states behind it live in the component's useState, not in its props. */
+const press=(selector:string,label?:string)=>async(root:HTMLElement)=>{(await until(()=>[...root.ownerDocument.querySelectorAll<HTMLElement>(selector)].find(el=>label===undefined||el.textContent===label))).click();};
+const fill=(selector:string,value:string)=>async(root:HTMLElement)=>{await until(()=>root.ownerDocument.querySelector<HTMLElement>(selector)??undefined);for(const input of root.ownerDocument.querySelectorAll<HTMLInputElement>(selector))input.value=value;};
+const fixedRandom=(step:(root:HTMLElement)=>Promise<void>)=>async(root:HTMLElement)=>{const real=crypto.getRandomValues;crypto.getRandomValues=(array=>array) as typeof real;try{await step(root);}finally{crypto.getRandomValues=real;}};
+
+const onboarding=(props:Partial<Parameters<typeof WalletOnboarding>[0]>={})=><div><WalletOnboarding transport="browser" setup busy={false} phase="" error="" phrase="" onPhraseChange={noop} onCreate={noop} onRestore={noop} onReconnect={noop} {...props}/></div>;
+const native=(props:Partial<Parameters<typeof WalletOnboarding>[0]>={})=>onboarding({transport:'tor',torHealth:torReady,onToggleTor:noop,...props});
+const passkey={onCreate:noop,onRestore:noop};
+const showPhrase=(o:{error?:string;phase?:string})=>earlyPhraseOffered({secret:'held',restoring:false,error:'',phase:'ready',...o})?noop:undefined;
+const opening=(phase:string,pool='ready')=>onboarding({setup:false,opening:true,busy:true,phase,onShowPhrase:showPhrase({phase:pool})});
+
+const menu=(o:Partial<Parameters<typeof WalletSecurityMenu>[0]>={})=><WalletSecurityMenu canReveal unsaved settled ready contacts={2} native={false} canClear onOpen={noop} onAbout={noop} {...o}/>;
+const settings=(view:Parameters<typeof WalletSettings>[0]['view'],children?:ReactNode,o:Partial<Parameters<typeof WalletSecurityMenu>[0]>={})=><Wallet overlay={<WalletSettings view={view} onBack={noop} onClose={noop} menu={menu(o)}>{children}</WalletSettings>}/>;
+const panel=(o:Partial<Parameters<typeof WalletPhrasePanel>[0]>={})=><WalletPhrasePanel words={12} secret reveal={false} phrase={PHRASE_12} error="" created={AT} onReveal={noop} onHide={noop} onSaved={noop} {...o}/>;
+const storage={getItem:()=>null,setItem:noop,removeItem:noop};
+const contacts=[{name:LONG_NAME,address:SHIELDED,at:AT},{name:'Bo',address:ARK,at:AT}],recents=[{address:ARK,at:AT}];
+
+const send=(child:ReactNode)=><Wallet tab="send" sheet>{child}</Wallet>;
+const lightning=(memo:string)=>paymentReview({railId:'lightning',amount:2100,fee:23,total:2123,meta:{expiresAt:AT/1000}},{to:invoiceWith(memo)});
+const privateReview=paymentReview({railId:'shielded',amount:25000,fee:0,total:25000},{to:SHIELDED});
+const review=(r:PaymentReview,o:Partial<Parameters<typeof SendReview>[0]>={})=>send(<SendReview review={r} onSend={noop} onEdit={noop} onReviewAgain={noop} {...o}/>);
+const result=(r:PaymentReview,o:Partial<Parameters<typeof SendResult>[0]>={})=>send(<SendResult review={r} onDone={noop} onAnother={noop} onBack={noop} onActivity={noop} {...o}/>);
+
+const step=(o:Partial<StepState>)=>soundbarItem({sheet:{title:'Sending privately',steps:['Proving the payment','Joining the batch','Confirming'],current:1,...o},recovering:false,inFlight:false,recoveryLine:''});
+const json=(body:unknown)=>Promise.resolve(new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}}));
+const source=(answer:(url:string)=>Promise<Response>):TxSource=>({fetch:(input=>answer(String(input))) as typeof fetch,indexer:'https://indexer.invalid',esplora:'https://esplora.invalid'});
+const facts=(amount:string,status:string):TxView['facts']=>[[T.amount,amount],[T.status,status],[T.time,new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})]];
+const tx=(view:TxView,from:TxSource)=><Wallet overlay={<TxSheet view={view} source={from} native={false} onClose={noop}/>}/>;
+const QUOTE={vtxos:[{delay:{type:'blocks',value:144}}],totals:{recoveredSats:48210,totalFeeSats:1790,txCount:3,fundingRequiredSats:2400},feeRate:4,currentBalanceSats:0,shortfallSats:2400,fundingAddress:'tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7',validUntil:AT/1000+86400};
+const recoveryService={quoteRecovery:()=>Promise.resolve(QUOTE),getRecovery:()=>Promise.resolve(undefined),prepareRecovery:()=>Promise.resolve(),repairRecovery:()=>Promise.resolve(),startRecovery:()=>Promise.resolve(),pauseRecovery:()=>Promise.resolve()} as unknown as Parameters<typeof LightningRecoveryQuote>[0]['service'];
+const recovery=<Wallet tab="activity" sheet><ul><li><details open><summary><span className="stock-kind receive">Lightning payment · {T.waitingToShield}</span><b className="in">+50,000 sats</b><time>{new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}</time></summary><dl><dt>{T.where}</dt><dd>{T.payoutPublic}</dd><dt>{T.status}</dt><dd>{T.waitingToShield}</dd><LightningRecoveryQuote service={recoveryService} outpoint={`${TXID}:0`} disabled={false}/></dl></details></li></ul></Wallet>;
+const portal=(o:Partial<Parameters<typeof ReceivePortal>[0]>&Pick<Parameters<typeof ReceivePortal>[0],'mode'|'payload'|'value'|'description'>)=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} {...o}/></Wallet>;
+
+export const STATES:GalleryState[]=[
+ {id:'onboarding-first',group:'first-run',render:()=>onboarding()},
+ {id:'onboarding-first-passkeys',group:'first-run',render:()=>onboarding({passkey})},
+ {id:'onboarding-passkey-step',group:'first-run',render:()=>onboarding({passkey}),play:[press('[data-opens="passkey"]')]},
+ {id:'onboarding-restore-step',group:'first-run',render:()=>onboarding({passkey}),play:[press('[data-opens="restore"]')]},
+ {id:'onboarding-opening-connection',group:'first-run',render:()=>opening(walletSyncProgressLabel({stage:'request',request:'status',attempt:1}))},
+ {id:'onboarding-opening-history',group:'first-run',render:()=>opening(walletSyncProgressLabel({stage:'history',from:0,through:120,total:480}))},
+ {id:'onboarding-opening-retrying',group:'first-run',render:()=>opening(walletSyncProgressLabel({stage:'waiting',request:'history',attempt:2,retryInMs:8000}))},
+ {id:'onboarding-opening-verifying',group:'first-run',render:()=>opening(walletSyncProgressLabel({stage:'verifying',through:480}))},
+ {id:'onboarding-opening-pool-starting',group:'first-run',render:()=>opening(poolWaitLine('starting')!,'starting')},
+ {id:'onboarding-opening-pool-stopped',group:'first-run',render:()=>opening(poolWaitLine('blocked')!,'blocked')},
+ {id:'onboarding-startup-error',group:'first-run',render:()=>onboarding({setup:false,phase:T.couldNotOpen,error:OFFLINE_TEXT,onShowPhrase:showPhrase({error:OFFLINE_TEXT})})},
+ {id:'onboarding-startup-error-phrase',group:'first-run',render:()=>onboarding({setup:false,phase:T.couldNotOpen,error:OFFLINE_TEXT,onShowPhrase:showPhrase({error:OFFLINE_TEXT}),children:<div className="stock-page stock-phrase-host"><WalletSettings view="phrase" title={T.phrase} returnTo="[data-show-phrase]" onClose={noop}>{panel()}</WalletSettings></div>})},
+ {id:'onboarding-confirm-passkey',group:'first-run',render:()=>onboarding({passkey,confirm:{onConfirm:noop,onStartOver:noop}})},
+ {id:'onboarding-unlock-browser',group:'first-run',render:()=>onboarding({unlock:{label:passkeyUserName(AT),onUnlock:noop,onUsePhrase:noop}})},
+ {id:'onboarding-unlock-replace',group:'first-run',render:()=>onboarding({unlock:{label:passkeyUserName(AT),onUnlock:noop,onUsePhrase:noop}}),play:[press('button','Use recovery phrase instead')]},
+ {id:'onboarding-native-tor-starting',group:'first-run',render:()=>native({setup:false,busy:true,torHealth:undefined,phase:nativePhase('tor','starting')})},
+ {id:'onboarding-native-tor',group:'first-run',render:()=>native({setup:false,phase:nativePhase('tor','paused')})},
+ {id:'onboarding-native-direct',group:'first-run',render:()=>native({setup:false,torHealth:direct,phase:nativePhase('direct','paused')})},
+ {id:'onboarding-native-setup',group:'first-run',render:()=>native({passkey})},
+ {id:'onboarding-native-pending-setup',group:'first-run',render:()=>native({passkey,pendingSetup:true})},
+ {id:'onboarding-native-unlock',group:'first-run',render:()=>native({unlock:{label:deviceLockName('android'),onUnlock:noop,onUsePhrase:noop}})},
+ {id:'onboarding-native-lost',group:'first-run',render:()=>native({lost:{detail:T.lost,onErase:noop}})},
+ {id:'onboarding-native-lost-erase',group:'first-run',render:()=>native({lost:{detail:T.lost,onErase:noop}}),play:[press('button','Erase this device’s wallet data')]},
+
+ {id:'backup-card',group:'backup',render:()=><Wallet after={<WalletBackupCard words={12} onBackup={noop}/>}/>},
+ {id:'backup-card-device-only',group:'backup',render:()=><Wallet after={<WalletBackupCard words={12} deviceOnly onBackup={noop}/>}/>},
+ {id:'backup-phrase-covered-12',group:'backup',render:()=>settings('phrase',panel())},
+ {id:'backup-phrase-covered-24-backup',group:'backup',render:()=>settings('phrase',panel({words:24,phrase:PHRASE_24,backup:true}))},
+ {id:'backup-phrase-revealed-12',group:'backup',render:()=>settings('phrase',panel({reveal:true}))},
+ {id:'backup-phrase-revealed-24',group:'backup',render:()=>settings('phrase',panel({words:24,phrase:PHRASE_24,reveal:true}))},
+ {id:'backup-phrase-copy',group:'backup',render:()=>settings('phrase',panel({reveal:true})),play:[press('.stock-textlink','Copy instead')]},
+ {id:'backup-check-empty',group:'backup',render:()=>settings('phrase',panel({reveal:true})),play:[fixedRandom(press('button','I\'ve written it down'))]},
+ {id:'backup-check-wrong',group:'backup',render:()=>settings('phrase',panel({reveal:true})),play:[fixedRandom(press('button','I\'ve written it down')),fill('.stock-phrase-check input','wallet'),press('.stock-phrase-check button[type="submit"]')]},
+
+ {id:'settings-menu',group:'settings',render:()=>settings(null)},
+ {id:'settings-menu-saved',group:'settings',render:()=>settings(null,undefined,{unsaved:false,saved:true})},
+ {id:'settings-menu-native',group:'settings',render:()=>settings(null,undefined,{native:true,unsaved:false})},
+ {id:'settings-contacts',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={contacts} recents={recents} recentsOn onChange={noop}/>)},
+ {id:'settings-contacts-empty',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={[]} recents={[]} recentsOn={false} onChange={noop}/>)},
+ {id:'settings-network',group:'settings',render:()=>settings('network',<p className="stock-muted">{T.networkNote}</p>)},
+
+ {id:'send-review-private',group:'send',render:()=>review(privateReview)},
+ {id:'send-review-lightning',group:'send',render:()=>review(lightning('Coffee and a pastry at the corner shop'))},
+ {id:'send-review-lightning-long-memo',group:'send',render:()=>review(lightning('Invoice 2026-0412 for the December workshop series: three evening sessions on self-custody, including the long walk through backups, passkeys and what to do when a device is lost'))},
+ {id:'send-review-expired',group:'send',render:()=>review(lightning('Coffee and a pastry at the corner shop'),{expired:T.expired})},
+ {id:'send-review-asset-with-sats',group:'send',render:()=>review(paymentReview({railId:'ark-asset',amount:330,fee:0,total:330},{to:ARK,asset:'1.5 USDT'}))},
+ {id:'send-review-asset-only',group:'send',render:()=>review(paymentReview({railId:'shielded',amount:0,fee:0,total:0},{to:SHIELDED,asset:'1.5 USDT'}))},
+ {id:'send-review-withdraw-long-address',group:'send',render:()=>review(paymentReview({railId:'shielded-withdraw',amount:1000,fee:0,total:1000},{to:ARK}))},
+ {id:'send-review-large-amount',group:'send',render:()=>review(paymentReview({railId:'shielded',amount:2099999997690000,fee:0,total:2099999997690000},{to:SHIELDED,name:()=>LONG_NAME}))},
+ {id:'send-review-preparing',group:'send',render:()=>review(privateReview,{busy:true})},
+ {id:'send-review-sending',group:'send',render:()=>review(privateReview,{busy:true,started:true})},
+ {id:'send-link-review',group:'send',render:()=>send(<LinkReview amount="25,000 sats" onCreate={noop} onEdit={noop}/>)},
+ {id:'send-result-sent',group:'send',render:()=>result(paymentReview({railId:'shielded',amount:25000,fee:0,total:25000},{to:SHIELDED,name:()=>LONG_NAME}))},
+ {id:'send-result-not-sent',group:'send',render:()=>result(lightning('Coffee and a pastry at the corner shop'),failedSend(new Error(NO_SWAP_LINE),false))},
+ {id:'send-result-unknown-own',group:'send',render:()=>result(privateReview,failedSend(Object.assign(new Error(T.ownUnknown),{code:'outcome-unknown'}),true))},
+ {id:'send-result-unknown-other',group:'send',render:()=>result(privateReview,failedSend(new Error(T.settleTimeout),true))},
+
+ {id:'status-soundbar-active',group:'status',render:()=><Wallet overlay={<Soundbar item={step({})} onDismiss={noop}/>}/>},
+ {id:'status-soundbar-done',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:2,done:true})} onDismiss={noop}/>}/>},
+ {id:'status-soundbar-failed',group:'status',render:()=><Wallet overlay={<Soundbar item={step({error:OFFLINE_TEXT})} onDismiss={noop}/>}/>},
+ {id:'status-sync-syncing',group:'status',render:()=><Wallet home={<><Balance privateReady={false}/><Recent read={false}/></>}/>},
+ {id:'status-sync-busy',group:'status',render:()=><Wallet home={<><Balance privateReady={false} error={pageBusyText(30000)}/><Recent/></>}/>},
+ {id:'status-sync-error',group:'status',render:()=><Wallet home={<><Balance privateReady={false} error={OFFLINE_TEXT} onRetry={noop}/><Recent error={OFFLINE_TEXT}/></>}/>},
+ {id:'status-activity-reading',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read={false} error="" onRetry={noop}/></Wallet>},
+ {id:'status-activity-empty',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error="" onRetry={noop}/><button type="button" className="stock-primary">{T.firstPayment}</button></Wallet>},
+ {id:'status-activity-error',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error={OFFLINE_TEXT} onRetry={noop}/></Wallet>},
+ {id:'status-balance-notice',group:'status',render:()=><Wallet home={<><Balance sats="2,099,999,997,690,000"/><Recent/></>} notice={<WalletBalanceNotice notice={{id:'n1',text:'+2,099,999,997,690,000 sats',detail:'Lightning payment',received:true,more:2}} onDismiss={noop}/>}/>},
+ {id:'status-balance-notice-masked',group:'status',render:()=><Wallet notice={<WalletBalanceNotice notice={{id:'n2',text:'+50,000 sats',detail:'',received:true,more:0}} masked onDismiss={noop}/>}/>},
+ {id:'status-update-link',group:'status',render:()=><Wallet header={<NativeUpdateLink/>}/>},
+ {id:'status-native-connection-warning',group:'status',render:()=><><NativeConnectionWarning onCancel={noop} onConfirm={noop}/>{native({setup:false})}</>},
+ {id:'status-passkey-fallback-browser',group:'status',render:()=>onboarding({passkey,children:<PasskeyFallbackSheet platform="browser" windowsWarning={false} passkeyName={passkeyUserName(AT)} busy={false} onContinue={noop} onCancel={noop}/>})},
+ {id:'status-passkey-fallback-windows',group:'status',render:()=>onboarding({passkey,children:<PasskeyFallbackSheet platform="browser" windowsWarning passkeyName={passkeyUserName(AT)} busy={false} onContinue={noop} onCancel={noop}/>})},
+ {id:'status-passkey-fallback-android',group:'status',render:()=>native({passkey,children:<PasskeyFallbackSheet platform="android" windowsWarning={false} passkeyName={passkeyUserName(AT)} busy={false} onContinue={noop} onCancel={noop}/>})},
+ {id:'status-lightning-recovery',group:'status',render:()=>recovery},
+ {id:'status-lightning-recovery-quote',group:'status',render:()=>recovery,play:[press('button','Check onchain recovery')]},
+
+ {id:'tx-sent-loading',group:'activity-detail',render:()=>tx({kind:'ark',value:TXID,title:'Private payment',facts:facts('−25,000 sats',T.settled),explorer:`https://explorer.mutinynet.arkade.sh/tx/${TXID}`},source(()=>new Promise<Response>(noop)))},
+ {id:'tx-received',group:'activity-detail',render:()=>tx({kind:'commitment',value:TXID,title:T.funding,facts:facts('+184,250 sats',T.settled)},source(()=>json({totalInputAmount:'1840000',totalOutputAmount:'1838200',totalInputVtxos:12,totalOutputVtxos:14,endedAt:String(AT/1000)})))},
+ {id:'tx-pending',group:'activity-detail',render:()=>tx({kind:'bitcoin',value:TXID,title:'On-chain payment',facts:facts('−48,000 sats',T.preconfirmed)},source(()=>json({txid:TXID,status:{confirmed:false},fee:1410,weight:561})))},
+ {id:'tx-reveal',group:'activity-detail',render:()=>tx({kind:'reveal',value:`https://shielded.mutinynet.arkade.sh/verify#${TXID}${TXID}`,title:'Private payment',facts:facts('−25,000 sats',T.settled)},source(()=>new Promise<Response>(noop)))},
+ {id:'tx-error',group:'activity-detail',render:()=>tx({kind:'ark',value:TXID,title:'Private payment',facts:facts('−25,000 sats',T.settled)},source(()=>Promise.resolve(new Response('{}',{status:503}))))},
+
+ {id:'contacts-picker',group:'contacts',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-to has-contacts"><label>{T.to}<input id="stock-to" placeholder={T.toPlaceholder} autoComplete="off" spellCheck={false}/></label><button type="button" className="icon-button" aria-label={T.scan}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label={T.paste}><Icon name="paste"/></button><ContactPicker contacts={contacts} recents={recents} onPick={noop}/></div></form>)},
+ {id:'contacts-save-offer',group:'contacts',render:()=><Wallet home={<><section className="stock-card"><SaveContactOffer address={SHIELDED} storage={storage} onSaved={noop} onDismiss={noop}/></section><Balance/><Recent/></>}/>},
+
+ {id:'receive-unified',group:'receive',render:()=>portal({mode:'unified',payload:'lightning',value:LN_ADDRESS,qrValue:lightningAddressQr(LN_ADDRESS),description:T.unifiedLine})},
+ {id:'receive-shielded',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:SHIELDED,description:T.shieldedLine})},
+ {id:'receive-arkade',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine})},
+ {id:'receive-loading',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:'',loading:T.shieldedLoading,description:T.shieldedLine})},
+];
