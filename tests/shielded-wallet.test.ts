@@ -1451,6 +1451,17 @@ test('a landed claim whose id a restarted pool no longer knows reads pending, as
  }finally{t.mock.timers.reset();await alice.dispose();await bob.dispose();}
 });
 
+test('a 404 from another opening reads pending even when a fresh status read shows the account at the pool count',async t=>{
+ const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),unknownTo(RESTARTED));opened(wallet,OPENING);
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
+  await until(()=>seen.posts>0&&Date.now()-seen.postedAt>=NATIVE_GRACE_MS-10_000,NATIVE_GRACE_MS);
+  await (wallet as any).refreshPoolStatus();assert.equal(wallet.pool.status.pool?.batches,wallet.account.batchCount);
+  await until(()=>Date.now()-seen.postedAt>NATIVE_GRACE_MS+30_000||handle.status!=='pending',NATIVE_GRACE_MS);await flush();
+  assert.deepEqual([handle.status,wallet.inFlight.size],['pending',1],'the account at the pool count is no proof the spend did not land');
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
 test('a 404 from a pool that names no opening reads pending while the account does not show the spend',async t=>{
  const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),unknownTo());
  try{
