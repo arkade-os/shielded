@@ -74,6 +74,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-result-unknown-other','The wallet could not confirm what happened to this payment.'],
  ['send-compose-amount','Max','Amount (sats)','Combine notes'],
  ['send-paste-nothing','Nothing to paste.'],
+ ['send-paste-too-long','That text is too long to be an address or an invoice.'],
  ['status-soundbar-active','Step 2 of 5: Prove the payment on this device'],
  ['status-soundbar-done','Done'],
  ['status-soundbar-failed','Sending privately didn’t go through.The wallet changed. Review its route again.'],

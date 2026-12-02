@@ -133,7 +133,7 @@ test('Paste uses the native clipboard adapter, and Send keeps its sheet and spin
  const {readFileSync}=await import('node:fs');
  const source=(path:string)=>readFileSync(new URL(path,import.meta.url),'utf8');
  const wallet=source('../app/src/RollupWallet.tsx');
- assert.ok(wallet.includes("const paste=async()=>{let text='';try{text=await readWalletClipboard();}catch(error){if(error instanceof Error&&error.message===NO_PAYMENT_TEXT)setCodeError('Nothing to paste.');recipientNode.current?.focus();return;}if(text.trim())fill(text);else{setCodeError('Nothing to paste.');recipientNode.current?.focus();}};"),"nothing usable is said where To's other messages go; a refused permission still only focuses the field");
+ assert.ok(wallet.includes("const paste=async()=>{let text='';try{text=await readWalletClipboard();}catch(error){const message=error instanceof Error?error.message:'';if(message===NO_PAYMENT_TEXT||message===TOO_LONG_TEXT)setCodeError(message===TOO_LONG_TEXT?'That text is too long to be an address or an invoice.':'Nothing to paste.');recipientNode.current?.focus();return;}if(text.trim())fill(text);else{setCodeError('Nothing to paste.');recipientNode.current?.focus();}};"),"nothing usable is said where To's other messages go; a refused permission still only focuses the field");
  assert.match(source('../src-tauri/capabilities/main.json'),/"clipboard-manager:allow-read-text"/);
  assert.match(source('../src-tauri/plugins/shielded-platform/build.rs'),/"clipboard_text"/);
  assert.match(source('../src-tauri/capabilities/main.json'),/"shielded-platform:allow-clipboard-text"/);
