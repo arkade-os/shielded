@@ -26,7 +26,8 @@ async function built(env:Record<string,string>){
   const preloads=[...html.matchAll(/<link rel="modulepreload"[^>]*href="\/([^"]+)"/g)].map(match=>match[1]!);
   const carries=(name:string)=>TRANSPORT.test(chunks.find(chunk=>chunk.fileName===name)?.code??'');
   const screens=[facade('/app/src/RollupWallet.tsx')!.fileName,facade('/app/src/Disclose.tsx')!.fileName];
-  return {chunks,entry,app,install,screens,html,worker,preloads,graph,carries};
+  const routePreloads=assets.find(asset=>asset.fileName==='route-preloads.json');
+  return {chunks,entry,app,install,screens,html,worker,preloads,graph,carries,facade,routePreloads};
  }finally{for(const [key,value] of saved)if(value===undefined)delete process.env[key];else process.env[key]=value;}
 }
 
@@ -46,6 +47,20 @@ function cached(b:Awaited<ReturnType<typeof built>>){
  const manifest=JSON.parse(/const APP_CACHE=(\{.*?\});/.exec(text(b.worker!.source))![1]!) as {files:string[];integrity:string};
  assert.equal(manifest.integrity,'sha256-'+createHash('sha256').update(b.html).digest('base64'),'the worker checks the final index.html');
  for(const chunk of b.chunks)assert.ok(manifest.files.includes('/'+chunk.fileName),chunk.fileName);
+ assert.ok(manifest.files.includes('/route-preloads.json'),'precached, so the server must serve it');
+}
+
+function listed(b:Awaited<ReturnType<typeof built>>,appGraph:string[]){
+ const file=JSON.parse(text(b.routePreloads!.source)) as Record<string,string[]>,headCss=b.entry.viteMetadata!.importedCss;
+ assert.deepEqual(Object.keys(file).sort(),['disclose','wallet']);
+ for(const [screen,source] of [['wallet','/app/src/RollupWallet.tsx'],['disclose','/app/src/Disclose.tsx']] as const){
+  const chunk=b.facade(source)!,graph=b.graph(chunk),scripts=graph.filter(name=>name!==b.entry.fileName&&!appGraph.includes(name));
+  const styles=[...new Set(scripts.flatMap(name=>[...b.chunks.find(found=>found.fileName===name)!.viteMetadata!.importedCss]))].filter(css=>!headCss.has(css));
+  assert.deepEqual([...file[screen]!].sort(),[...scripts,...styles].sort(),`${screen}: its chunk and static graph, less the entry and the HTML preloads, and the stylesheets the head lacks`);
+  for(const name of file[screen]!)assert.ok(name!==b.entry.fileName&&!b.preloads.includes(name)&&name!==b.install?.fileName,`${screen}: ${name}`);
+  for(const name of file[screen]!.filter(b.carries))assert.ok(graph.includes(name),`${screen} lists the transport chunk only because it imports it (privateTransport())`);
+ }
+ assert.ok(file.wallet!.some(name=>/^assets\/RollupWallet-[\w-]+\.css$/.test(name)),'the wallet\'s own stylesheet');
 }
 
 test('a pinned build loads the transport only through private-install, never with the entry, the app or its preloads',async()=>{
@@ -54,15 +69,15 @@ test('a pinned build loads the transport only through private-install, never wit
  assert.deepEqual([...b.entry.dynamicImports].sort(),[b.app!.fileName,b.install!.fileName,...b.screens].sort(),'the route\'s screen starts beside the app');
  assert.ok(b.graph(b.install).some(b.carries),'the transport is in the install graph');
  for(const name of [b.entry.fileName,...appGraph,...b.preloads])assert.ok(!b.carries(name),`${name} carries the transport`);
- cached(b);
+ cached(b);listed(b,appGraph);
 });
 
 test('an unpinned build has no transport or cipher suite in any file',async()=>{
- const b=await built({});common(b);
+ const b=await built({}),appGraph=common(b);
  assert.equal(b.install,undefined);
  assert.deepEqual([...b.entry.dynamicImports].sort(),[b.app!.fileName,...b.screens].sort());
  assert.deepEqual(b.chunks.filter(chunk=>TRANSPORT.test(chunk.code)).map(chunk=>chunk.fileName),[]);
- cached(b);
+ cached(b);listed(b,appGraph);
 });
 
 test('a native build starts in the same two stages, with its wallet behind the app and no browser transport',async()=>{
@@ -72,4 +87,5 @@ test('a native build starts in the same two stages, with its wallet behind the a
  assert.ok(b.chunks.some(chunk=>chunk.facadeModuleId?.replaceAll('\\','/').endsWith('/app/src/NativeWallet.tsx')&&b.app!.dynamicImports.includes(chunk.fileName)),'NativeWallet is imported from the app chunk');
  assert.deepEqual(b.chunks.filter(chunk=>TRANSPORT.test(chunk.code)).map(chunk=>chunk.fileName),[]);
  assert.equal(b.worker,undefined,'a native build has no service worker');
+ assert.equal(b.routePreloads,undefined,'a native build has no server to send the header');
 });

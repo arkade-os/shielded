@@ -41,7 +41,7 @@ test('every private define is declared for TypeScript',()=>{
 
 test('main.tsx imports the app only after the private install has resolved, and nothing of it statically',()=>{
  const main=read('app/src/main.tsx');
- assert.deepEqual(staticGraph('app/src/main.tsx').files.filter(file=>!file.endsWith('.css')),['app/src/main.tsx','app/src/private-boot.ts','app/src/routes.ts']);
+ assert.deepEqual(staticGraph('app/src/main.tsx').files.filter(file=>!file.endsWith('.css')),['app/src/main.tsx','app/src/private-boot.ts','src/routes.ts']);
  assert.match(main,/void bootInOrder\(\(\)=>bootPrivate\(__NATIVE_BUILD__,install,location\.search,storage\),\{/,'bootInOrder runs the gate before the screen and the app');
  assert.deepEqual(earlyImports(main),[]);
  assert.match(main,/const screen=__NATIVE_BUILD__\?undefined:\(\)=>\{const route=routeScreen\(routePath\(location\.pathname\)\);return route==='wallet'\?import\('\.\/RollupWallet(\.tsx)?'\):route==='disclose'\?import\('\.\/Disclose(\.tsx)?'\):undefined;\};/,'a ternary on the define, so a native build starts nothing early');
@@ -59,9 +59,10 @@ test('an early import() of the app is caught in any spelling, not only the one m
  assert.notDeepEqual(earlyImports(main.replace('void bootInOrder(()=>bootPrivate(','void bootInOrder(()=>(import(\'./app\'),bootPrivate(').replace('location.search,storage),{','location.search,storage)),{')),[],'an import inside the gate runs before the install');
 });
 
-test('one import-free module decides which screen a path opens, for the entry and the app alike',()=>{
- assert.doesNotMatch(read('app/src/routes.ts'),/\bimport\b/);
- for(const file of ['app/src/main.tsx','app/src/app.tsx'])assert.match(read(file),/^import \{routePath,routeScreen\} from '\.\/routes(\.ts)?';$/m,file);
+test('one import-free module decides which screen a path opens, for the entry, the app and the server alike',()=>{
+ assert.doesNotMatch(read('src/routes.ts'),/\bimport\b/);
+ for(const file of ['app/src/main.tsx','app/src/app.tsx'])assert.match(read(file),/^import \{routePath,routeScreen\} from '\.\.\/\.\.\/src\/routes\.ts';$/m,file);
+ assert.match(read('src/web.ts'),/^import \{routePath,routeScreen\} from '\.\/routes\.ts';$/m,'the server cannot import app/src: the runtime image copies src, packages and app/dist only');
  const app=read('app/src/app.tsx');
  assert.match(app,/const path=routePath\(location\.pathname\),route=routeScreen\(path\);/);
  assert.match(app,/route==='wallet'\?<Suspense fallback=\{walletLoading\}><RollupWallet\/><\/Suspense>:route==='disclose'\?<Suspense fallback=\{loading\}><Disclose\/><\/Suspense>:/);

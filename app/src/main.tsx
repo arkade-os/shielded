@@ -1,6 +1,6 @@
 // With private networking on, nothing outside the transport's own source graph evaluates before the install, and the app and its route's screen are imported only after it resolves.
 import {bootInOrder,bootPrivate,closedMessage,codeLoaded,type FlagStorage} from './private-boot';
-import {routePath,routeScreen} from './routes';
+import {routePath,routeScreen} from '../../src/routes.ts';
 declare const __NATIVE_BUILD__:boolean;
 // The landing's own stylesheets, in the order the app reaches them: imported here, they stay in the head instead of arriving with the app chunk.
 import './guilloche.css';

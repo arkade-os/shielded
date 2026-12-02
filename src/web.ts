@@ -1,11 +1,25 @@
+import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import express,{type Express} from 'express';
 import androidSigning from '../src-tauri/android-signing.json' with {type:'json'};
 import {NATIVE_DOWNLOAD_PATH,NATIVE_RELEASE_ENDPOINT,NATIVE_RELEASE_TAG,NATIVE_RELEASES_BASE,nativePackageFile} from './native-release.ts';
 import {createNativeReleaseMirror,type NativeReleaseMirror} from './native-release-mirror.ts';
 import {createNativeReleasesHandler} from './native-releases.ts';
+import {routePath,routeScreen} from './routes.ts';
 
 const assetLinks=Buffer.from(JSON.stringify([{relation:['delegate_permission/common.handle_all_urls','delegate_permission/common.get_login_creds'],target:{namespace:'android_app',package_name:androidSigning.packageName,sha256_cert_fingerprints:[androidSigning.certificateSha256.toUpperCase().match(/../g)!.join(':')]}}]));
+
+// route-preloads.json comes from the build (app/vite.config.ts). Only a plain file name under assets/ reaches the header; a file that cannot be read or has the wrong shape leaves it out, and the page is served as before.
+const PRELOADABLE=/^assets\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.(js|css)$/;
+function routePreloadLinks(web:string):Map<string,string>{
+ let file:unknown;try{file=JSON.parse(readFileSync(join(web,'route-preloads.json'),'utf8'));}catch{return new Map();}
+ const links=new Map<string,string>();if(!file||typeof file!=='object'||Array.isArray(file))return links;
+ for(const screen of ['wallet','disclose']){
+  const list=(file as Record<string,unknown>)[screen],value=(Array.isArray(list)?list:[]).filter((entry):entry is string=>typeof entry==='string'&&PRELOADABLE.test(entry)).map(entry=>entry.endsWith('.js')?`</${entry}>; rel=modulepreload; crossorigin`:`</${entry}>; rel=preload; as=style; crossorigin`).join(', ');
+  if(value)links.set(screen,value);
+ }
+ return links;
+}
 
 export function serveWeb(app:Express,web:string,data:string,mirror:NativeReleaseMirror=createNativeReleaseMirror({root:join(data,'native-releases')})):void{
  app.get(NATIVE_RELEASE_ENDPOINT,createNativeReleasesHandler({onRelease:release=>void mirror.sync(release)}));
@@ -24,7 +38,8 @@ export function serveWeb(app:Express,web:string,data:string,mirror:NativeRelease
  });
  // setHeader and a Buffer keep the type exactly application/json, as Android documents; res.json would append a charset.
  app.get('/.well-known/assetlinks.json',(_req,res)=>res.setHeader('Content-Type','application/json').setHeader('Cache-Control','public, max-age=3600').send(assetLinks));
- app.get(['/','/download','/index.html','/wallet','/claim','/verify','/watch'],(_req,res)=>res.sendFile('index.html',{root:web,headers:{'Cache-Control':'no-cache'}}));
+ const links=routePreloadLinks(web);
+ app.get(['/','/download','/index.html','/wallet','/claim','/verify','/watch'],(req,res)=>{const screen=routeScreen(routePath(req.path)),link=screen&&links.get(screen);res.sendFile('index.html',{root:web,headers:{'Cache-Control':'no-cache',...(link?{Link:link}:{})}});});
  app.use('/assets',express.static(join(web,'assets'),{immutable:true,maxAge:'365d'}));
  app.get('/sw.js',(_req,res)=>res.sendFile('sw.js',{root:web,headers:{'Cache-Control':'private, no-cache'}}));
  app.use(express.static(web));

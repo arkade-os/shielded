@@ -135,3 +135,37 @@ test('the server mounts the security headers globally, before any route or route
  assert.ok(mount>=0,'src/server.ts mounts the headers right after compression()');
  for(const route of ['app.get(',"app.use('/api"])assert.ok(server.indexOf(route)>mount,`before the first ${route}`);
 });
+
+// One server per route-preloads.json variant: serveWeb reads the file once, when it is set up.
+async function preloadServer(t:{after:(fn:()=>void)=>void},preloads?:string){
+ const web=mkdtempSync(join(tmpdir(),'shielded-web-')),data=mkdtempSync(join(tmpdir(),'shielded-data-'));
+ writeFileSync(join(web,'index.html'),'<title>shell</title>');if(preloads!==undefined)writeFileSync(join(web,'route-preloads.json'),preloads);
+ const app=express();serveWeb(app,web,data);
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+ t.after(()=>{server.close();rmSync(web,{recursive:true,force:true});rmSync(data,{recursive:true,force:true});});
+ return async(path:string)=>{const response=await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`,{headers:{accept:'text/html'}});await response.text();return {status:response.status,link:response.headers.get('link'),cache:response.headers.get('cache-control')};};
+}
+const WALLET_LINK='</assets/RollupWallet-a1.js>; rel=modulepreload; crossorigin, </assets/RollupWallet-b2.css>; rel=preload; as=style; crossorigin';
+
+test('the routes that open a screen announce its files in a Link header, and no other page does',async t=>{
+ const get=await preloadServer(t,JSON.stringify({wallet:['assets/RollupWallet-a1.js','assets/RollupWallet-b2.css'],disclose:['assets/Disclose-c3.js']}));
+ for(const route of ['/wallet','/wallet/','/claim'])assert.deepEqual(await get(route),{status:200,link:WALLET_LINK,cache:'no-cache'},route);
+ for(const route of ['/verify','/watch'])assert.deepEqual(await get(route),{status:200,link:'</assets/Disclose-c3.js>; rel=modulepreload; crossorigin',cache:'no-cache'},route);
+ for(const route of ['/','/download','/index.html'])assert.deepEqual(await get(route),{status:200,link:null,cache:'no-cache'},route);
+ assert.deepEqual(await get('/nope'),{status:404,link:null,cache:'no-cache'},'the not-found shell');
+ assert.equal((await get('/route-preloads.json')).status,200,'the worker precaches every built file, this one included');
+});
+
+test('a missing, unreadable or misshapen preload file leaves the header out and serves the page as before',async t=>{
+ for(const preloads of [undefined,'{not json','[]','null','"assets/a.js"',JSON.stringify({wallet:'assets/a.js'}),JSON.stringify({wallet:[1,null,{}]}),JSON.stringify({disclose:['assets/Disclose-c3.js']})]){
+  const get=await preloadServer(t,preloads);
+  assert.deepEqual(await get('/wallet'),{status:200,link:null,cache:'no-cache'},String(preloads));
+ }
+});
+
+test('only a plain file under assets/ ending .js or .css reaches the header, so nothing in the file can shape it',async t=>{
+ const hostile=['../x.js','assets/../x.js','https://evil.example/x.js','/assets/x.js','//evil.example/x.js','assets/a,b.js','assets/a"b.js','assets/a\nb.js','assets/a\r\nSet-Cookie: x=1.js','assets/a>b.js','assets/a b.js','assets/a;rel=x.js','assets/sub/x.js','assets/x.mjs','assets/x.js?','assets/.js','x.js'];
+ const get=await preloadServer(t,JSON.stringify({wallet:[...hostile,'assets/RollupWallet-a1.js','assets/RollupWallet-b2.css']}));
+ const {status,link}=await get('/wallet');
+ assert.equal(status,200);assert.equal(link,WALLET_LINK);assert.doesNotMatch(link!,/[\r\n]/);
+});

@@ -21,23 +21,35 @@ const appCache = (): Plugin => ({
   },
 });
 
+type Chunk = { type: 'chunk'; fileName: string; imports: string[]; isEntry: boolean; facadeModuleId?: string | null; viteMetadata?: { importedCss: Set<string> } };
+const chunksOf = (bundle: Record<string, { type: string }>) => Object.values(bundle).filter(item => item.type === 'chunk') as Chunk[];
+const chunkFrom = (chunks: Chunk[], source: string, plugin: string) => { const found = chunks.find(chunk => chunk.facadeModuleId?.replaceAll('\\', '/').endsWith('/app/src/' + source)); if (!found) throw new Error(`${plugin}: the chunk from app/src/${source} is missing from the bundle`); return found; };
+const graphOf = (chunks: Chunk[], start: Chunk) => { const files = new Set<string>(), visit = (name: string) => { if (files.has(name)) return; files.add(name); for (const next of chunks.find(chunk => chunk.fileName === name)?.imports ?? []) visit(next); }; visit(start.fileName); return files; };
+
 // main.tsx reaches the app only through import(), so without these links the browser would learn of it one round trip late; a modulepreload never evaluates.
 const appPreload = (): Plugin => ({
   name: 'app-preload', apply: 'build',
   transformIndexHtml: { order: 'post', handler(_html, { bundle }) {
-    const chunks = Object.values(bundle ?? {}).flatMap(item => item.type === 'chunk' ? [item] : []), app = chunks.find(chunk => chunk.facadeModuleId?.replaceAll('\\', '/').endsWith('/app/src/app.tsx'));
-    if (!app) throw new Error('app-preload: the app chunk from app/src/app.tsx is missing from the bundle');
-    const files = new Set<string>(), visit = (name: string) => { if (files.has(name)) return; files.add(name); for (const next of chunks.find(chunk => chunk.fileName === name)?.imports ?? []) visit(next); };
-    visit(app.fileName);
-    return [...files].filter(file => !chunks.find(chunk => chunk.fileName === file)?.isEntry).map(file => ({ tag: 'link', attrs: { rel: 'modulepreload', crossorigin: true, href: '/' + file }, injectTo: 'head' as const }));
+    const chunks = chunksOf(bundle ?? {});
+    return [...graphOf(chunks, chunkFrom(chunks, 'app.tsx', 'app-preload'))].filter(file => !chunks.find(chunk => chunk.fileName === file)?.isEntry).map(file => ({ tag: 'link', attrs: { rel: 'modulepreload', crossorigin: true, href: '/' + file }, injectTo: 'head' as const }));
   } },
+});
+
+// src/web.ts sends each list as a Link header on the routes that open that screen: the entry reaches a screen only once it runs, which waits for the head stylesheet.
+const routePreloads = (): Plugin => ({
+  name: 'route-preloads', apply: 'build',
+  generateBundle(_options, bundle) {
+    const chunks = chunksOf(bundle), entry = chunks.find(chunk => chunk.isEntry)!, preloaded = graphOf(chunks, chunkFrom(chunks, 'app.tsx', 'route-preloads')), head = entry.viteMetadata?.importedCss ?? new Set<string>();
+    const list = (source: string) => { const scripts = [...graphOf(chunks, chunkFrom(chunks, source, 'route-preloads'))].filter(file => file !== entry.fileName && !preloaded.has(file)); return [...scripts, ...[...new Set(scripts.flatMap(file => [...chunks.find(chunk => chunk.fileName === file)?.viteMetadata?.importedCss ?? []]))].filter(css => !head.has(css))]; };
+    this.emitFile({ type: 'asset', fileName: 'route-preloads.json', source: JSON.stringify({ wallet: list('RollupWallet.tsx'), disclose: list('Disclose.tsx') }) });
+  },
 });
 
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
   define: { __APP_CACHE_OFF__: JSON.stringify(off || native), __NATIVE_BUILD__: JSON.stringify(native), __APP_COMMIT__: JSON.stringify(identity.commit), __NATIVE_BUILD_NUMBER__: JSON.stringify(identity.buildNumber), __NATIVE_PLATFORM__: JSON.stringify(identity.platform),
     __SHIELDED_OHTTP_CONFIG__: JSON.stringify(process.env.SHIELDED_OHTTP_CONFIG ?? ''), __SHIELDED_NOSTR_GATEWAY__: JSON.stringify(process.env.SHIELDED_NOSTR_GATEWAY ?? ''), __SHIELDED_NOSTR_RELAYS__: JSON.stringify(process.env.SHIELDED_NOSTR_RELAYS ?? ''), __SHIELDED_POOL_ORIGIN__: JSON.stringify(process.env.SHIELDED_PUBLIC_ORIGIN || 'https://shielded.mutinynet.arkade.sh') },
-  plugins: [react(), appPreload(), ...(native ? [] : [appCache()])],
+  plugins: [react(), appPreload(), ...(native ? [] : [routePreloads(), appCache()])],
   resolve: {alias: {circomlibjs:fileURLToPath(new URL('./src/circom-browser.ts',import.meta.url))}},
   server: { host: '0.0.0.0', port: 5173, proxy: { '/api': process.env.SHIELDED_API_ORIGIN??'http://127.0.0.1:8792' } },
   build: { outDir: 'dist', emptyOutDir: true },

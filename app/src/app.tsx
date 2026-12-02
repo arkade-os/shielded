@@ -4,7 +4,7 @@ import {AppUpdatesProvider} from './AppUpdates.tsx';
 import {RouteBoundary,knownPath,routeTitle} from './RouteBoundary.tsx';
 import ShieldedHome from './ShieldedHome';
 import WalletOnboarding from './WalletOnboarding';
-import {routePath,routeScreen} from './routes';
+import {routePath,routeScreen} from '../../src/routes.ts';
 const RollupWallet=lazy(()=>import('./RollupWallet'));
 const Disclose=lazy(()=>import('./Disclose'));
 const NativeWallet=lazy(()=>import('./NativeWallet'));
