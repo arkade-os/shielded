@@ -11,7 +11,7 @@ import { nullifierHint } from './scan.ts';
 import { openRollupNotes, rollupViewTag, viewEcdh, type Ecdh, type RollupNote, type RollupRecipient } from './wallet.ts';
 
 export interface EpochOwnedNote extends RollupNote { epoch: number; index: number; nullifier: bigint }
-export interface EpochHistoryEntry { kind: 'shield' | 'receive' | 'send' | 'withdraw' | 'merge' | 'renew' | 'recover'; batch: number; epoch: number; txid?: string; at?: number; amounts: { asset: bigint; amount: bigint }[]; spent: bigint[]; created: EpochOwnedNote[]; destination?: bigint; slots: number[] }
+export interface EpochHistoryEntry { kind: 'shield' | 'receive' | 'send' | 'withdraw' | 'merge' | 'renew' | 'recover'; batch: number; epoch: number; txid?: string; at?: number; amounts: { asset: bigint; amount: bigint }[]; spent: bigint[]; created: EpochOwnedNote[]; destination?: bigint; slots: number[]; statements?: bigint[] }
 /** The anchor the next batch will accept, and the selector each input needs. Mirrors the operator's admission check exactly. */
 export interface EpochAnchorPlan { rPrev: bigint; rCur: EpochAnchorRef; liveEpoch: number; rotatesNext: boolean }
 export interface EpochSpendRequest extends Omit<SpendRequest, 'input' | 'inputs'> { input?: EpochOwnedNote; inputs?: [EpochOwnedNote, EpochOwnedNote] }
@@ -168,7 +168,9 @@ export class EpochAccount {
    for (const { asset, amount } of items) totals.set(asset, (totals.get(asset) ?? 0n) + amount);
    return [...totals].filter(([, amount]) => amount > 0n).map(([asset, amount]) => ({ asset, amount }));
   };
-  const base = { batch: number, epoch, slots: Array.from({ length: to - from }, (_, i) => from + i), ...(batch.txid ? { txid: batch.txid } : {}), ...(batch.at !== undefined ? { at: batch.at } : {}), spent: spent.map(n => n.nullifier), created };
+  const base = { batch: number, epoch, slots: Array.from({ length: to - from }, (_, i) => from + i), ...(batch.txid ? { txid: batch.txid } : {}), ...(batch.at !== undefined ? { at: batch.at } : {}), spent: spent.map(n => n.nullifier), created,
+   // In memory only, never in a snapshot: it identifies this very spend, where spent names only its notes.
+   statements: legs.flatMap(p => (p[0] === undefined ? [] : [p[0]])) };
   if (created.length && legs.some(p => (p[3] ?? 0n) > 0n)) return { kind: 'shield', ...base, amounts: sum(legs.map(p => ({ asset: p[5] ?? 0n, amount: p[3] ?? 0n }))) };
   const payout = legs.find(p => (p[4] ?? 0n) > 0n);
   if (spent.length && payout) return { kind: 'withdraw', ...base, amounts: sum(legs.map(p => ({ asset: p[5] ?? 0n, amount: p[4] ?? 0n }))), destination: payout[6] ?? 0n };

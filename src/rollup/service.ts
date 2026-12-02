@@ -227,7 +227,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  // The spend is tracked in memory by now, so a failed write must neither refuse it nor stop a landing, a drop or a restart that settles it.
  // A record stuck on a failing volume is retried every tick, so each warning is logged once per spend.
  // When an id entered this opening's table, on the monotonic clock: a stepped wall clock must not make the table forget early.
- const entered=new Map<string,number>(),warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
+ const entered=new Map<string,number>(),admitting=new Map<string,symbol>(),warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
  const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){warn(record.id,'save-'+record.status,`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
  const removeRecord=(id:string)=>{try{store.remove(id);return true;}catch(error){warn(id,'remove',`warning: the record of spend ${id} could not be removed (${(error as Error).message}).`);return false;}};
  /** Moves a tracked spend to a new status, on disk too, so a restart neither forgets nor re-runs it. The slot and the batch count it was admitted at ride along: a settled record keeps no spend body to read them back from. */
@@ -570,15 +570,17 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   submit:async(spend:Omit<RollupEpochSpend,'receivedAt'>,coin?:CoinRef)=>{
    if(!live||instance===undefined||stopped)throw new Error('The rollup pool is not open yet.');
    if(tracked.has(spend.id))throw new Error('Duplicate rollup spend id.');
-   const from=live.operator.status().archive.batches;
-   await live.operator.submit(spend);kick();
+   const from=live.operator.status().archive.batches,mark=Symbol();if(!admitting.has(spend.id))admitting.set(spend.id,mark);
+   // The operator queues an id before it checks the proof, so until it is tracked the id must read pending, not unknown; only the copy that set the mark clears it.
+   try{await live.operator.submit(spend);}catch(error){if(admitting.get(spend.id)===mark)admitting.delete(spend.id);throw error;}
+   kick();
    const record={status:'pending' as const,nullifier:String(spend.slot.nullifiers[0]),statement:String(spend.publics[0]),from,at:Date.now()};
-   tracked.set(spend.id,record);entered.set(spend.id,performance.now());saveRecord({id:spend.id,...record,spend:encodeEpochSpend(spend,coin)});
+   tracked.set(spend.id,record);if(admitting.get(spend.id)===mark)admitting.delete(spend.id);entered.set(spend.id,performance.now());saveRecord({id:spend.id,...record,spend:encodeEpochSpend(spend,coin)});
   },
   spend:(id:string):RollupSpendStatus|undefined=>{
    const s=sessions.get(id),t=tracked.get(id);
    if(s&&!s.signed)return {status:'signing',arkTx:s.arkTx,checkpoint:s.checkpoints[s.vin]!,checkpoints:s.checkpoints,vin:s.vin};
-   if(!t)return undefined;
+   if(!t)return admitting.has(id)?{status:'pending'}:undefined;
    const {nullifier:_n,statement:_s,from:_f,at:_a,...rest}=t;return rest;
   },
   sign:(id:string,signed:{arkTx:string;checkpoint:string})=>{

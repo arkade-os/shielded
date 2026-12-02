@@ -701,13 +701,13 @@ export class ShieldedWallet extends Wallet {
  /** Every held note of `assets` but `mine`, as an in-flight set: a rebuild can then choose only the notes its action already holds. */
  private others(mine:readonly bigint[],assets:readonly bigint[]){return new Set(assets.flatMap(asset=>this.account.notes(asset)).map(n=>n.nullifier).filter(nf=>!mine.includes(nf)));}
  private async submit(members:SubmitMember[],step:(n:number)=>void,deadlineMs=30*60_000,rebuild?:(cause:unknown)=>Promise<SubmitMember[]>){
-  const unresolved=new Set<string>(),sentAt=new Map<string,number[]>(),endedAt=new Map<string,number[]>(),spent=new Map<string,bigint[]>(),direct=!isPrivatePoolApi(this.api);let offered=false;
+  const unresolved=new Set<string>(),sentAt=new Map<string,number[]>(),endedAt=new Map<string,number[]>(),statementOf=new Map<string,bigint>(),direct=!isPrivatePoolApi(this.api);let offered=false;
   // Read once, before the first POST: a status read later in this submit may come from an opening that never saw it.
   const opening=this.pool.status.phase==='ready'?this.pool.status.pool?.instance:undefined;
   const api:PoolApi=async<T,>(path:string,body?:unknown)=>{
    const id=path==='/spends'?(body as {id:string}).id:undefined,read=body===undefined&&path.startsWith('/spends/')?path.slice('/spends/'.length):undefined;
    // The wall clock can be stepped and a monotonic one stand still while the device sleeps, so the 404 rule needs both to agree.
-   const now=()=>[Date.now(),performance.now()],asked=now();if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,asked);spent.set(id,(body as {slot:{nullifiers:string[]}}).slot.nullifiers.map(BigInt));}
+   const now=()=>[Date.now(),performance.now()],asked=now();if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,asked);const statement=(body as {publics?:string[]}).publics?.[0];if(statement!==undefined)statementOf.set(id,BigInt(statement));}
    const signing=body!==undefined&&/^\/spends\/[^/]+\/sign$/.test(path);if(signing)offered=true;
    // The pool refuses a stale anchor before admitting the spend, so it holds nothing; a fee refusal comes on a unit's last member and drops the whole unit.
    const result=await this.api<T>(path,body).finally(()=>{if(id!==undefined)endedAt.set(id,now());}).catch(async(error:unknown)=>{
@@ -721,12 +721,15 @@ export class ShieldedWallet extends Wallet {
     if(direct&&signing&&((error as {lost?:unknown})?.lost===true||(error as {transient?:unknown})?.transient===true||(error as {status?:unknown})?.status===409))return {unconfirmed:true} as T;
     // The pool forgets an id an hour after admitting it, and a default POST has no time bound, so only a 404 past the grace after the POST ended and inside that hour can mean it never arrived.
     if(direct&&read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){
+     // The account vouches only for this very spend: another of the same note shares its nullifiers, never its statement.
+     const vouched=()=>{const statement=statementOf.get(read),entry=statement===undefined?undefined:this.account.history.find(e=>e.statements?.includes(statement));return entry&&{status:'included' as const,batch:entry.batch,...(entry.txid?{txid:entry.txid}:{})};};
+     const known=vouched();if(known)return known as T;
      const at=now(),sent=sentAt.get(read)!,ended=endedAt.get(read),graced=ended!==undefined&&asked[0]!-ended[0]!>NATIVE_GRACE_MS&&asked[1]!-ended[1]!>NATIVE_GRACE_MS,inside=at[0]!-sent[0]!<TRACKED_MS-NATIVE_GRACE_MS&&at[1]!-sent[1]!<TRACKED_MS-NATIVE_GRACE_MS;
      if(offered||!(graced&&inside))return {status:'pending'} as T;
      // Only the opening that was up before the POST knows every id it admitted; a restart can lose a record whose batch lands, so then the account may only say included.
      if(opening!==undefined&&(error as {instance?:unknown}).instance===opening)return {status:'dropped',reason:'The pool never received this, so nothing was sent.'} as T;
      await this.sync().catch(()=>{});this.assertOpen();
-     return (this.landedSpend(spent.get(read)!)??{status:'pending'}) as T;
+     return (vouched()??{status:'pending'}) as T;
     }
     throw error;
    });
