@@ -118,6 +118,25 @@ test('an epoch service opens an epoch pool, rotates, and lands a recover batch t
  assert.deepEqual(reopened.spend('swept'),{status:'included'},'so does the sweep');
 });
 
+test('a live pool names its opening on /status and on a 404 for a spend id, the same on every read, and a new one once reopened',async()=>{
+ const net=offline(),directory=scratch('rollup-epoch-opening-'),service=await ready(net,directory,keySet('epoch'),'64'),request=await listen(service);
+ const read=async()=>{const status=await (await request('/api/rollup/status')).json(),missing=await request('/api/rollup/spends/'+'ab'.repeat(16));return [status.pool?.instance,missing.status,(await missing.json()).instance];};
+ const [first,second]=[await read(),await read()],opening=first[0];
+ assert.match(String(opening),/^[0-9a-f]{16}$/);
+ assert.deepEqual([first,second],[[opening,404,opening],[opening,404,opening]]);
+ service.close();
+ const again=await reopen(net,directory),status=await (await (await listen(again))('/api/rollup/status')).json();
+ assert.match(String(status.pool.instance),/^[0-9a-f]{16}$/);assert.notEqual(status.pool.instance,opening,'every opening draws its own');
+});
+
+test('a pool that is not open yet names no opening',async()=>{
+ const net=offline(),service=await net.open(scratch('rollup-epoch-unopened-'),keySet('epoch'),'64'),request=await listen(service);
+ try{
+  const status=await (await request('/api/rollup/status')).json(),missing=await request('/api/rollup/spends/'+'ab'.repeat(16));
+  assert.deepEqual([status.pool?.instance,missing.status,'instance' in await missing.json()],[undefined,503,false]);
+ }finally{service.close();}
+});
+
 test('the epoch pool serves an empty /scan, and still refuses /checkpoints rather than serving a wrong frontier',async()=>{
  const net=offline(),service=await ready(net,scratch('rollup-epoch-http-'),keySet('epoch'),'64'),request=await listen(service);
  assert.deepEqual(await (await request('/api/rollup/scan?from=0')).json(),{from:0,total:0,data:''});
@@ -535,7 +554,7 @@ async function openBlocked(t:TestContext,depositFee:FeeConfig){
 
 test('a pool with no deposit fee configured serves the same /status keys as before',async()=>{
  const net=offline(),service=await ready(net,scratch('rollup-fee-off-'),keySet('epoch'),'64'),{pool}=await (await (await listen(service))('/api/rollup/status')).json();
- assert.deepEqual(Object.keys(pool).sort(),[...POOL_KEYS,...EPOCH_POOL_KEYS].sort());
+ assert.deepEqual(Object.keys(pool).sort(),[...POOL_KEYS,...EPOCH_POOL_KEYS].sort(),'as before, plus instance on purpose: the opening a wallet compares a 404 against');
  assert.equal('depositFee' in pool,false);
  assert.deepEqual(net.logs.filter(m=>/deposit fee/i.test(m)),[],'with nothing configured there is nothing to warn about');
 });

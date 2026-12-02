@@ -208,7 +208,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   return manifest;
  }
  let live:{operator:RollupEpochOperator;network:StockNetworkInfo;genesis:Genesis;address:string;pool:ReturnType<typeof rollupEpochPoolTree>;leaves:RollupEpochLeaves;indexer:Pick<RestIndexerProvider,'getVtxos'|'getVirtualTxs'>}|undefined;
- let stopped=false,kick=()=>{};
+ // This opening's marker, drawn once restore() is done: within one opening the tracked ids are complete for an hour, so its 404 is a wallet's proof of never admitted.
+ let stopped=false,kick=()=>{},instance:string|undefined;
  /** Set once the batch loop runs: a follow rewrites the head too, so it takes the same turn renewal and listing adoption do. */
  let follow:<T>(work:()=>Promise<T>)=>Promise<T>=work=>work();
  // The transaction last seen spending the head, and when: a follow's landing time when the indexer gives none, so the operator's own-batch grace still runs out.
@@ -344,7 +345,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    onDrop,verify,...(fee?{depositFee:fee.operator}:{})});
   const address=new ArkAddress(hex.decode(network.serverKey),pool.tree.pkScript.subarray(2),'tark').encode();
   live={operator,network,genesis:saved,address,pool,leaves,indexer};
-  await restore(operator);
+  await restore(operator);instance=randomBytes(8).toString('hex');
   status={...status,phase:'ready',message:'The rollup pool is open.',fundingAddress};
   run({spend:prover('epoch-spend'),join:prover('epoch-join')});
  }
@@ -469,7 +470,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const {operator,genesis,address,network,pool}=live,view=operator.status(),{archive}=view,{state}=operator;
    return {...status,network,pool:{token:genesis.token,operator:hex.encode(schnorr.getPublicKey(operatorSecret)),...noticeOf(),address,script:hex.encode(pool.tree.pkScript),batches:archive.batches,root:String(view.acceptedRoot),head:{txid:archive.head.txid,vout:archive.head.vout,value:archive.head.value},pending:operator.pending(),padding:operator.padding(),...(lastBatch?{lastBatch}:{}),
     reserves:Object.fromEntries(Object.entries(archive.reserves).map(([assetId,reserve])=>[assetId,reserve.amount])),maxReserves:MAX_RESERVES,...(fee?{depositFee:fee.advertised}:{}),
-    ...epochFieldsOf(state.epochLen,archive.batches,view)}};
+    ...epochFieldsOf(state.epochLen,archive.batches,view),...(instance?{instance}:{})}};
   },
   /** Advances setup by one step; once ready, the batch, padding and renewal loops run on their own. */
   step:async()=>{
@@ -490,6 +491,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    }
   },
   ready:()=>!!live,
+  instance:()=>instance,
   // The batch key is published too, so anyone can prove a batch, and the pool keeps moving, if this operator stops.
   keyFile:(name:string)=>manifest?rollupKeyPath(keys,name):undefined,
   archiveEpochs,

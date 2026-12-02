@@ -162,7 +162,7 @@ export function createRollupRouter(service:()=>RollupService|undefined,{allowedO
  router.get('/spends/:id',(req,res)=>{
   const status=service()!.spend(req.params.id);
   res.setHeader('Cache-Control','no-store');
-  if(!status){res.status(404).json({error:'Unknown spend; it may have expired or the server restarted.'});return;}
+  if(!status){const instance=service()!.instance?.();res.status(404).json({error:'Unknown spend; it may have expired or the server restarted.',...(instance?{instance}:{})});return;}
   res.json(status);
  });
  router.post('/spends/:id/sign',(req,res)=>{
