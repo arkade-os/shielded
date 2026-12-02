@@ -15,11 +15,14 @@ function earlyImports(source:string):string[]{
  if(boots.length!==1)return [`${boots.length} bootInOrder calls`];
  const boot=boots[0]!.node,allowed=new Set<Node>(),names=new Set(['install']),fn=(node:Node|undefined)=>node&&/Function/.test(node.type)?node:undefined;
  for(const property of (((boot.arguments as Node[])[1]?.properties)??[]) as Node[])if(['app','screen'].includes((property.key as Node).name!)){const value=property.value as Node;if(value.type==='Identifier')names.add(value.name!);else if(fn(value))allowed.add(value);}
- for(const {node} of nodes)if(node.type==='VariableDeclarator'&&names.has((node.id as Node).name!)){const init=node.init as Node;for(const value of init?.type==='ConditionalExpression'?[init.consequent as Node,init.alternate as Node]:[init])if(fn(value))allowed.add(value);}
- const found:string[]=[];
+ const install=new Set<Node>();
+ for(const {node} of nodes)if(node.type==='VariableDeclarator'&&names.has((node.id as Node).name!)){const init=node.init as Node;for(const value of init?.type==='ConditionalExpression'?[init.consequent as Node,init.alternate as Node]:[init])if(fn(value)){allowed.add(value);if((node.id as Node).name==='install')install.add(value);}}
+ const found:string[]=[],installs=nodes.filter(({node,parents})=>node.type==='ImportExpression'&&install.has(parents.findLast(parent=>fn(parent))!)).map(({node})=>node.source as Node);
+ if(installs.length!==1||!/^\.\/private-install(\.ts)?$/.test(String(installs[0]!.value)))found.push(`the install closure imports ${installs.map(source=>source.type==='Literal'?String(source.value):source.type).join(', ')||'nothing'}, not exactly ./private-install`);
  for(const {node,parents} of nodes){
   if(node.type==='Identifier'&&names.has(node.name!)&&parents.at(-1)?.type!=='VariableDeclarator'&&(node.start<boot.start||node.end>boot.end))found.push(`${node.name} used outside bootInOrder at ${node.start}`);
   if(node.type==='ImportExpression'&&!allowed.has(parents.findLast(parent=>fn(parent))!))found.push(`import() at ${node.start}: ${source.slice(node.start,node.end)}`);
+  if(node.type==='MemberExpression'&&(node.object as Node).type==='MetaProperty'&&/^glob/.test((node.property as Node).name??''))found.push(`import.meta.${(node.property as Node).name} at ${node.start}`);
  }
  return found;
 }
@@ -52,11 +55,13 @@ test('main.tsx imports the app only after the private install has resolved, and 
  assert.match(main,/closed:error=>root\?\.replaceChildren\(closedMessage\(error\)\)/);
 });
 
-test('an early import() of the app is caught in any spelling, not only the one main.tsx uses',()=>{
+test('an early import of the app is caught in each spelling listed here, not only the one main.tsx uses',()=>{
  const main=read('app/src/main.tsx'),before=main.indexOf('void bootInOrder(');
  assert.ok(before>0);
- for(const early of ['const early=import(`./app`);\n','void import("./app");\n','const warm=()=>import(\'./ap\'+\'p\');warm();\n','screen?.();\n'])assert.notDeepEqual(earlyImports(main.slice(0,before)+early+main.slice(before)),[],early);
- assert.notDeepEqual(earlyImports(main.replace('void bootInOrder(()=>bootPrivate(','void bootInOrder(()=>(import(\'./app\'),bootPrivate(').replace('location.search,storage),{','location.search,storage)),{')),[],'an import inside the gate runs before the install');
+ for(const early of ['const early=import(`./app`);\n','void import("./app");\n','const warm=()=>import(\'./ap\'+\'p\');warm();\n','screen?.();\n','import.meta.glob(\'./app.tsx\');\n'])assert.notDeepEqual(earlyImports(main.slice(0,before)+early+main.slice(before)),[],early);
+ const mutated=(from:string,to:string)=>{assert.ok(main.includes(from),from);return main.replace(from,to);};
+ assert.notDeepEqual(earlyImports(mutated('void bootInOrder(()=>bootPrivate(__NATIVE_BUILD__,install,location.search,storage),{','void bootInOrder(()=>(import(\'./app\'),bootPrivate(__NATIVE_BUILD__,install,location.search,storage)),{')),[],'an import inside the gate runs before the install');
+ assert.notDeepEqual(earlyImports(mutated('location.search,storage,location.origin)):undefined;','location.search,storage,location.origin)).then(x=>x,void import(`./app`)):undefined;')),[],'a second import inside the install closure runs before the install resolves');
 });
 
 test('one import-free module decides which screen a path opens, for the entry, the app and the server alike',()=>{
