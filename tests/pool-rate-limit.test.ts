@@ -384,3 +384,16 @@ test('every not-admitting 503 the wallet trusts is one the pool sends in those w
  const http=readFileSync(new URL('../src/rollup/http.ts',import.meta.url),'utf8');
  for(const error of POOL_NOT_ADMITTING)assert.ok(http.includes(`res.status(503).json({error:'${error}'})`),error);
 });
+
+test('a write whose answer body never ends is read as unreadable once its headers are 15 s old, and the body is cancelled',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ let cancelled=0;
+ const stalled=(status:number)=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('{"error":"The pool is busy'));},cancel(){cancelled++;}}),{status,headers:{'content-type':'application/json'}});
+ const run=async<T,>(promise:Promise<T>)=>{const pending=outcome(promise);let done=false;void pending.then(()=>{done=true;});for(let i=0;!done;i++){assert.ok(i<200,'the read never ended');await flush();t.mock.timers.tick(1000);}return pending;};
+ let n=0;
+ const busy=await run(rollupApi('/spends',{},(async()=>{n++;return stalled(503);}) as typeof fetch,1000,'https://stalled-503.test'));
+ assert.ok(busy.error instanceof Error);
+ assert.deepEqual([n,cancelled,(busy.error as {lost?:boolean}).lost,busy.error.message],[5,5,true,'The pool did not answer (503).']);
+ const admitted=await run(rollupApi('/spends',{},(async()=>stalled(202)) as typeof fetch,1000,'https://stalled-202.test'));
+ assert.deepEqual([admitted.value,admitted.error,cancelled],[{},undefined,6]);
+});

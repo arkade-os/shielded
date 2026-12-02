@@ -17,7 +17,14 @@ export const poolApiOf=(origin:string,fetcher:typeof fetch=fetch,page?:number,on
 };
 export const DUST=330;
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
-const READ_TIMEOUT_MS=60_000;
+const READ_TIMEOUT_MS=60_000,WRITE_BODY_TIMEOUT_MS=15_000;
+/** A write's answer body, read within 15 s of its headers. A body still arriving then is cancelled through its own reader (json() would lock the stream against cancel) and throws, as an unreadable body does. */
+async function writeBody(response:Response):Promise<any>{
+ const reader=response.body?.getReader();if(!reader)return response.json();
+ let expired=false;const timer=setTimeout(()=>{expired=true;void reader.cancel().catch(()=>{});},WRITE_BODY_TIMEOUT_MS);
+ try{const decoder=new TextDecoder();let text='';for(let part;!(part=await reader.read()).done;)text+=decoder.decode(part.value,{stream:true});if(expired)throw new Error('The answer from the pool did not finish arriving.');return JSON.parse(text+decoder.decode());}
+ finally{clearTimeout(timer);}
+}
 const rateLimitedUntil=new Map<string,number>();
 const admissionLimitedUntil=new Map<string,number>();
 class PoolRequestError extends Error {
@@ -51,8 +58,8 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   try{
    response=await fetcher(origin+'/api/rollup'+path,read?{...request,signal:read.signal}:request);
    // An unreadable GET is read again; an admitted POST is not resent (the pool refuses a duplicate id), its caller polls it by id.
-   if(response.status<500)json=await response.json().catch((error:unknown)=>{if(response!.ok&&read)throw error;return {};});
-   else if(body!==undefined&&!privateMutation&&response.status===503)json=await response.json().catch(()=>undefined);
+   if(response.status<500)json=await (read?response.json():writeBody(response)).catch((error:unknown)=>{if(response!.ok&&read)throw error;return {};});
+   else if(body!==undefined&&!privateMutation&&response.status===503)json=await writeBody(response).catch(()=>undefined);
   }catch(error){response=undefined;if(privateMutation||attempt>=4||isSealedFetch(fetcher)&&rejected(error,'unavailable'))throw new PoolRequestError(error instanceof Error?error.message:'The pool did not answer (network error).',undefined,{cause:error});}
   finally{clearTimeout(timer);}
   if(response&&response.status<500){
