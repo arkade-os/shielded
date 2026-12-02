@@ -343,7 +343,8 @@ test('the soundbar shows actions and recovery, leaving passive sync in the walle
  assert.equal(soundbarItem(idle),undefined);
  assert.deepEqual(soundbarItem({...idle,sheet,recovering:true,inFlight:true}),{title:'Shielding 3,000 sats',line:'Step 2 of 2: Prove the deposit on this device',state:'active',steps:sheet});
  assert.equal(soundbarItem({...idle,sheet:{...sheet,done:true}})?.state,'done');
- assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}}),{title:'Shielding 3,000 sats didn’t go through.',line:'The pool dropped this spend. It tries again in a minute.',state:'failed',steps:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}});
+ assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}}),{title:'Shielding 3,000 sats didn’t go through.',line:'The pool dropped this spend.',state:'failed',steps:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}});
+ assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'The pool dropped this spend.',unknown:false,retries:true}})?.line,'The pool dropped this spend. It tries again in a minute.','only the wallet\'s own shielding, proven not to have gone in, is retried');
  assert.deepEqual(soundbarItem({...idle,recovering:true,inFlight:true}),{title:'Recovering',line:'Recovering notes.',state:'active'});
  assert.equal(soundbarItem({...idle,inFlight:true})?.title,'Payments in progress');
 });
@@ -362,7 +363,7 @@ test('the bar keeps the raw text under its steps, never as the main line',()=>{
  assert.match(html,/<ol class="stock-steps" id="stock-soundbar-steps">.*<li>The pool answered 503\.<\/li><\/ol>/);
  assert.match(html,/class="stock-soundbar is-unknown is-idle|class="stock-soundbar is-unknown"/);
  assert.match(html,/<b>Not confirmed yet<\/b><span>Sending privately may still go through\. Check Activity\.<\/span>/,'the words the Send result uses, and one bold line');
- assert.equal(soundbarItem({sheet:{...sheet,title:'Shielding 3,000 sats'},recovering:false,inFlight:false,recoveryLine:''})?.line,'Shielding 3,000 sats may still go through. Check Activity. It tries again in a minute.');
+ assert.equal(soundbarItem({sheet:{...sheet,title:'Shielding 3,000 sats'},recovering:false,inFlight:false,recoveryLine:''})?.line,'Shielding 3,000 sats may still go through. Check Activity.','a coin whose attempt is unresolved stays out until the wallet reopens');
  assert.doesNotMatch(html,/class="error"/,'no red step under an amber bar');
  assert.match(renderToStaticMarkup(createElement(Soundbar,{item:soundbarItem({sheet:{...sheet,unknown:false},recovering:false,inFlight:false,recoveryLine:''}),onDismiss(){}})),/<li class="error"><i><\/i>Submit to the pool<\/li>/);
 });
@@ -478,7 +479,7 @@ test('a paused deposit reads in the page\'s words wherever the pause sits in the
  assert.ok(PAUSED_ERROR.includes(PAUSED_LINE),'it says what the banner and the funding card say');
  const idle={recovering:false,inFlight:false,syncing:false,recoveryLine:''},sheet={title:'Shielding 3,000 sats',steps:['Prepare the deposit coin'],current:0};
  assert.equal(soundbarItem({...idle,sheet:{...sheet,error:PAUSED_ERROR}})?.line,PAUSED_ERROR,'a paused deposit waits for the user, not for a minute');
- assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'The pool dropped this spend.'}})?.line,'Shielding 3,000 sats may still go through. Check Activity. It tries again in a minute.');
+ assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'The pool dropped this spend.'}})?.line,'Shielding 3,000 sats may still go through. Check Activity.');
 });
 
 test('the amount line states the fee a deposit pays and what reaches the pool, and nothing when it pays none',()=>{

@@ -397,24 +397,26 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
 }
 
 /** `unknown` is the run's verdict on a failure; without one (a handle the wallet started) nothing proves the payment did not go in. */
-export type SheetState=StepState&{unknown?:boolean};
+export type SheetState=StepState&{unknown?:boolean;retries?:boolean};
+// The rail id wallet.ts gives shield(), which is what auto-shield runs; its handle has no title constant to match.
+export const AUTO_SHIELD_RAIL='shielded-deposit';
 export function pageSheet(render:(state:SheetState|undefined)=>void){
- type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown,unknown?:boolean)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
+ type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown,unknown?:boolean,retries?:boolean)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
  let generation=0,active:Owner|undefined,state:SheetState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
  const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
  // Only the newest that has not succeeded: a running or failed one is watched (so announce's empty rejection handler is deliberate: a failure stays not-done).
- function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title);}
+ function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title,true);}
  function begin(title:string):Owner{
-  let off=()=>{},dismissed=false,verdict:boolean|undefined;active?.attach(()=>{});const mine=++generation;
+  let off=()=>{},dismissed=false,verdict:boolean|undefined,retries=false;active?.attach(()=>{});const mine=++generation;
   // Kept apart from the state: a handle's watcher replaces the state wholesale and knows nothing of the run's proof.
-  const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=verdict===undefined?next:{...next,unknown:verdict};render(state);};
+  const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=verdict===undefined?next:{...next,unknown:verdict,...(retries?{retries}:{})};render(state);};
   const update=(change:(current:StepState)=>StepState)=>{
    if(mine!==generation)return;
    const next=change(state??{title,steps:['Start','Done'],current:0});
    publish(next,!!next.done||!!next.error);
   };
   state=undefined;
-  const owner:Owner={current:()=>mine===generation,update,fail:(error:unknown,unknown?:boolean)=>{verdict=unknown;update(s=>({...s,error:errorText(error)}));},
+  const owner:Owner={current:()=>mine===generation,update,fail:(error:unknown,unknown?:boolean,retry=false)=>{verdict=unknown;retries=retry;update(s=>({...s,error:errorText(error)}));},
    dismiss(){if(mine!==generation)return;dismissed=true;state=undefined;render(undefined);if(!owned)flush();},
    attach(next){off();off=next;}};
   active=owner;
@@ -424,21 +426,23 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
   begin,
   /** While a user action owns the sheet, a wallet-announced handle waits: run() watches it if it is its own, release() otherwise. */
   announce(next:PaymentHandle,title:string,userOwned:boolean){
-   if(!userOwned){api.watch(next,title);return;}
+   if(!userOwned){api.watch(next,title,true);return;}
    owned=true;announced.set(next,title);
    const entry={handle:next,title,done:false};deferred.push(entry);
    void Promise.resolve().then(()=>next.settled()).then(()=>{entry.done=true;},()=>{});
   },
   /** The user action that owned the sheet has ended: a deferred handle shows once nothing else is on the sheet. */
   release(){owned=false;if(state===undefined)flush();},
-  watch(next:PaymentHandle,title:string){
+  /** `wallet`: the wallet started it, so no run() owns its failure. */
+  watch(next:PaymentHandle,title:string,wallet=false){
    const previous=watched.get(next);if(previous)return previous;
    deferred=deferred.filter(entry=>entry.handle!==next);
    title=announced.get(next)??title;
    const selected=begin(title);watched.set(next,selected);
    selected.attach(watchHandle(next,title,s=>selected.update(()=>s)));
    // StepState keeps only the message, and a handle the wallet started (auto-shield) has no run() to word its failure.
-   if(isShieldedHandle(next))void next.settled().catch(error=>{if(pausedErrorText(error))selected.fail(error);});
+   // Only a proven not-sent auto-shield releases its coins and is retried (RETRY_MS); an unresolved one stays out until reopen.
+   if(isShieldedHandle(next))void next.settled().catch(error=>{if(pausedErrorText(error))selected.fail(error);else if(wallet&&next.id.startsWith(AUTO_SHIELD_RAIL+':')&&!outcomeUnknown(error,true))selected.fail(error,false,true);});
    return selected;
   },
   clear(){active?.dismiss();},

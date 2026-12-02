@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {ActivityRegistry,FetchError,makeHandle,ProviderUnavailableError,TxType,Wallet,type Activity,type ArkTransaction,type RouteQuote} from '@arkade-os/sdk';
 import type {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
@@ -493,6 +494,16 @@ test('the run\'s verdict stays on the sheet when the handle\'s own watcher repor
  update({status:'failed',error:'late'});assert.equal(states.at(-1).unknown,false,'a later watcher state keeps the proof');
  const other:any[]=[];pageSheet(s=>other.push(s)).begin('Renewing your coins').fail(new Error('x'));
  assert.equal('unknown' in other.at(-1),false,'no proof, no verdict');
+});
+
+test('the retry hint belongs only to the wallet\'s own shielding whose failure is proven: never to a user\'s Shielding again, never to an unresolved one',async()=>{
+ const failing=(release:boolean)=>shieldedHandle({title:'Shielding 500 sats',steps:['Prepare','Included'],railId:page.AUTO_SHIELD_RAIL},async()=>{throw Object.assign(new Error('refused'),{release});});
+ const last=async(o:{release:boolean;wallet:boolean})=>{const states:any[]=[],sheet=pageSheet(s=>states.push(s)),handle=failing(o.release);if(o.wallet)sheet.announce(handle,handle.title,false);else sheet.watch(handle,'Shielding again');await handle.settled().catch(()=>{});await flush();return states.at(-1);};
+ assert.deepEqual([(await last({release:true,wallet:true})).unknown,(await last({release:true,wallet:true})).retries],[false,true]);
+ assert.equal((await last({release:false,wallet:true})).retries,undefined,'unresolved: amber, no hint');
+ assert.equal((await last({release:true,wallet:false})).retries,undefined,'a user action is not retried by the wallet');
+ assert.equal(page.AUTO_SHIELD_RAIL,'shielded-deposit');
+ assert.ok(readFileSync('src/shielded/wallet.ts','utf8').includes("shieldedHandle({title:shieldTitle(plan,this.depositFeeOnPlan(plan)),steps:shieldedSteps.shield,railId:'shielded-deposit'}"),'the rail id the wallet gives its shield() handle, which auto-shield runs');
 });
 
 test('a plain failed handle retains its string error when the page catches settlement',async()=>{
