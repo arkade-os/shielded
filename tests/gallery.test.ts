@@ -15,8 +15,87 @@ const {COPIED,STATES}=await import('../app/gallery/states.tsx');
 // id, then a phrase the component itself renders for that state; a state with a play step names what is on screen before it.
 const EXPECTED:[string,string][]=[
  ['onboarding-first','Your business.'],
- ['send-review-lightning','Coffee and a pastry at the corner shop'],
+ ['onboarding-first-passkeys','Use a passkey instead'],
+ ['onboarding-passkey-step','Use a passkey instead'],
+ ['onboarding-restore-step','I already have a wallet'],
+ ['onboarding-opening-connection','Checking the private pool connection'],
+ ['onboarding-opening-history','Reading private pool history · 25% · 120 of 480 updates'],
+ ['onboarding-opening-retrying','Retrying private pool history in 8s'],
+ ['onboarding-opening-verifying','Verifying private pool history'],
+ ['onboarding-opening-pool-starting','The pool is starting. Your wallet opens when it is ready.'],
+ ['onboarding-opening-pool-stopped','The pool is stopped. Your wallet opens when it is back.'],
+ ['onboarding-startup-error','Show recovery phrase'],
+ ['onboarding-startup-error-phrase','Reveal recovery phrase'],
+ ['onboarding-confirm-passkey','Use your passkey once more to finish.'],
+ ['onboarding-unlock-browser','Unlock with passkey'],
+ ['onboarding-unlock-replace','Use recovery phrase instead'],
+ ['onboarding-native-tor-starting','Starting connection'],
+ ['onboarding-native-tor','Your wallet connects through Tor before any wallet traffic leaves this device.'],
+ ['onboarding-native-direct','Your IP address and DNS lookups are exposed.'],
+ ['onboarding-native-setup','Private Bitcoin payments on Arkade. Your keys stay with you.'],
+ ['onboarding-native-pending-setup','Finish passkey setup'],
+ ['onboarding-native-unlock','Use this phone’s fingerprint or PIN to open this wallet.'],
+ ['onboarding-native-lost','The native wallet secret is unavailable.'],
+ ['onboarding-native-lost-erase','Erase this device’s wallet data'],
+ ['backup-card','Save your recovery phrase'],
+ ['backup-card-device-only','This passkey is saved only on this device.'],
+ ['backup-phrase-covered-12','These 12 words restore your pool notes and Arkade keys.'],
+ ['backup-phrase-covered-24-backup','They restore it without the passkey.'],
+ ['backup-phrase-revealed-12','winner'],
+ ['backup-phrase-revealed-24','acoustic'],
+ ['backup-phrase-copy','Copy instead'],
+ ['backup-check-empty','I\'ve written it down'],
+ ['backup-check-wrong','I\'ve written it down'],
  ['settings-menu','Back up or view your recovery phrase'],
+ ['settings-menu-saved','Your recovery phrase is backed up.'],
+ ['settings-menu-native','Remove this wallet from this device'],
+ ['settings-contacts','Remember recent payees'],
+ ['settings-contacts-empty','No contacts yet.'],
+ ['settings-network','The proving keys come from a small testnet ceremony'],
+ ['send-review-private','Private payment'],
+ ['send-review-lightning','Coffee and a pastry at the corner shop'],
+ ['send-review-lightning-long-memo','including the long walk'],
+ ['send-review-expired','This quote expired. Review again for a new one.'],
+ ['send-review-asset-with-sats','1.5 USDT and 330 sats'],
+ ['send-review-asset-only','Send 1.5 USDT'],
+ ['send-review-withdraw-long-address','tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x'],
+ ['send-review-large-amount','2,099,999,997,690,000 sats'],
+ ['send-review-preparing','Preparing…'],
+ ['send-review-sending','Sending…'],
+ ['send-link-review','Whoever opens the link first'],
+ ['send-result-sent','To Alexandra Konstantinopoulou-Vanderbilt'],
+ ['send-result-not-sent','Not sent'],
+ ['send-result-unknown-own','The request went out and no answer came back, so it may have run.'],
+ ['send-result-unknown-other','The wallet could not confirm what happened to this payment.'],
+ ['status-soundbar-active','Step 2 of 3'],
+ ['status-soundbar-done','Done'],
+ ['status-soundbar-failed','Can’t reach the wallet’s servers.'],
+ ['status-sync-syncing','Syncing your private balance…'],
+ ['status-sync-busy','Wallet services are busy.'],
+ ['status-sync-error','Retry connection'],
+ ['status-activity-reading','Reading your activity…'],
+ ['status-activity-empty','No activity yet.'],
+ ['status-activity-error','Retry'],
+ ['status-balance-notice','and 2 more'],
+ ['status-balance-notice-masked','Received •••'],
+ ['status-update-link','Update available'],
+ ['status-native-connection-warning','Turn off Tor?'],
+ ['status-passkey-fallback-browser','locked by this passkey'],
+ ['status-passkey-fallback-windows','On Windows, any program running on this computer'],
+ ['status-passkey-fallback-android','this phone’s fingerprint or PIN'],
+ ['status-lightning-recovery','Check onchain recovery'],
+ ['status-lightning-recovery-quote','Check onchain recovery'],
+ ['tx-sent-loading','Loading…'],
+ ['tx-received','Commitment transaction'],
+ ['tx-pending','Bitcoin transaction'],
+ ['tx-reveal','Reveal link'],
+ ['tx-error','Arkade transaction'],
+ ['contacts-picker','Bo · tark1qqellv77udfmr20…'],
+ ['contacts-save-offer','as a contact?'],
+ ['receive-unified','Any Lightning wallet can pay this address.'],
+ ['receive-shielded','Share this for direct private payments inside the pool.'],
+ ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
+ ['receive-loading','Preparing your shielded address…'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
 
@@ -27,11 +106,8 @@ test('the gallery\'s state ids are this list, unique and in this order',()=>{
 });
 
 test('every state renders from its fixture alone and shows its own words',()=>{
- for(const [id,phrase] of EXPECTED){
-  const state=STATES.find(candidate=>candidate.id===id)!;
-  const html=renderToStaticMarkup(createElement(Fragment,null,state.render()));
-  assert.ok(text(html).includes(phrase),`${id}: ${phrase}`);
- }
+ const missing=EXPECTED.filter(([id,phrase])=>!text(renderToStaticMarkup(createElement(Fragment,null,STATES.find(candidate=>candidate.id===id)!.render()))).includes(phrase));
+ assert.deepEqual(missing,[]);
 });
 
 test('every literal the gallery copies is still in the file it was copied from',()=>{
