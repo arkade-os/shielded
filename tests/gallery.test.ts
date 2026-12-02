@@ -95,6 +95,7 @@ const EXPECTED:[string,...string[]][]=[
  ['tx-received','Commitment transaction'],
  ['tx-pending','Bitcoin transaction'],
  ['tx-reveal','Reveal link'],
+ ['tx-native-explorer','Open in explorer ↗'],
  ['tx-error','Arkade transaction'],
  ['contacts-picker','Bo · tark1qqellv77udfmr20…'],
  ['contacts-save-offer','as a contact?'],
