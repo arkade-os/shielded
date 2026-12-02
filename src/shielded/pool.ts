@@ -7,7 +7,7 @@ import {PRIVATE_VERDICT_EVERY,RATE_LIMIT_FALLBACK_MS,RATE_LIMIT_MIN_MS,isPrivate
 import {reportSyncProgress,type SyncProgressObserver,type SyncRequest} from './sync-progress.ts';
 
 export interface RollupPoolStatus {phase:'starting'|'keys'|'funding'|'genesis'|'ready'|'blocked';message:string;privateLightning?:boolean;network?:any;proving?:Record<'spend'|'join'|'batch'|'batchJoin',{wasm:string;zkey:string}>&{batchRecover?:{wasm:string;zkey:string}};pool?:{token:string;notice?:string;address:string;script:string;batches:number;root:string;head:{txid:string;vout:number;value:number};pending:number;padding:number;reserves?:Record<string,string>;maxReserves?:number;
- epoch?:number;epochLen?:number;batchesInEpoch?:number;prevNoteRoot?:string;erCount?:number;rsCount?:number;nullifiers?:number;heapBytes?:number;depositFee?:DepositFee}}
+ epoch?:number;epochLen?:number;batchesInEpoch?:number;prevNoteRoot?:string;erCount?:number;rsCount?:number;nullifiers?:number;heapBytes?:number;depositFee?:DepositFee;instance?:string}}
 export interface SpendStatus {status:'pending'|'signing'|'included'|'dropped';batch?:number;txid?:string;reason?:string;arkTx?:string;checkpoint?:string;checkpoints?:string[];vin?:number}
 export interface Groth16Proof {pi_a:unknown;pi_b:unknown;pi_c:unknown}
 export type PoolApi=<T>(path:string,body?:unknown,beforeRequest?:()=>void)=>Promise<T>;
@@ -70,7 +70,7 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
     cooldown.set(key,Math.max(cooldown.get(key)??0,Date.now()+(delay===undefined?RATE_LIMIT_FALLBACK_MS:Math.max(RATE_LIMIT_MIN_MS,delay))));
     if(!privateMutation&&attempt<4)continue;
    }
-   if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status),typeof metadata.code==='string'?{code:metadata.code}:{});
+   if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status),typeof metadata.code==='string'?{code:metadata.code}:{},typeof metadata.instance==='string'?{instance:metadata.instance}:{});
    return json as T;
   }
   // A sealed 502 (an oversize page or a dead pool) and a sealed unavailable (its three relay attempts spent, caught above) would only repeat, so each gets one try.

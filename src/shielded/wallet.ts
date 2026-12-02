@@ -702,6 +702,8 @@ export class ShieldedWallet extends Wallet {
  private others(mine:readonly bigint[],assets:readonly bigint[]){return new Set(assets.flatMap(asset=>this.account.notes(asset)).map(n=>n.nullifier).filter(nf=>!mine.includes(nf)));}
  private async submit(members:SubmitMember[],step:(n:number)=>void,deadlineMs=30*60_000,rebuild?:(cause:unknown)=>Promise<SubmitMember[]>){
   const unresolved=new Set<string>(),sentAt=new Map<string,number>(),endedAt=new Map<string,number>(),spent=new Map<string,bigint[]>(),direct=!isPrivatePoolApi(this.api);let offered=false;
+  // Read once, before the first POST: a status read later in this submit may come from an opening that never saw it.
+  const opening=this.pool.status.phase==='ready'?this.pool.status.pool?.instance:undefined;
   const api:PoolApi=async<T,>(path:string,body?:unknown)=>{
    const id=path==='/spends'?(body as {id:string}).id:undefined,read=body===undefined&&path.startsWith('/spends/')?path.slice('/spends/'.length):undefined;
    const asked=Date.now();if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,asked);spent.set(id,(body as {slot:{nullifiers:string[]}}).slot.nullifiers.map(BigInt));}
@@ -719,10 +721,10 @@ export class ShieldedWallet extends Wallet {
     // The pool forgets an id an hour after admitting it, and a default POST has no time bound, so only a 404 past the grace after the POST ended and inside that hour can mean it never arrived.
     if(direct&&read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){
      const at=Date.now();if(offered||!(asked-endedAt.get(read)!>NATIVE_GRACE_MS&&at-sentAt.get(read)!<TRACKED_MS-NATIVE_GRACE_MS))return {status:'pending'} as T;
-     // A lost record can 404 a spend that landed, and a signed deposit can land without one; only the account at the pool's count proves it did not.
-     if(!await this.refreshPoolStatus().then(()=>true,()=>false))return {status:'pending'} as T;if(this.pool.status.pool?.batches!==this.account.batchCount)await this.sync().catch(()=>{});this.assertOpen();
-     const nullifiers=spent.get(read)!,landed=this.settledNullifiers(nullifiers);
-     return (landed===undefined?{status:'pending'}:landed?this.landedSpend(nullifiers)!:{status:'dropped',reason:'The pool never received this, so nothing was sent.'}) as T;
+     // Only the opening that was up before the POST knows every id it admitted; a restart can lose a record whose batch lands, so then the account may only say included.
+     if(opening!==undefined&&(error as {instance?:unknown}).instance===opening)return {status:'dropped',reason:'The pool never received this, so nothing was sent.'} as T;
+     await this.sync().catch(()=>{});this.assertOpen();
+     return (this.landedSpend(spent.get(read)!)??{status:'pending'}) as T;
     }
     throw error;
    });
