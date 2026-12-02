@@ -1,4 +1,4 @@
-import {existsSync,mkdirSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readdirSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {Transaction,VtxoScript,type CSVMultisigTapscript} from '@arkade-os/sdk';
 import {base64,hex} from '@scure/base';
@@ -72,6 +72,8 @@ export type RollupTick={txid:string;batch:number;timings?:RollupTimings}|{blocke
 
 /** How long an unresolved submission is left alone between exact re-sends, and before it may be abandoned. */
 export const ROLLUP_RESEND_GRACE_MS=120_000;
+/** A follow of the operator's own batch waits this long after it landed for the network to confirm its plan, then gives up the plan's note records rather than block the pool for good. */
+export const OWN_FOLLOW_GRACE_MS=30*60_000;
 /** A refusal this quick is the emulator's own answer, not a finalize that hung: its grace only covers indexer lag. */
 export const ROLLUP_QUICK_REFUSAL_MS=15_000;
 /** How long the first member of a group waits for the rest before the group is dropped. */
@@ -108,7 +110,7 @@ function checkUnit(unit:readonly RollupEpochSpend[]):void {
 }
 
 export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
- const now=o.now??Date.now,verify=o.verify??verifyRollupProof,pool=rollupEpochPoolTree(o.serverKey,o.emulatorKey,o.leaves,o.exitDelay),serverKeyHex=hex.encode(o.serverKey);
+ const now=o.now??(()=>Date.now()),verify=o.verify??verifyRollupProof,pool=rollupEpochPoolTree(o.serverKey,o.emulatorKey,o.leaves,o.exitDelay),serverKeyHex=hex.encode(o.serverKey);
  const feeEcdh=o.depositFee&&await viewEcdh(o.depositFee.viewSecret),batchTxids=o.depositFee&&new Set<string>();
  const bodies=join(o.directory,'batches');mkdirSync(bodies,{recursive:true});
  const kept=join(o.directory,'abandoned');mkdirSync(kept,{recursive:true});
@@ -131,6 +133,8 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  const poolCoin=(c:RollupPoolCoin,leaf:Uint8Array):RollupCoin=>({txid:c.txid,vout:c.vout,value:c.value,sourceTx:hex.decode(c.sourceTxHex),tapTree:pool.tree.encode(),leaf:pool.tree.findLeaf(hex.encode(leaf))});
  const headOf=(plan:RollupEpochPlan)=>{const input=Transaction.fromPSBT(base64.decode(plan.request.checkpoints[0]!)).getInput(0);return {txid:hex.encode(input.txid!),vout:input.index!};};
  const keptPath=(plan:RollupEpochPlan)=>join(kept,`${Transaction.fromPSBT(base64.decode(plan.request.arkTx)).id}.json`);
+ // Staged outside abandoned/, which older versions parse file by file, so a crash mid-write leaves nothing there.
+ const keep=(plan:RollupEpochPlan)=>writeSnapshot(keptPath(plan),new TextEncoder().encode(JSON.stringify(plan)),join(o.directory,'abandoned.json.tmp'));
  let sent:{at:number;failed:boolean;tries:number;graceMs:number}|undefined;
  const lastBatchAt:Record<EpochBatchKind,number>={spend:-Infinity,join:-Infinity,recover:-Infinity};
  const journal=await openStockJournal<RollupArchive,RollupEpochPlan,StockNativeReceipt>(join(o.directory,'journal'),o.pin,o.genesis,{
@@ -148,10 +152,10 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   abandoned:async plan=>{
    if(!sent?.failed||sent.tries<2||now()-sent.at<sent.graceMs)return false;
    if(await o.transport.lookup(plan.request)||!await o.transport.unspent(headOf(plan)))return false;
-   writeFileSync(keptPath(plan),JSON.stringify(plan));return true;
+   keep(plan);return true;
   },
   apply:(archive,plan,receipt)=>{
-   writeFileSync(bodyPath(archive.batches),JSON.stringify({...plan.record,txid:receipt.txid,at:now()}));indexTxid(archive.batches,receipt.txid);batchTxids?.add(receipt.txid);
+   writeSnapshot(bodyPath(archive.batches),new TextEncoder().encode(JSON.stringify({...plan.record,txid:receipt.txid,at:now()})));indexTxid(archive.batches,receipt.txid);batchTxids?.add(receipt.txid);
    lastBatchAt[plan.record.kind]=now();
    if(state.batchCount===archive.batches)applyRecord(state,plan.record);
    const tx=Transaction.fromPSBT(base64.decode(receipt.signedArkTx)),coin=(vout:number)=>({txid:tx.id,vout,value:Number(tx.getOutput(vout).amount),sourceTxHex:hex.encode(tx.toBytes(true,true))});
@@ -426,9 +430,18 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   }
  };
 
- const adopt=async():Promise<RollupTick>=>{
-  for(const name of readdirSync(kept)){
-   const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan,archive=journal.status().archive,head=headOf(plan);
+ // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read; it is read again each tick, as the error may pass.
+ const warned=new Set<string>();
+ const readKept=(name:string)=>{
+  try{const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;return {plan,head:headOf(plan)};}
+  catch(error){if(!warned.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);warned.add(name);return undefined;}
+ };
+ /** With `txid`, false says this call could not read that plan. */
+ const adopt=async(txid?:string):Promise<RollupTick|false>=>{
+  for(const name of txid?[`${txid}.json`]:readdirSync(kept).filter(name=>/^[0-9a-f]{64}\.json$/.test(name))){
+   const read=readKept(name);
+   if(!read){if(txid)return false;continue;}
+   const {plan,head}=read,archive=journal.status().archive;
    if(head.txid!==archive.head.txid||head.vout!==archive.head.vout){rmSync(join(kept,name));continue;}
    if(!await o.transport.lookup(plan.request))continue;
    const outcome=await journal.submit('batch-'+archive.batches,plan);
@@ -449,22 +462,59 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   follow:async(external:{tx:Transaction;checkpoints:Transaction[];slots?:FollowedSlot[];at:number;reserveAmount?:string}):Promise<{batch:number;txid:string}>=>{
    if(busy)throw new Error('The operator is busy; try again.');busy=true;
    try{
-    const {tx,slots}=external,facts=readEpochBatchTx(tx,o.leaves),[head,second]=spentCoins(tx,external.checkpoints);
-    let archive=journal.status().archive;
+    const {tx}=external,facts=readEpochBatchTx(tx,o.leaves),[head,second]=spentCoins(tx,external.checkpoints);
+    let archive=journal.status().archive,slots=external.slots;
     if(head!.txid!==archive.head.txid||head!.vout!==archive.head.vout)throw new Error(`Transaction ${tx.id} spends ${head!.txid}:${head!.vout}, not this pool's head.`);
-    if(slots){
+    const check=(list:FollowedSlot[])=>{
      const m=EPOCH_NULLIFIERS[facts.kind];
-     if(slots.length!==facts.publics.length)throw new Error('The record has the wrong number of slots.');
-     if(slots.some(s=>s.nullifiers.length!==m))throw new Error(`Every slot of a ${facts.kind} batch spends ${m===2?'two notes':'one note'}.`);
-     slots.forEach((s,i)=>{
+     if(list.length!==facts.publics.length)throw new Error('The record has the wrong number of slots.');
+     if(list.some(s=>s.nullifiers.length!==m))throw new Error(`Every slot of a ${facts.kind} batch spends ${m===2?'two notes':'one note'}.`);
+     list.forEach((s,i)=>{
       if(statementOf(o.hash,{domain:ROLLUP_DOMAIN,...slotOf(s),root:BigInt(s.anchor)})!==facts.publics[i]![0])throw new Error(`Slot ${i} does not match the statement the transaction carries.`);
       if(s.ciphertext&&ctDigestOf(hex.decode(s.ciphertext))!==BigInt(s.ctDigest))throw new Error(`Slot ${i}'s note record does not match its digest.`);
      });
-    }
+    };
+    if(slots)check(slots);
+    let givenUp:{kind:string;plan:()=>RollupEpochPlan|undefined;failed?:{error:unknown}}|undefined;
+    // Past the grace a lookup that throws counts as one that does not confirm, or an indexer that keeps failing would refuse the follow for good.
+    const waitOrGiveUp=(kind:string,until:string,plan:()=>RollupEpochPlan|undefined,failed?:{error:unknown})=>{
+     if(now()-external.at<=OWN_FOLLOW_GRACE_MS){if(failed)throw failed.error;throw new Error(`Transaction ${tx.id} is this operator's ${kind} batch ${archive.batches}; ${until} once the network shows it.`);}
+     givenUp={kind,plan,...(failed?{failed}:{})};
+    };
     if(journal.status().pending){
+     const plan=journal.pendingPlan()!;
+     if(Transaction.fromPSBT(base64.decode(plan.request.arkTx)).id===tx.id){
+      // Only the plan holds this batch's note records. Without `sent`, reconcile cannot abandon a plan whose transaction landed.
+      const was=sent;let r:{receipt?:StockNativeReceipt}={},failed:{error:unknown}|undefined;sent=undefined;
+      try{r=await journal.reconcile() as {receipt?:StockNativeReceipt};}catch(error){failed={error};}finally{if(!r.receipt)sent=was;}
+      if(r.receipt){inflight=[];inflightPadding=[];return {batch:archive.batches,txid:r.receipt.txid};}
+      waitOrGiveUp('own','it settles from its plan',()=>plan,failed);
+      // Kept before the journal lets it go: a crash before this follow writes its record leaves a kept plan the next follow or tick uses.
+      keep(plan);
+     }
      journal.discard();sent=undefined;
      if(state.batchCount>archive.batches)state.undoLast();
      padding[inflightKind].unshift(...inflightPadding);pending[inflightKind].unshift(...inflight);inflight=[];inflightPadding=[];
+    }
+    if(!givenUp&&existsSync(join(kept,`${tx.id}.json`))){
+     let adopted:RollupTick|false,failed:{error:unknown}|undefined;
+     // A throw after adopt journaled the plan leaves it pending, which only the pending path may settle.
+     try{adopted=await adopt(tx.id);}catch(error){if(journal.status().pending)throw error;failed={error};}
+     if(adopted&&'txid' in adopted)return {batch:adopted.batch,txid:adopted.txid};
+     if(adopted!==false)waitOrGiveUp('abandoned','it is adopted from its kept plan',()=>readKept(`${tx.id}.json`)?.plan,failed);
+    }
+    if(givenUp){
+     // The plan's slots are this transaction's own, but they are verified as posted slots are, against the chain, before any is kept.
+     let why='it cannot be read';
+     try{
+      const own=givenUp.plan()?.record.slots;
+      if(own){check(own);if(facts.kind==='recover')for(const s of own)if(s.origin!==undefined)preload(s.origin);
+       const replica=state.clone(),replay=replica.apply(facts.kind,own.map(slotOf));
+       if(replica.commitment()!==facts.commitment||replay.daRoot!==facts.daRoot)throw new Error('The record does not match the state the transaction committed to.');
+       slots=own;why='';}
+     }catch(error){why=(error as Error).message;}
+     console.warn(`[rollup] Transaction ${tx.id} landed over ${OWN_FOLLOW_GRACE_MS/60_000} minutes ago and the network still does not confirm this operator's ${givenUp.kind} plan for batch ${archive.batches}${givenUp.failed?` (its lookup failed: ${(givenUp.failed.error as Error)?.message??String(givenUp.failed.error)})`:''}; `+
+      (why?`the plan's slots do not verify (${why}), so it is followed ${external.slots?'with the posted slots':'chain-only'} and that plan's note records are given up.`:'it is followed with the plan\'s own slots.'));
     }
     if(facts.kind==='recover')for(const s of slots??[])if(s.origin!==undefined)preload(s.origin,' (restore it, or follow this batch chain-only, without slots)');
     const replica=state.clone();
@@ -477,7 +527,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
     const record:RollupEpochRecord={kind:facts.kind,slots:slots
      ?slots.map((s,i)=>({...s,publics:facts.publics[i]!.map(String)}))
      :facts.nullifiers.map((nf,i)=>({anchor:'0',nullifiers:nf.map(String),commitments:['0','0'],ctDigest:'0',groupId:'0',groupSize:0,publics:facts.publics[i]!.map(String)})),noteBlockRoot:String(facts.noteBlockRoot),txid:tx.id,at:external.at};
-    writeFileSync(bodyPath(archive.batches),JSON.stringify(record));
+    writeSnapshot(bodyPath(archive.batches),new TextEncoder().encode(JSON.stringify(record)));
     state.applyFromChain(facts.kind,facts.nullifiers,facts.noteBlockRoot);
     if(state.rotatesNext())flushPadding();
     const coin=(vout:number)=>({txid:tx.id,vout,value:Number(tx.getOutput(vout).amount),sourceTxHex:hex.encode(tx.toBytes(true,true))});

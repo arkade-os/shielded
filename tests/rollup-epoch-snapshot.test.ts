@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import fs,{existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
@@ -215,4 +216,27 @@ test('following a recovery with its record needs the origin\'s archive file, and
  assert.deepEqual([follower.state.commitment(),follower.status().archive.batches],unmoved,'the refused follow advanced nothing');
  assert.deepEqual(await follower.follow({...landedTx(w,5),at:1}),{batch:5,txid:landedTx(w,5).tx.id});
  assert.equal(follower.state.commitment(),op.state.commitment());
+});
+
+test('writeSnapshot fsyncs the directory after the rename, and a refusal never fails the write: silent on Windows, warned once per directory elsewhere',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'rollup-snapshot-dir-')),other=mkdtempSync(join(tmpdir(),'rollup-snapshot-other-')),path=join(dir,'x.bin'),events:string[]=[],named=new Map<number,string>(),{openSync,fsyncSync,renameSync}=fs;
+ t.after(()=>{for(const d of [dir,other])rmSync(d,{recursive:true,force:true});});
+ t.mock.method(fs,'openSync',(...args:Parameters<typeof fs.openSync>)=>{const fd=openSync(...args);named.set(fd,String(args[0]));events.push(`open ${args[0]}`);return fd;});
+ t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{events.push(`rename ${to}`);renameSync(from,to);});
+ let refuse=false;
+ t.mock.method(fs,'fsyncSync',(fd:number)=>{events.push(`fsync ${named.get(fd)}`);const isDir=[dir,other].includes(named.get(fd)!);if(refuse&&isDir)throw Object.assign(new Error('EINVAL: invalid argument, fsync'),{code:'EINVAL'});try{fsyncSync(fd);}catch(error){if(!isDir)throw error;}});
+ const warn=t.mock.method(console,'warn',()=>{});
+ syncBuiltinESMExports();
+ const platform=Object.getOwnPropertyDescriptor(process,'platform')!;
+ try{
+  writeSnapshot(path,Uint8Array.of(1,2,3));
+  assert.deepEqual(events,[`open ${path}.tmp`,`fsync ${path}.tmp`,`rename ${path}`,`open ${dir}`,`fsync ${dir}`]);
+  refuse=true;
+  Object.defineProperty(process,'platform',{value:'win32'});writeSnapshot(path,Uint8Array.of(4));
+  assert.equal(warn.mock.calls.length,0,'Windows refuses every directory fsync, so it is not worth a warning');
+  Object.defineProperty(process,'platform',{value:'linux'});writeSnapshot(path,Uint8Array.of(5));writeSnapshot(path,Uint8Array.of(6));
+  writeSnapshot(join(other,'y.bin'),Uint8Array.of(7));writeSnapshot(join(other,'y.bin'),Uint8Array.of(8));
+ }finally{Object.defineProperty(process,'platform',platform);t.mock.restoreAll();syncBuiltinESMExports();}
+ assert.deepEqual([[...readFileSync(path)],[...readFileSync(join(other,'y.bin'))]],[[6],[8]],'every write landed');
+ assert.deepEqual(warn.mock.calls.map(c=>[String(c.arguments[0]).includes('EINVAL'),[dir,other].find(d=>String(c.arguments[0]).includes(d))]),[[true,dir],[true,other]],'one warning per refusing directory, across two writes to each, with the code and the directory');
 });
