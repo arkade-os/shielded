@@ -114,6 +114,8 @@ const facts=(amount:string,status:string):TxView['facts']=>[[T.amount,amount],[T
 const tx=(view:TxView,from:TxSource)=><Wallet overlay={<TxSheet view={view} source={from} native={false} onClose={noop}/>}/>;
 const QUOTE={vtxos:[{delay:{type:'blocks',value:144}}],totals:{recoveredSats:48210,totalFeeSats:1790,txCount:3,fundingRequiredSats:2400},feeRate:4,currentBalanceSats:0,shortfallSats:2400,fundingAddress:'tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7',validUntil:AT/1000+86400};
 const recoveryService={quoteRecovery:()=>Promise.resolve(QUOTE),getRecovery:()=>Promise.resolve(undefined),prepareRecovery:()=>Promise.resolve(),repairRecovery:()=>Promise.resolve(),startRecovery:()=>Promise.resolve(),pauseRecovery:()=>Promise.resolve()} as unknown as Parameters<typeof LightningRecoveryQuote>[0]['service'];
+const when=new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+const row=(kind:string,label:string,amount:string,direction:string)=><li><details><summary><span className={'stock-kind '+kind}>{label}</span><b className={direction}>{amount}</b><time>{when}</time></summary><dl><dt>{T.status}</dt><dd>{T.settled}</dd></dl></details></li>;
 const recovery=<Wallet tab="activity" sheet><ul><li><details open><summary><span className="stock-kind receive">Lightning payment · {T.waitingToShield}</span><b className="in">+50,000 sats</b><time>{new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}</time></summary><dl><dt>{T.where}</dt><dd>{T.payoutPublic}</dd><dt>{T.status}</dt><dd>{T.waitingToShield}</dd><LightningRecoveryQuote service={recoveryService} outpoint={`${TXID}:0`} disabled={false}/></dl></details></li></ul></Wallet>;
 const portal=(o:Partial<Parameters<typeof ReceivePortal>[0]>&Pick<Parameters<typeof ReceivePortal>[0],'mode'|'payload'|'value'|'description'>)=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} {...o}/></Wallet>;
 
@@ -156,6 +158,7 @@ export const STATES:GalleryState[]=[
  {id:'settings-menu-saved',group:'settings',render:()=>settings(null,undefined,{unsaved:false,saved:true})},
  {id:'settings-menu-native',group:'settings',render:()=>settings(null,undefined,{native:true,unsaved:false})},
  {id:'settings-contacts',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={contacts} recents={recents} recentsOn onChange={noop}/>)},
+ {id:'settings-contacts-delete-confirm',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={contacts} recents={recents} recentsOn onChange={noop}/>),play:[press('.stock-contacts button','Delete')]},
  {id:'settings-contacts-empty',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={[]} recents={[]} recentsOn={false} onChange={noop}/>)},
  {id:'settings-network',group:'settings',render:()=>settings('network',<p className="stock-muted">{T.networkNote}</p>)},
 
@@ -183,6 +186,7 @@ export const STATES:GalleryState[]=[
  {id:'status-sync-error',group:'status',render:()=><Wallet home={<><Balance privateReady={false} error={OFFLINE_TEXT} onRetry={noop}/><Recent error={OFFLINE_TEXT}/></>}/>},
  {id:'status-activity-reading',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read={false} error="" onRetry={noop}/></Wallet>},
  {id:'status-activity-empty',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error="" onRetry={noop}/><button type="button" className="stock-primary">{T.firstPayment}</button></Wallet>},
+ {id:'status-activity-rows',group:'status',render:()=><Wallet tab="activity" sheet><ul>{row('send','Private payment','−25,000 sats','out')}{row('send',`Private payment · ${LONG_NAME}`,'−1,250,000 sats','out')}</ul></Wallet>},
  {id:'status-activity-error',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error={OFFLINE_TEXT} onRetry={noop}/></Wallet>},
  {id:'status-balance-notice',group:'status',render:()=><Wallet home={<><Balance sats="2,099,999,997,690,000"/><Recent/></>} notice={<WalletBalanceNotice notice={{id:'n1',text:'+2,099,999,997,690,000 sats',detail:'Lightning payment',received:true,more:2}} onDismiss={noop}/>}/>},
  {id:'status-balance-notice-masked',group:'status',render:()=><Wallet notice={<WalletBalanceNotice notice={{id:'n2',text:'+50,000 sats',detail:'',received:true,more:0}} masked onDismiss={noop}/>}/>},
