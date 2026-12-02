@@ -181,7 +181,7 @@ test('the pending banner offers to stop waiting only when a shielding past its g
  assert.match(handler,/nativeHost\?forceReleaseNativeJournal\(POOL_ORIGIN\):PRIVATE!\.journal\.forceRelease\(PRIVATE!\.poolOrigin\)/,'both paths release through the journal, never the component');
  assert.doesNotMatch(handler,/settledNullifiers/,'a payment is never released by hand, whatever the wallet would say');
  assert.match(handler,/setTick/,'the banner is recomputed from the journal, not assumed');
- assert.match(handler,/setReleaseNote\(releaseLine\(nativeHost\?forceReleaseNativeJournal/);
+ assert.match(handler,/setReleaseNote\(releaseLine\(nativeHost\?forceReleaseNativeJournal[^\n]*\)\)\);setReleasable\(0\);/,'what it freed is gone, so "Stop waiting" does not come back until the next check counts again');
 });
 
 test('a release says what changed for the money, in the wallet\'s words',()=>{

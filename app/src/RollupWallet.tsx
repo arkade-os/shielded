@@ -570,7 +570,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const releaseReserved=()=>{
   setConfirmRelease(false);
   try{
-   setReleaseNote(releaseLine(nativeHost?forceReleaseNativeJournal(POOL_ORIGIN):PRIVATE!.journal.forceRelease(PRIVATE!.poolOrigin)));
+   setReleaseNote(releaseLine(nativeHost?forceReleaseNativeJournal(POOL_ORIGIN):PRIVATE!.journal.forceRelease(PRIVATE!.poolOrigin)));setReleasable(0);
    setTick(t=>t+1);
   }catch(error){setReleaseError(errorText(error));}
  };
