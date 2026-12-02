@@ -720,7 +720,7 @@ export class ShieldedWallet extends Wallet {
     if(direct&&read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){
      const at=Date.now();if(offered||!(asked-endedAt.get(read)!>NATIVE_GRACE_MS&&at-sentAt.get(read)!<TRACKED_MS-NATIVE_GRACE_MS))return {status:'pending'} as T;
      // A lost record can 404 a spend that landed, and a signed deposit can land without one; only the account at the pool's count proves it did not.
-     if(!await this.refreshPoolStatus().then(()=>true,()=>false))return {status:'pending'} as T;if(this.pool.status.pool?.batches!==this.account.batchCount)await this.sync().catch(()=>{});
+     if(!await this.refreshPoolStatus().then(()=>true,()=>false))return {status:'pending'} as T;if(this.pool.status.pool?.batches!==this.account.batchCount)await this.sync().catch(()=>{});this.assertOpen();
      const nullifiers=spent.get(read)!,landed=this.settledNullifiers(nullifiers);
      return (landed===undefined?{status:'pending'}:landed?this.landedSpend(nullifiers)!:{status:'dropped',reason:'The pool never received this, so nothing was sent.'}) as T;
     }
