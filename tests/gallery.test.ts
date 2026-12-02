@@ -156,3 +156,9 @@ test('the production build emits no gallery file and bundles no gallery module',
  assert.ok(modules.includes('app/src/RollupWallet.tsx'));
  assert.deepEqual(modules.filter(id=>GALLERY.test(id)||/gallery/i.test(id)),[]);
 });
+
+test('the gallery itself builds, with its page and its own stylesheet',async()=>{
+ const result=await build({configFile:'app/vite.gallery.config.ts',logLevel:'silent',build:{write:false,emptyOutDir:false}});
+ const names=(Array.isArray(result)?result:[result]).flatMap(bundle=>'output' in bundle?bundle.output:[]).map(item=>item.fileName);
+ assert.ok(names.includes('gallery.html')&&names.some(name=>/^assets\/gallery-.*\.css$/.test(name)),names.join(' '));
+});
