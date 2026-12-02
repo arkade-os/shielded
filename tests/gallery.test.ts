@@ -10,7 +10,7 @@ import {build} from 'vite';
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const narrow=(query:string)=>({matches:query==='(max-width:760px)',media:query,addEventListener(){},removeEventListener(){}});
 Object.assign(globalThis,{matchMedia:narrow});
-const {COPIED,STATES}=await import('../app/gallery/states.tsx');
+const {COPIED,MARKUP,STATES}=await import('../app/gallery/states.tsx');
 
 // id, then a phrase the component itself renders for that state; a state with a play step names what is on screen before it.
 const EXPECTED:[string,...string[]][]=[
@@ -36,6 +36,7 @@ const EXPECTED:[string,...string[]][]=[
  ['onboarding-native-pending-setup','Finish passkey setup'],
  ['onboarding-native-unlock','Use this phone’s fingerprint or PIN to open this wallet.'],
  ['onboarding-native-lost','The native wallet secret is unavailable.'],
+ ['onboarding-native-lost-replace','Restore with recovery phrase'],
  ['onboarding-native-lost-erase','Erase this device’s wallet data'],
  ['backup-card','Save your recovery phrase'],
  ['backup-card-device-only','This passkey is saved only on this device.'],
@@ -50,7 +51,9 @@ const EXPECTED:[string,...string[]][]=[
  ['settings-menu-saved','Your recovery phrase is backed up.'],
  ['settings-menu-native','Remove this wallet from this device'],
  ['settings-contacts','Remember recent payees'],
+ ['settings-contacts-delete-confirm','Delete'],
  ['settings-contacts-empty','No contacts yet.'],
+ ['settings-viewing','Show full viewing key'],
  ['settings-network','The proving keys come from a small testnet ceremony'],
  ['send-review-private','Private payment'],
  ['send-review-lightning','Coffee and a pastry at the corner shop'],
@@ -67,6 +70,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-result-not-sent','Not sent'],
  ['send-result-unknown-own','The request went out and no answer came back, so it may have run.'],
  ['send-result-unknown-other','The wallet could not confirm what happened to this payment.'],
+ ['send-compose-amount','Max','Amount (sats)','Combine notes'],
  ['status-soundbar-active','Step 2 of 3'],
  ['status-soundbar-done','Done'],
  ['status-soundbar-failed','Can’t reach the wallet’s servers.'],
@@ -75,6 +79,8 @@ const EXPECTED:[string,...string[]][]=[
  ['status-sync-error','Retry connection'],
  ['status-activity-reading','Reading your activity…'],
  ['status-activity-empty','No activity yet.'],
+ ['status-activity-rows','Private payment · Alexandra Konstantinopoulou-Vanderbilt'],
+ ['status-activity-rows-long-amount','+1,234,567,890.12345678 LONGTICKER12 · Unverified','Arkade funding · Alexandra Konstantinopoulou-Vanderbilt'],
  ['status-activity-error','Retry'],
  ['status-balance-notice','and 2 more'],
  ['status-balance-notice-masked','Received •••'],
@@ -85,16 +91,20 @@ const EXPECTED:[string,...string[]][]=[
  ['status-passkey-fallback-android','this phone’s fingerprint or PIN'],
  ['status-lightning-recovery','Check onchain recovery'],
  ['status-lightning-recovery-quote','Check onchain recovery'],
+ ['status-notices','Release reserved shields','No shield was released.','Dismiss'],
+ ['status-claim-links','Your claim links','Take back'],
  ['tx-sent-loading','Loading…'],
  ['tx-received','Commitment transaction'],
  ['tx-pending','Bitcoin transaction'],
  ['tx-reveal','Reveal link'],
+ ['tx-native-explorer','Open in explorer ↗'],
  ['tx-error','Arkade transaction'],
  ['contacts-picker','Bo · tark1qqellv77udfmr20…'],
  ['contacts-save-offer','as a contact?'],
  ['receive-unified','Any Lightning wallet can pay this address.'],
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
+ ['receive-arkade-details','Renew expiring sats','Shield again'],
  ['receive-loading','Preparing your shielded address…'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
@@ -108,6 +118,20 @@ test('the gallery\'s state ids are this list, unique and in this order',()=>{
 test('every state renders from its fixture alone and shows its own words',()=>{
  const missing=EXPECTED.filter(([id,...phrases])=>{const shown=text(renderToStaticMarkup(createElement(Fragment,null,STATES.find(candidate=>candidate.id===id)!.render())));return !phrases.every(phrase=>shown.includes(phrase));});
  assert.deepEqual(missing,[]);
+});
+
+test('every opening tag the gallery\'s page wrapper copies still stands in RollupWallet.tsx, once',()=>{
+ const wallet=readFileSync('app/src/RollupWallet.tsx','utf8');
+ assert.ok(MARKUP.length>=20);
+ for(const pin of MARKUP)assert.equal(wallet.split(pin).length,2,pin);
+});
+
+test('the gallery drops exactly the app\'s entry-bound plugins, by names the app config really has',async()=>{
+ const [{default:app},{default:gallery,DROPPED,pluginNames}]=await Promise.all([import('../app/vite.config.ts'),import('../app/vite.gallery.config.ts')]);
+ const own=pluginNames(app.plugins),kept=pluginNames(gallery.plugins);
+ for(const name of DROPPED)assert.ok(own.includes(name),`app/vite.config.ts has no plugin named ${name}`);
+ assert.deepEqual(kept.filter(name=>DROPPED.includes(name)),[]);
+ assert.deepEqual(kept,own.filter(name=>!DROPPED.includes(name)),'everything else is the app\'s own config');
 });
 
 test('every literal the gallery copies is still in the file it was copied from',()=>{
