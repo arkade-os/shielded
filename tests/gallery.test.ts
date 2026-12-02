@@ -68,7 +68,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-link-review','Whoever opens the link first'],
  ['send-result-sent','To Alexandra Konstantinopoulou-Vanderbilt'],
  ['send-result-not-sent','Not sent'],
- ['send-result-unknown-own','The request went out and no answer came back, so it may have run.'],
+ ['send-result-unknown-own','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'],
  ['send-result-unknown-other','The wallet could not confirm what happened to this payment.'],
  ['send-compose-amount','Max','Amount (sats)','Combine notes'],
  ['status-soundbar-active','Step 2 of 3'],

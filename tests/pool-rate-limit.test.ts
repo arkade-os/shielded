@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
 import {test,type TestContext} from 'node:test';
-import {poolApiOf,rollupApi,waitForSpend,type SpendStatus} from '../src/shielded/pool.ts';
+import {readFileSync} from 'node:fs';
+import {POOL_NOT_ADMITTING,poolApiOf,rejected,rollupApi,waitForSpend,type SpendStatus} from '../src/shielded/pool.ts';
 import {PRIVATE_SPEND_POLL_MS,PRIVATE_VERDICT_EVERY,markPrivateFetch,markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 
@@ -292,7 +293,8 @@ test('status outages retain the original polling deadline and never imply the sp
  const fetcher=(async()=>{reads++;return new Response('unavailable',{status:503});}) as typeof fetch;
  const pending=outcome(waitForSpend('a',async()=>{},poolApiOf('https://status-deadline.test',fetcher),1000,4500));
  await flush();for(let i=0;i<6;i++){t.mock.timers.tick(1000);await flush();}
- assert.match((await pending).error?.message??'',/did not settle in time; the pool may still include it/);assert.equal(reads,5);
+ const {error}=await pending;
+ assert.match(error?.message??'',/^The pool has not confirmed this yet\. It may still go through: check Activity before you try again\.$/);assert.equal(reads,5);assert.equal(rejected(error,'outcome-unknown'),true);
 });
 
 test('a spend watched by its nullifier returns on the account, asking the pool for no spend id',async t=>{
@@ -336,4 +338,72 @@ test('a direct spend keeps its one-second poll and its backoff',async t=>{
  const delays=paced(t);let reads=0;
  const final=await waitForSpend('a',async()=>{},(async()=>++reads>6?{status:'included'}:{status:'pending'}) as never);
  assert.equal(final.status,'included');assert.equal(reads,7);assert.deepEqual(delays,[1000,2000,4000,5000,5000,5000]);
+});
+
+test('a thrown write is marked lost only when an earlier attempt of it got no readable answer',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ const refusal=()=>Response.json({error:'definitive refusal'},{status:400}),limit=()=>Response.json({error:'Too many requests from this address; try again in a minute.',code:'admission-rate-limit'},{status:429,headers:{'Retry-After':'1'}}),gone=()=>undefined;
+ const cases:[string,string,unknown,(()=>Response|undefined)[],true|undefined][]=[
+  ['lost, then refused','/spends',{},[gone,refusal],true],['502, then refused','/spends',{},[()=>new Response('',{status:502}),refusal],true],
+  ['refused at once','/spends',{},[refusal],undefined],['rate-limited throughout','/spends',{},Array(5).fill(limit),undefined],
+  ['lost four times, then rate-limited','/spends',{},[gone,gone,gone,gone,limit],true],['a read lost, then refused','/spends/ab',undefined,[gone,refusal],undefined]];
+ for(const [name,path,body,answers,lost] of cases){
+  let n=0;
+  const fetcher=(async()=>{const answer=answers[n++]!();if(!answer)throw new TypeError('Failed to fetch');return answer;}) as typeof fetch;
+  const pending=outcome(rollupApi(path,body,fetcher,1000,`https://lost-mark-${name.replace(/\W+/g,'-')}.test`));
+  let done=false;void pending.then(()=>{done=true;});
+  for(let i=0;!done;i++){assert.ok(i<100,name);await flush();t.mock.timers.tick(1000);}
+  const {error}=await pending;
+  assert.ok(error instanceof Error,name);assert.deepEqual([n,(error as {lost?:boolean}).lost],[answers.length,lost],name);
+ }
+});
+
+test("a write's 5xx marks a lost copy unless it is one of the pool's own not-admitting 503s, whose words reach the caller",async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ const BUSY='The pool is busy checking other spends; try again in a moment.',json=(error:string,status=503)=>()=>Response.json({error},{status}),refusal=json('definitive refusal',400),gone=()=>undefined;
+ const html=()=>new Response('<html>Service Unavailable</html>',{status:503,headers:{'content-type':'text/html'}});
+ const cases:[string,(()=>Response|undefined)[],true|undefined,string,number|undefined,boolean?][]=[
+  ['busy, then refused',[json(BUSY),refusal],undefined,'definitive refusal',400],['starting, then refused',[json('The rollup pool is starting.'),refusal],undefined,'definitive refusal',400],
+  ['not open, then refused',[json('The rollup pool is not open yet; read /api/rollup/status.'),refusal],undefined,'definitive refusal',400],
+  ['an HTML 503, then refused',[html,refusal],true,'definitive refusal',400],['another JSON 503, then refused',[json('Something else.'),refusal],true,'definitive refusal',400],
+  ['a 500 in the busy words, then refused',[json(BUSY,500),refusal],true,'definitive refusal',400],
+  ['busy throughout',Array(5).fill(json(BUSY)),undefined,BUSY,503],['lost, then busy',[gone,json(BUSY),json(BUSY),json(BUSY),json(BUSY)],true,BUSY,503],
+  ['a private write answered busy',[json(BUSY)],undefined,'The pool did not answer (503).',503,true]];
+ for(const [name,answers,lost,message,status,priv] of cases){
+  let n=0;
+  const raw=(async()=>{const answer=answers[n++]!();if(!answer)throw new TypeError('Failed to fetch');return answer;}) as typeof fetch;
+  const pending=outcome(rollupApi('/spends',{},priv?markPrivateFetch(raw):raw,1000,`https://not-admitting-${name.replace(/\W+/g,'-')}.test`));
+  let done=false;void pending.then(()=>{done=true;});
+  for(let i=0;!done;i++){assert.ok(i<100,name);await flush();t.mock.timers.tick(1000);}
+  const {error}=await pending as {error:{lost?:boolean;message:string;status?:number}};assert.ok(error,name);
+  assert.deepEqual([n,error.lost,error.message,error.status],[answers.length,lost,message,status],name);
+ }
+});
+
+test('every not-admitting 503 the wallet trusts is one the pool sends in those words',()=>{
+ const http=readFileSync(new URL('../src/rollup/http.ts',import.meta.url),'utf8');
+ for(const error of POOL_NOT_ADMITTING)assert.ok(http.includes(`res.status(503).json({error:'${error}'})`),error);
+});
+
+test('a write whose answer body never ends is read as unreadable once its headers are 15 s old, and the body is cancelled',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ let cancelled=0;
+ const stalled=(status:number)=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('{"error":"The pool is busy'));},cancel(){cancelled++;}}),{status,headers:{'content-type':'application/json'}});
+ const run=async<T,>(promise:Promise<T>)=>{const pending=outcome(promise);let done=false;void pending.then(()=>{done=true;});for(let i=0;!done;i++){assert.ok(i<200,'the read never ended');await flush();t.mock.timers.tick(1000);}return pending;};
+ let n=0;
+ const busy=await run(rollupApi('/spends',{},(async()=>{n++;return stalled(503);}) as typeof fetch,1000,'https://stalled-503.test'));
+ assert.ok(busy.error instanceof Error);
+ assert.deepEqual([n,cancelled,(busy.error as {lost?:boolean}).lost,busy.error.message],[5,5,true,'The pool did not answer (503).']);
+ const admitted=await run(rollupApi('/spends',{},(async()=>stalled(202)) as typeof fetch,1000,'https://stalled-202.test'));
+ assert.deepEqual([admitted.value,admitted.error,cancelled],[{},undefined,6]);
+});
+
+test('a write whose answer body is complete JSON but never closes is still unreadable after 15 s, not a recognised refusal',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ const open=()=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('{"error":"The rollup pool is starting."}'));}}),{status:503,headers:{'content-type':'application/json'}});
+ let n=0;const pending=outcome(rollupApi('/spends',{},(async()=>{n++;return open();}) as typeof fetch,1000,'https://unclosed-503.test'));
+ let done=false;void pending.then(()=>{done=true;});
+ for(let i=0;!done;i++){assert.ok(i<200,'the read never ended');await flush();t.mock.timers.tick(1000);}
+ const {error}=await pending as {error:{lost?:boolean;message:string;status?:number}};assert.ok(error);
+ assert.deepEqual([n,error.lost,error.message,error.status],[5,true,'The pool did not answer (503).',503]);
 });

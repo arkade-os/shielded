@@ -172,7 +172,7 @@ test('waiting on a spend gives up at its deadline, so a stalled batch cannot hol
  t.mock.timers.enable({apis:['Date']});
  let polls=0;
  const api=(async()=>{polls++;t.mock.timers.tick(15);return {status:'pending'};}) as never;
- await assert.rejects(waitForSpend('ab',async()=>{},api,1,20),/did not settle/);
+ await assert.rejects(waitForSpend('ab',async()=>{},api,1,20),/has not confirmed this yet/);
  assert.equal(polls,2);
 });
 

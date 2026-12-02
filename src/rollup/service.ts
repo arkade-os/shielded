@@ -61,7 +61,7 @@ export type RollupStatusBatch={batch:number;at:number;rotated?:boolean}&RollupTi
 export interface RollupStatus {
  version:1;phase:RollupPhase;message:string;minimumFundingSats:number;fundingAddress?:string;fundingSats?:number;
  pool?:{token:string;operator:string;notice?:string;address:string;script:string;batches:number;root:string;head:{txid:string;vout:number;value:number};pending:number;padding:number;lastBatch?:RollupStatusBatch;reserves:Record<string,string>;maxReserves:number;depositFee?:DepositFee;
-  epoch?:number;epochLen?:number;batchesInEpoch?:number;prevNoteRoot?:string;erCount?:number;rsCount?:number;nullifiers?:number;heapBytes?:number};
+  epoch?:number;epochLen?:number;batchesInEpoch?:number;prevNoteRoot?:string;erCount?:number;rsCount?:number;nullifiers?:number;heapBytes?:number;instance?:string};
  network?:StockNetworkInfo;
  proving?:Record<'spend'|'join'|'batch'|'batchJoin',{wasm:string;zkey:string}>&{batchRecover?:{wasm:string;zkey:string}};
 }
@@ -208,7 +208,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   return manifest;
  }
  let live:{operator:RollupEpochOperator;network:StockNetworkInfo;genesis:Genesis;address:string;pool:ReturnType<typeof rollupEpochPoolTree>;leaves:RollupEpochLeaves;indexer:Pick<RestIndexerProvider,'getVtxos'|'getVirtualTxs'>}|undefined;
- let stopped=false,kick=()=>{};
+ // This opening's marker, drawn once restore() is done: within one opening the tracked ids are complete for an hour, so its 404 is a wallet's proof of never admitted.
+ let stopped=false,kick=()=>{},instance:string|undefined;
  /** Set once the batch loop runs: a follow rewrites the head too, so it takes the same turn renewal and listing adoption do. */
  let follow:<T>(work:()=>Promise<T>)=>Promise<T>=work=>work();
  // The transaction last seen spending the head, and when: a follow's landing time when the indexer gives none, so the operator's own-batch grace still runs out.
@@ -223,10 +224,18 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  // In memory only: after a restart it is absent until this process publishes a batch.
  let lastBatch:RollupStatusBatch|undefined;
  const sessions=new Map<string,Session>(),tracked=new Map<string,RollupSpendStatus&{nullifier:string;statement?:string;from?:number;at:number}>(),store=openSpendStore(join(o.directory,'spends'));
+ // The spend is tracked in memory by now, so a failed write must neither refuse it nor stop a landing, a drop or a restart that settles it.
+ // A record stuck on a failing volume is retried every tick, so each warning is logged once per spend.
+ // When an id entered this opening's table, on the monotonic clock: a stepped wall clock must not make the table forget early.
+ const entered=new Map<string,number>(),admitting=new Map<string,symbol>(),warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
+ const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){warn(record.id,'save-'+record.status,`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
+ const removeRecord=(id:string)=>{try{store.remove(id);return true;}catch(error){warn(id,'remove',`warning: the record of spend ${id} could not be removed (${(error as Error).message}).`);return false;}};
  /** Moves a tracked spend to a new status, on disk too, so a restart neither forgets nor re-runs it. The slot and the batch count it was admitted at ride along: a settled record keeps no spend body to read them back from. */
  const settle=(id:string,patch:Partial<RollupSpendStatus>)=>{
-  const t=tracked.get(id);if(!t)return;Object.assign(t,patch);
-  store.save({id,status:t.status==='signing'?'pending':t.status,nullifier:t.nullifier,...(t.statement?{statement:t.statement}:{}),...(t.from!==undefined?{from:t.from}:{}),at:t.at,...(t.batch!==undefined?{batch:t.batch}:{}),...(t.txid?{txid:t.txid}:{}),...(t.reason?{reason:t.reason}:{})});
+  const t=tracked.get(id);if(!t)return;const n={...t,...patch};
+  // A drop a restart could revive from the stale pending record is served only once that record is gone.
+  if(!saveRecord({id,status:n.status==='signing'?'pending':n.status,nullifier:n.nullifier,...(n.statement?{statement:n.statement}:{}),...(n.from!==undefined?{from:n.from}:{}),at:n.at,...(n.batch!==undefined?{batch:n.batch}:{}),...(n.txid?{txid:n.txid}:{}),...(n.reason?{reason:n.reason}:{})})&&n.status==='dropped'&&!removeRecord(id)){warn(id,'pending',`warning: spend ${id} stays pending: neither its drop nor the removal of its record was written, so a restart could re-admit it.`);return;}
+  Object.assign(t,patch);
  };
  /** The accepted batch whose record carries this very slot, newest first down to the batch count the spend was admitted at, since no batch below that can hold it. A walk the cap cuts short proves nothing either way. */
  const carriedBy=(statement:string,from:number):{batch:number;txid?:string}|'unproven'|undefined=>{
@@ -254,14 +263,21 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  /** Re-admits spends that were waiting when the service stopped, oldest first so groups keep the order their id commits to. */
  async function restore(operator:RollupEpochOperator){
   for(const record of store.load()){
-   if(Date.now()-record.at>3600_000){store.remove(record.id);continue;}
+   // A pool closed while it restores leaves the rest to the next opening, which owns the directory now.
+   if(stopped)return;
+   if(Date.now()-record.at>3600_000){removeRecord(record.id);continue;}
+   try{
+   BigInt(record.nullifier);
    const statement=record.statement??record.spend?.publics[0];
    const entry={status:record.status,nullifier:record.nullifier,...(statement?{statement}:{}),...(record.from!==undefined?{from:record.from}:{}),at:record.at,...(record.batch!==undefined?{batch:record.batch}:{}),...(record.txid?{txid:record.txid}:{}),...(record.reason?{reason:record.reason}:{})};
-   tracked.set(record.id,entry);
+   tracked.set(record.id,entry);entered.set(record.id,performance.now());
+   // A landing whose correction to included could not be written is read back from the batches, as included() does.
+   if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){const carried=carriedBy(entry.statement,entry.from);if(carried&&carried!=='unproven'){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
    if(record.status!=='pending'||!record.spend)continue;
    if(landed(operator.state,BigInt(record.nullifier))){settleLanded(record.id,entry);continue;}
    try{const {spend}=record,coin=spend.coin?await resolveCoin(spend.coin):undefined;await operator.submit({...decodeEpochSpend(spend as EncodedEpochSpend),...(coin?{coin}:{})});}
-   catch(error){settle(record.id,{status:'dropped',reason:'It could not be re-admitted after the pool restarted: '+(error as Error).message});}
+   catch(error){if(!stopped)settle(record.id,{status:'dropped',reason:'It could not be re-admitted after the pool restarted: '+(error as Error).message});}
+   }catch(error){tracked.delete(record.id);entered.delete(record.id);warn(record.id,'restore',`warning: the record of spend ${record.id} could not be restored (${(error as Error).message}); it is skipped and left on disk.`);}
   }
  }
 
@@ -342,7 +358,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    onDrop,verify,...(fee?{depositFee:fee.operator}:{})});
   const address=new ArkAddress(hex.decode(network.serverKey),pool.tree.pkScript.subarray(2),'tark').encode();
   live={operator,network,genesis:saved,address,pool,leaves,indexer};
-  await restore(operator);
+  await restore(operator);if(stopped)return;instance=randomBytes(8).toString('hex');
   status={...status,phase:'ready',message:'The rollup pool is open.',fundingAddress};
   run({spend:prover('epoch-spend'),join:prover('epoch-join')});
  }
@@ -360,7 +376,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
      if(landed(operator.state,BigInt(t.nullifier)))settleLanded(id,t);
      else settle(id,{status:'dropped',reason:'The operator dropped this spend before it reached a batch; build it again.'});
     }
-    if(Date.now()-t.at>3600_000){tracked.delete(id);store.remove(id);}
+    const since=entered.get(id);if(since!==undefined&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
@@ -467,7 +483,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const {operator,genesis,address,network,pool}=live,view=operator.status(),{archive}=view,{state}=operator;
    return {...status,network,pool:{token:genesis.token,operator:hex.encode(schnorr.getPublicKey(operatorSecret)),...noticeOf(),address,script:hex.encode(pool.tree.pkScript),batches:archive.batches,root:String(view.acceptedRoot),head:{txid:archive.head.txid,vout:archive.head.vout,value:archive.head.value},pending:operator.pending(),padding:operator.padding(),...(lastBatch?{lastBatch}:{}),
     reserves:Object.fromEntries(Object.entries(archive.reserves).map(([assetId,reserve])=>[assetId,reserve.amount])),maxReserves:MAX_RESERVES,...(fee?{depositFee:fee.advertised}:{}),
-    ...epochFieldsOf(state.epochLen,archive.batches,view)}};
+    ...epochFieldsOf(state.epochLen,archive.batches,view),...(instance?{instance}:{})}};
   },
   /** Advances setup by one step; once ready, the batch, padding and renewal loops run on their own. */
   step:async()=>{
@@ -487,7 +503,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     log(status.message);
    }
   },
-  ready:()=>!!live,
+  ready:()=>!!live&&instance!==undefined&&!stopped,
+  instance:()=>instance,
   // The batch key is published too, so anyone can prove a batch, and the pool keeps moving, if this operator stops.
   keyFile:(name:string)=>manifest?rollupKeyPath(keys,name):undefined,
   archiveEpochs,
@@ -551,17 +568,19 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const result=await follow(()=>operator.follow({...followed,slots}));if(spender?.txid===txid)spender=undefined;included(result.batch,result.txid);return result;
   },
   submit:async(spend:Omit<RollupEpochSpend,'receivedAt'>,coin?:CoinRef)=>{
-   if(!live)throw new Error('The rollup pool is not open yet.');
+   if(!live||instance===undefined||stopped)throw new Error('The rollup pool is not open yet.');
    if(tracked.has(spend.id))throw new Error('Duplicate rollup spend id.');
-   const from=live.operator.status().archive.batches;
-   await live.operator.submit(spend);kick();
+   const from=live.operator.status().archive.batches,mark=Symbol();if(!admitting.has(spend.id))admitting.set(spend.id,mark);
+   // The operator queues an id before it checks the proof, so until it is tracked the id must read pending, not unknown; only the copy that set the mark clears it.
+   try{await live.operator.submit(spend);}catch(error){if(admitting.get(spend.id)===mark)admitting.delete(spend.id);throw error;}
+   kick();
    const record={status:'pending' as const,nullifier:String(spend.slot.nullifiers[0]),statement:String(spend.publics[0]),from,at:Date.now()};
-   tracked.set(spend.id,record);store.save({id:spend.id,...record,spend:encodeEpochSpend(spend,coin)});
+   tracked.set(spend.id,record);if(admitting.get(spend.id)===mark)admitting.delete(spend.id);entered.set(spend.id,performance.now());saveRecord({id:spend.id,...record,spend:encodeEpochSpend(spend,coin)});
   },
   spend:(id:string):RollupSpendStatus|undefined=>{
    const s=sessions.get(id),t=tracked.get(id);
    if(s&&!s.signed)return {status:'signing',arkTx:s.arkTx,checkpoint:s.checkpoints[s.vin]!,checkpoints:s.checkpoints,vin:s.vin};
-   if(!t)return undefined;
+   if(!t)return admitting.has(id)?{status:'pending'}:undefined;
    const {nullifier:_n,statement:_s,from:_f,at:_a,...rest}=t;return rest;
   },
   sign:(id:string,signed:{arkTx:string;checkpoint:string})=>{
@@ -571,7 +590,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    if(!same(signed.arkTx,s.arkTx)||!same(signed.checkpoint,s.checkpoints[s.vin]!))throw new Error('The signed transactions are not this batch.');
    s.signed=signed;
   },
-  close:()=>{stopped=true;for(const t of timers)clearTimeout(t);setup?.kill();live?.operator.close();},
+  close:()=>{stopped=true;instance=undefined;for(const t of timers)clearTimeout(t);setup?.kill();live?.operator.close();},
  };
 }
 export type RollupService=Awaited<ReturnType<typeof openRollupService>>;

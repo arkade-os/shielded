@@ -24,12 +24,13 @@ import type {ExitPayout,PrivateLightningService} from './lightning-wallet.ts';
 import type {LightningRepository} from './lightning-repository.ts';
 import {lightningRails} from './lightning.ts';
 import {feeRefused,sameLightningSpendRequest,submitLightningSpend,validateLightningSpend,type LightningSpendRecord,type LightningSpendStore} from './lightning-spend.ts';
-import {DUST,depositFeeFor,pickNote,planFeeOf,poolApiOf,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
+import {DUST,POOL_NOT_ADMITTING,depositFeeFor,pickNote,planFeeOf,poolApiOf,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
 import {SHIELDED_PRIORITY,poolFundedExit,shieldedRail,shieldedWithdrawRail,unshieldedAssetRail} from './rails.ts';
 import type {SentRecord,ShieldedNoteRepository,ShieldedSnapshot} from './repository.ts';
 import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './submit.ts';
 import {PRIVATE_SUBMIT_JITTER_MS,cacheVtxoSync,isPrivatePoolApi,isSealedFetch,markPrivatePoolApi,markPrivatePoolPage,privateInterval,privatePoolPage} from './network-privacy.ts';
 import type {SyncProgressObserver} from './sync-progress.ts';
+import {NATIVE_GRACE_MS,REFUSED_BODY,REFUSED_CODES,TRACKED_MS} from '../native/mutations.ts';
 export type {ShieldedSyncProgress,SyncProgressObserver} from './sync-progress.ts';
 
 export interface ShieldedPoolConfig {origin:string;status:RollupPoolStatus}
@@ -133,6 +134,9 @@ class ReservationFailure extends Error {
  constructor(error:unknown,readonly release:boolean){super(reasonOf(error),{cause:error});}
 }
 const canRelease=(error:unknown)=>!(error instanceof ReservationFailure)||error.release;
+// The journal's own refusal lists; double-spend is not one, since another pending spend still holds that note.
+const refusedBeforeAdmission=(error:unknown)=>{const e=error as {status?:unknown;code?:unknown;message?:unknown}|undefined;return e?.status===400&&(e.code===undefined?REFUSED_BODY.has(String(e.message)):REFUSED_CODES.has(String(e.code)))||e?.status===429&&e.code==='admission-rate-limit';};
+const uncertainAnswer=(error:unknown)=>{const e=error as {transient?:unknown;status?:unknown;message?:unknown}|undefined;return e?.transient===true||e?.status===400&&e.message==='Duplicate rollup spend id.';};
 
 export class ShieldedWallet extends Wallet {
  pool!:ShieldedPoolConfig;
@@ -142,6 +146,8 @@ export class ShieldedWallet extends Wallet {
  account!:EpochAccount;
  self!:RollupRecipient;
  // Unchecked notes may anchor on a stale or drifted root, so nothing is built from them until tick() checks the wallet.
+ /** Notes of a landed spend whose sync failed: the next sync that succeeds frees them, as hold() would have. */
+ private heldUntilSync?:Set<bigint>;
  readonly notes=new NoteReservation(async()=>{if(this.offline)throw new Error(this.repositoryError??'The pool has not checked this wallet yet.');await this.restoreLightningSpends();});
  repository?:ShieldedNoteRepository;
  /** Set by the page once the wallet exists (the client needs it); adds the Lightning rails, and is disposed first. */
@@ -450,8 +456,11 @@ export class ShieldedWallet extends Wallet {
  /** Offline, only tick()'s checked load() moves the account, so a first-run open never replays from batch 0. */
  async sync():Promise<number>{
   if(this.offline)return 0;
-  const applied=await epochCatchUp(this.account,this.api,(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),()=>this.save(),()=>this.openLinkNullifiers(),this.onSyncProgress);
-  if(applied)this.changed();
+  // Only a sync begun after a hold was left can have seen its spend land; each held note is this one sync's, so an overlapping one cannot free a note reserved again since.
+  const due=[...this.heldUntilSync??[]];this.heldUntilSync?.clear();
+  const applied=await epochCatchUp(this.account,this.api,(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),()=>this.save(),()=>this.openLinkNullifiers(),this.onSyncProgress).catch((error:unknown)=>{for(const n of due)this.heldUntilSync!.add(n);throw error;});
+  if(due.length)this.notes.release(due);
+  if(applied||due.length)this.changed();
   return applied;
  }
  /** A pull's sync: in private mode the status read decides first, as in tick(), so an unchanged head skips the epoch re-read. */
@@ -692,12 +701,38 @@ export class ShieldedWallet extends Wallet {
  /** Every held note of `assets` but `mine`, as an in-flight set: a rebuild can then choose only the notes its action already holds. */
  private others(mine:readonly bigint[],assets:readonly bigint[]){return new Set(assets.flatMap(asset=>this.account.notes(asset)).map(n=>n.nullifier).filter(nf=>!mine.includes(nf)));}
  private async submit(members:SubmitMember[],step:(n:number)=>void,deadlineMs=30*60_000,rebuild?:(cause:unknown)=>Promise<SubmitMember[]>){
-  const unresolved=new Set<string>();
+  const unresolved=new Set<string>(),sentAt=new Map<string,number[]>(),endedAt=new Map<string,number[]>(),statementOf=new Map<string,bigint>(),direct=!isPrivatePoolApi(this.api);let offered=false;
+  // Read once, before the first POST: a status read later in this submit may come from an opening that never saw it.
+  const opening=this.pool.status.phase==='ready'?this.pool.status.pool?.instance:undefined;
   const api:PoolApi=async<T,>(path:string,body?:unknown)=>{
-   const id=path==='/spends'?(body as {id:string}).id:undefined;
-   if(id!==undefined){this.assertOpen();unresolved.add(id);}
+   const id=path==='/spends'?(body as {id:string}).id:undefined,read=body===undefined&&path.startsWith('/spends/')?path.slice('/spends/'.length):undefined;
+   // The wall clock can be stepped and a monotonic one stand still while the device sleeps, so the 404 rule needs both to agree.
+   const now=()=>[Date.now(),performance.now()],asked=now();if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,asked);const statement=(body as {publics?:string[]}).publics?.[0];if(statement!==undefined)statementOf.set(id,BigInt(statement));}
+   const signing=body!==undefined&&/^\/spends\/[^/]+\/sign$/.test(path);if(signing)offered=true;
    // The pool refuses a stale anchor before admitting the spend, so it holds nothing; a fee refusal comes on a unit's last member and drops the whole unit.
-   const result=await this.api<T>(path,body).catch((error:unknown)=>{if(id!==undefined&&rejected(error,'stale-anchor'))unresolved.delete(id);if(id!==undefined&&rejected(error,'fee-missing'))unresolved.clear();throw error;});
+   const result=await this.api<T>(path,body).finally(()=>{if(id!==undefined)endedAt.set(id,now());}).catch(async(error:unknown)=>{
+    if(id!==undefined){
+     const lost=(error as {lost?:unknown})?.lost===true,settled=!lost&&(rejected(error,'unavailable')||rejected(error,'too-large')||refusedBeforeAdmission(error)||direct&&(error as {status?:unknown})?.status===503&&POOL_NOT_ADMITTING.has((error as Error).message));
+     if(settled||!lost&&rejected(error,'stale-anchor'))unresolved.delete(id);if(!lost&&rejected(error,'fee-missing'))unresolved.clear();
+     // A copy may have been admitted, so its id decides, as for an unreadable 202. Private modes keep failing here: their journal is the authority on an unanswered POST.
+     if(direct&&(lost||!settled&&uncertainAnswer(error)))return {} as T;
+    }
+    // A resent signature the pool already stored is refused 409, so a lost or refused one is left to the id's status; private modes keep their journal's rule.
+    if(direct&&signing&&((error as {lost?:unknown})?.lost===true||(error as {transient?:unknown})?.transient===true||(error as {status?:unknown})?.status===409))return {unconfirmed:true} as T;
+    // The pool forgets an id an hour after admitting it, and a default POST has no time bound, so only a 404 past the grace after the POST ended and inside that hour can mean it never arrived.
+    if(direct&&read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){
+     // The account vouches only for this very spend: another of the same note shares its nullifiers, never its statement.
+     const vouched=()=>{const statement=statementOf.get(read),entry=statement===undefined?undefined:this.account.history.find(e=>e.statements?.includes(statement));return entry&&{status:'included' as const,batch:entry.batch,...(entry.txid?{txid:entry.txid}:{})};};
+     const known=vouched();if(known)return known as T;
+     const at=now(),sent=sentAt.get(read)!,ended=endedAt.get(read),graced=ended!==undefined&&asked[0]!-ended[0]!>NATIVE_GRACE_MS&&asked[1]!-ended[1]!>NATIVE_GRACE_MS,inside=at[0]!-sent[0]!<TRACKED_MS-NATIVE_GRACE_MS&&at[1]!-sent[1]!<TRACKED_MS-NATIVE_GRACE_MS;
+     if(offered||!(graced&&inside))return {status:'pending'} as T;
+     // Only the opening that was up before the POST knows every id it admitted; a restart can lose a record whose batch lands, so then the account may only say included.
+     if(opening!==undefined&&(error as {instance?:unknown}).instance===opening)return {status:'dropped',reason:'The pool never received this, so nothing was sent.'} as T;
+     await this.sync().catch(()=>{});this.assertOpen();
+     return (vouched()??{status:'pending'}) as T;
+    }
+    throw error;
+   });
    if(body===undefined&&path.startsWith('/spends/')&&(result as SpendStatus).status==='dropped')unresolved.delete(path.slice('/spends/'.length));
    return result;
   };
@@ -715,14 +750,15 @@ export class ShieldedWallet extends Wallet {
  }
  /** One place where a dropped spend becomes an error and a landed one triggers sync. */
  private async finish(final:SpendStatus){
-  if(final.status==='dropped')throw new Error(final.reason??'The pool dropped this spend.');
+  if(final.status==='dropped')throw new Error(final.reason??'The pool dropped this spend.');let synced=true;
   // A sealed landedBy has just synced; an id poll (a deposit, a verdict) reads no status, so a matching count can predate the spend's batch.
-  if(!(this.sealedTransport&&this.pool.status.pool?.batches===this.account.batchCount&&(final.batch??Infinity)<this.account.batchCount))await this.sync();
-  return {...(final.txid?{txid:final.txid}:{})};
+  if(!(this.sealedTransport&&this.pool.status.pool?.batches===this.account.batchCount&&(final.batch??Infinity)<this.account.batchCount))await this.sync().catch(()=>{synced=false;});
+  return {...(final.txid?{txid:final.txid}:{}),...(synced?{}:{unsynced:true})};
  }
  private hold(nullifiers:readonly bigint[],handle:{settled():Promise<unknown>},onFail?:()=>void){
-  const release=()=>{this.notes.release(nullifiers);this.changed();};
-  void handle.settled().then(release,error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
+  const release=(free=nullifiers)=>{this.notes.release(free);this.changed();};
+  // A landed spend whose sync failed keeps every note the account still lists held; the next sync begun after it that succeeds frees them all, the spent ones gone from the account by then and any the spend did not use spendable again.
+  void handle.settled().then(result=>{if(!(result as {unsynced?:unknown}|undefined)?.unsynced)return release();for(const n of nullifiers)(this.heldUntilSync??=new Set()).add(n);release(nullifiers.filter(n=>!this.account.owns(n)));},error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
  }
  private assertOpen(){if(this.stopped)throw new Error('The wallet was closed.');}
  assertBatchSwaps(){if(this.batchSwaps===false)throw new Error('Renewal and on-chain exits need Arkade\'s live batch stream, which this private transport cannot carry.');}

@@ -349,5 +349,14 @@ test('a saved note and its history row are loaded in canonical form', async () =
  saved.owned = saved.owned.map(n => ({ ...n, ...wide }));
  saved.history = saved.history.map(e => ({ ...e, amounts: e.amounts.map(([, amount]) => [wide.asset, amount]), created: e.created.map(n => ({ ...n, ...wide })) }));
  const loaded = EpochAccount.fromSnapshot(hash, aliceKeys, saved, 4);
- assert.deepEqual([loaded.notes(BTC_ASSET), loaded.balance(), loaded.history], [account.notes(), 1000n, account.history]);
+ assert.deepEqual([loaded.notes(BTC_ASSET), loaded.balance(), loaded.history], [account.notes(), 1000n, account.history.map(({ statements: _, ...entry }) => entry)], 'statements stay in memory');
+});
+
+test("a history entry carries its slots' statements in memory, and a snapshot neither saves nor restores them", async () => {
+ const pool = epochPool(hash, 4), account = alice(4), deposit = await pool.deposit(aliceTo, 1000n);
+ await account.apply(pool.land('spend', [pool.pad(), deposit]));
+ assert.deepEqual(account.history.map(e => e.statements), [[BigInt(deposit.publics[0]!)]]);
+ const saved = account.snapshot();
+ assert.equal(JSON.stringify(saved).includes('statements'), false);
+ assert.equal(EpochAccount.fromSnapshot(hash, aliceKeys, saved, 4).history[0]!.statements, undefined);
 });

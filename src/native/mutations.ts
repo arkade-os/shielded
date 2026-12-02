@@ -4,11 +4,12 @@ type JournalStorage=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 export interface NativeMutation {url:string;method:string;body?:string}
 export interface NativeMutationResponse extends NativeMutation {status:number;requestBody?:string}
 interface PendingMutation {origin:string;id:string;body:string;nullifiers:string[];coin?:string;createdAt:number;batchAt?:number}
-const KEY='shielded-native-pool-mutations-v1',MAX_BYTES=4*1024*1024,MAX_ENTRIES=256,TRACKED_MS=3_600_000;
+const KEY='shielded-native-pool-mutations-v1',MAX_BYTES=4*1024*1024,MAX_ENTRIES=256;
+export const TRACKED_MS=3_600_000;
 /** Native posts have no relay holding a sealed copy, but their client timeouts are not a bound the pool enforces, so they keep the sealed path's grace. */
 export const NATIVE_GRACE_MS=900_000;
-const REFUSED_CODES=new Set(['slot-shape','group-invalid','recover-unarchived','window-tag','nullifier-range','stale-anchor','fee-missing']);
-const REFUSED_BODY=new Set(['The request body is not valid JSON.','A spend id is 8 to 32 random bytes in hex.','A spend carries its seven public inputs.','Malformed epoch slot.','An epoch slot names its anchor, not a root.','An epoch slot names exactly one of rCur, for a fast-path spend, and origin, for a recovery.','A recovery names its origin epoch as a whole number.','A window leaf names a whole epoch and its root.','A group has a nonzero id and two or three members; a lone spend has neither.','Expected a decimal field element.','An asset id is 68 lowercase hex characters.','Expected lowercase hex of the right length.','Malformed Groth16 proof.']);
+export const REFUSED_CODES=new Set(['slot-shape','group-invalid','recover-unarchived','window-tag','nullifier-range','stale-anchor','fee-missing']);
+export const REFUSED_BODY=new Set(['The request body is not valid JSON.','A spend id is 8 to 32 random bytes in hex.','A spend carries its seven public inputs.','Malformed epoch slot.','An epoch slot names its anchor, not a root.','An epoch slot names exactly one of rCur, for a fast-path spend, and origin, for a recovery.','A recovery names its origin epoch as a whole number.','A window leaf names a whole epoch and its root.','A group has a nonzero id and two or three members; a lone spend has neither.','Expected a decimal field element.','An asset id is 68 lowercase hex characters.','Expected lowercase hex of the right length.','Malformed Groth16 proof.']);
 // http.ts refuses these before service.submit; named operator refusals remove their tentative admission before throwing.
 // Only a recognised 429 proves the pool never saw the spend: its own admission limit, or Cloudflare's edge limit, which answers before forwarding. Any other 429 may come from a hop that already forwarded, so it stays uncertain for the 404 window or the coin to settle.
 const EDGE_LIMIT=/error code: 1015/i;

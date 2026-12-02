@@ -33,7 +33,7 @@ export const proof:SnarkProof={pi_a:['1','2','1'],pi_b:[['1','2'],['3','4'],['1'
 export const badProof:SnarkProof={...proof,pi_a:['0','2','1']};
 // What a genesis-3 wallet reads from /status; never edited to fit a new field, which belongs on an epoch pool only.
 export const STATUS_KEYS=['fundingAddress','fundingSats','message','minimumFundingSats','network','phase','pool','proving','version'];
-export const POOL_KEYS=['address','batches','head','maxReserves','operator','padding','pending','reserves','root','script','token'];
+export const POOL_KEYS=['address','batches','head','instance','maxReserves','operator','padding','pending','reserves','root','script','token'];
 export const EPOCH_POOL_KEYS=['batchesInEpoch','epoch','epochLen','erCount','heapBytes','nullifiers','prevNoteRoot','rsCount'];
 export const blockRoot=(n:number)=>hash([77n,BigInt(n)]);
 export const slotOf=(n:number,s:number)=>({nullifiers:[String(hash([78n,BigInt(n),BigInt(s)]))],commitments:['0','0'] as [string,string],ctDigest:'0',groupId:'0',groupSize:0,publics:[] as string[]});
@@ -85,7 +85,9 @@ export function offline(){
   for(const c of coins)c.isSpent||=c.txid===hex.encode(tx.getInput(0).txid!)&&c.vout===tx.getInput(0).index;
   txs.set(tx.id,tx);coins.push({txid:tx.id,vout:0,value:Number(tx.getOutput(0).amount),script:hex.encode(tx.getOutput(0).script!),assets:[{assetId:token,amount:1n}],isSpent:false,expiresAt:new Date(Date.now()+30*86400_000)});
  };
- let gate:{held:{reached:boolean;release():void};waiting:Promise<void>}|undefined,proveMs=0;
+ let gate:{held:{reached:boolean;release():void};waiting:Promise<void>}|undefined,proveMs=0,checking:{reached:boolean;answer:Promise<boolean>}|undefined;
+ /** The next client proof checks wait until released; release(false) refuses the proof. */
+ const holdCheck=()=>{let release=(_ok:boolean)=>{};const held={reached:false,answer:new Promise<boolean>(r=>{release=r;})};checking=held;return {get reached(){return held.reached;},release:(ok=true)=>{checking=undefined;release(ok);}};};
  /** The next batch sent holds at the transport until released, after the operator has already applied it to its state. */
  const hold=()=>{let release=()=>{};const held={reached:false,release:()=>release()};gate={held,waiting:new Promise<void>(r=>{release=r;})};return held;};
  const transport:RollupTransport={
@@ -121,12 +123,12 @@ export function offline(){
   getVirtualTxs:async(ids:string[])=>({txs:ids.flatMap(id=>txs.has(id)?[base64.encode(txs.get(id)!.toPSBT())]:[])}),
  };
  const providers={wallet:async()=>wallet as never,info:async()=>({checkpointTapscript:hex.encode(checkpoint.script),forfeitPubkey:hex.encode(serverPub!)}),indexer:indexer as never,transport:transport as never,
-  prover:(a:{zkey:string})=>({prove:async()=>{proved.push(basename(a.zkey,'.zkey'));if(proveMs)await new Promise(r=>setTimeout(r,proveMs));return proof;}}),verify:async(_key:unknown,_publics:unknown,p:SnarkProof)=>p.pi_a[0]!==badProof.pi_a[0]};
+  prover:(a:{zkey:string})=>({prove:async()=>{proved.push(basename(a.zkey,'.zkey'));if(proveMs)await new Promise(r=>setTimeout(r,proveMs));return proof;}}),verify:async(_key:unknown,_publics:unknown,p:SnarkProof)=>{const held=checking;if(held){held.reached=true;if(!await held.answer)return false;}return p.pi_a[0]!==badProof.pi_a[0];}};
  const answers:Record<string,unknown>={'http://ark.test/v1/info':{network:'mutinynet',signerPubkey:hex.encode(serverPub!),maxTxWeight:'40000',dust:'330',unilateralExitDelay:'2048'},'http://emulator.test/v1/info':{signerPubkey:hex.encode(emulatorPub!),version:'test'}};
  const fetcher=(async(url:URL|string)=>new Response(JSON.stringify(answers[String(url)]))) as typeof fetch;
  const open=(directory:string,keys:string,epochLen:number|string=128,extra:Partial<Parameters<typeof openRollupService>[0]>={})=>openRollupService({directory,circuits:directory,setupTool:directory,bundled:keys,vmBinary:DEFAULT_VM_BINARY,log:m=>logs.push(m),
   endpoints:{arkUrl:'http://ark.test',emulatorUrl:'http://emulator.test',fetcher},providers,epochLen,...extra});
- return {transport,indexer,landed,sent,proved,logs,open,hold,newHead,fund,delay:(ms:number)=>{proveMs=ms;}};
+ return {transport,indexer,landed,sent,proved,logs,open,hold,holdCheck,newHead,fund,delay:(ms:number)=>{proveMs=ms;}};
 }
 export type Offline=ReturnType<typeof offline>;
 

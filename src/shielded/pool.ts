@@ -7,7 +7,7 @@ import {PRIVATE_VERDICT_EVERY,RATE_LIMIT_FALLBACK_MS,RATE_LIMIT_MIN_MS,isPrivate
 import {reportSyncProgress,type SyncProgressObserver,type SyncRequest} from './sync-progress.ts';
 
 export interface RollupPoolStatus {phase:'starting'|'keys'|'funding'|'genesis'|'ready'|'blocked';message:string;privateLightning?:boolean;network?:any;proving?:Record<'spend'|'join'|'batch'|'batchJoin',{wasm:string;zkey:string}>&{batchRecover?:{wasm:string;zkey:string}};pool?:{token:string;notice?:string;address:string;script:string;batches:number;root:string;head:{txid:string;vout:number;value:number};pending:number;padding:number;reserves?:Record<string,string>;maxReserves?:number;
- epoch?:number;epochLen?:number;batchesInEpoch?:number;prevNoteRoot?:string;erCount?:number;rsCount?:number;nullifiers?:number;heapBytes?:number;depositFee?:DepositFee}}
+ epoch?:number;epochLen?:number;batchesInEpoch?:number;prevNoteRoot?:string;erCount?:number;rsCount?:number;nullifiers?:number;heapBytes?:number;depositFee?:DepositFee;instance?:string}}
 export interface SpendStatus {status:'pending'|'signing'|'included'|'dropped';batch?:number;txid?:string;reason?:string;arkTx?:string;checkpoint?:string;checkpoints?:string[];vin?:number}
 export interface Groth16Proof {pi_a:unknown;pi_b:unknown;pi_c:unknown}
 export type PoolApi=<T>(path:string,body?:unknown,beforeRequest?:()=>void)=>Promise<T>;
@@ -17,7 +17,14 @@ export const poolApiOf=(origin:string,fetcher:typeof fetch=fetch,page?:number,on
 };
 export const DUST=330;
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
-const READ_TIMEOUT_MS=60_000;
+const READ_TIMEOUT_MS=60_000,WRITE_BODY_TIMEOUT_MS=15_000;
+/** A write's answer body, read within 15 s of its headers. A body still arriving then is cancelled through its own reader (json() would lock the stream against cancel) and throws, as an unreadable body does. */
+async function writeBody(response:Response):Promise<any>{
+ const reader=response.body?.getReader();if(!reader)return response.json();
+ let expired=false;const timer=setTimeout(()=>{expired=true;void reader.cancel().catch(()=>{});},WRITE_BODY_TIMEOUT_MS);
+ try{const decoder=new TextDecoder();let text='';for(let part;!(part=await reader.read()).done;)text+=decoder.decode(part.value,{stream:true});if(expired)throw new Error('The answer from the pool did not finish arriving.');return JSON.parse(text+decoder.decode());}
+ finally{clearTimeout(timer);}
+}
 const rateLimitedUntil=new Map<string,number>();
 const admissionLimitedUntil=new Map<string,number>();
 class PoolRequestError extends Error {
@@ -27,6 +34,8 @@ class PoolRequestError extends Error {
 /** A failed unit wraps the error it failed on, so a code counts anywhere down the cause chain. */
 export const rejected=(error:unknown,code:string):boolean=>typeof error==='object'&&error!==null&&((error as {code?:unknown}).code===code||rejected((error as {cause?:unknown}).cause,code));
 
+/** The pool's own 503s, each sent before admission (src/rollup/http.ts), so a copy answered with one is not in. */
+export const POOL_NOT_ADMITTING=new Set(['The rollup pool is starting.','The rollup pool is not open yet; read /api/rollup/status.','The pool is busy checking other spends; try again in a moment.']);
 /** Retries outages and rate limits; definitive refusals surface at once. */
 export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetch=fetch,pauseMs=1000,origin='',beforeRequest?:()=>void,onSyncProgress?:SyncProgressObserver):Promise<T>{
  const key=new URL(origin||globalThis.location?.origin||'http://localhost').origin;
@@ -34,7 +43,9 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
  const privateMutation=body!==undefined&&isPrivateFetch(fetcher);
  const admission=body!==undefined&&!/^\/spends\/[^/]+\/sign(?:\?|$)/.test(path);
  const request:RequestInit={method:body===undefined?'GET':'POST',cache:'no-store',headers:body===undefined?{}:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})};
- for(let attempt=0;;attempt++){
+ // lost: an earlier copy of this write got no readable answer and may have been admitted, so a refusal of a later copy proves nothing.
+ let lost=false;
+ try{for(let attempt=0;;attempt++){
   for(let remaining;(remaining=Math.max(rateLimitedUntil.get(key)??0,admission?admissionLimitedUntil.get(key)??0:0)-Date.now())>0;){
    if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'waiting',request:progressRequest,attempt:attempt+1,retryInMs:remaining,status:429});
    await sleep(Math.min(remaining,2_147_483_647));
@@ -47,7 +58,8 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   try{
    response=await fetcher(origin+'/api/rollup'+path,read?{...request,signal:read.signal}:request);
    // An unreadable GET is read again; an admitted POST is not resent (the pool refuses a duplicate id), its caller polls it by id.
-   if(response.status<500)json=await response.json().catch((error:unknown)=>{if(response!.ok&&read)throw error;return {};});
+   if(response.status<500)json=await (read?response.json():writeBody(response)).catch((error:unknown)=>{if(response!.ok&&read)throw error;return {};});
+   else if(body!==undefined&&!privateMutation&&response.status===503)json=await writeBody(response).catch(()=>undefined);
   }catch(error){response=undefined;if(privateMutation||attempt>=4||isSealedFetch(fetcher)&&rejected(error,'unavailable'))throw new PoolRequestError(error instanceof Error?error.message:'The pool did not answer (network error).',undefined,{cause:error});}
   finally{clearTimeout(timer);}
   if(response&&response.status<500){
@@ -58,15 +70,17 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
     cooldown.set(key,Math.max(cooldown.get(key)??0,Date.now()+(delay===undefined?RATE_LIMIT_FALLBACK_MS:Math.max(RATE_LIMIT_MIN_MS,delay))));
     if(!privateMutation&&attempt<4)continue;
    }
-   if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status),typeof metadata.code==='string'?{code:metadata.code}:{});
+   if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status),typeof metadata.code==='string'?{code:metadata.code}:{},typeof metadata.instance==='string'?{instance:metadata.instance}:{});
    return json as T;
   }
   // A sealed 502 (an oversize page or a dead pool) and a sealed unavailable (its three relay attempts spent, caught above) would only repeat, so each gets one try.
   // Only the browser's sealed fetch: a private native fetch is not the gateway, and keeps its retries.
-  if(privateMutation||attempt>=4||response?.status===502&&isSealedFetch(fetcher))throw new PoolRequestError(`The pool did not answer (${response?.status??'network error'}).`,response?.status);
+  const notAdmitted=response?.status===503&&POOL_NOT_ADMITTING.has(json?.error);
+  if(privateMutation||attempt>=4||response?.status===502&&isSealedFetch(fetcher))throw notAdmitted?new PoolRequestError(json.error,503):new PoolRequestError(`The pool did not answer (${response?.status??'network error'}).`,response?.status);
   if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'waiting',request:progressRequest,attempt:attempt+2,retryInMs:pauseMs,...(response?{status:response.status}:{})});
+  if(body!==undefined&&!notAdmitted)lost=true;
   await sleep(pauseMs);
- }
+ }}catch(error){if(lost&&error instanceof PoolRequestError)Object.assign(error,{lost:true});throw error;}
 }
 
 /** First batch a wallet opens: a fresh ('new') wallet skips older ones; kept per pool, as a new genesis restarts the count. */
@@ -117,10 +131,10 @@ export async function signDeposit(identity:Identity,request:SpendStatus){
 }
 
 /** Polls a spend until it is settled or the deadline passes; a rebuilt batch asks the depositor to sign again. */
-export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Promise<void>,api:PoolApi=poolApiOf(''),pollMs=1000,deadlineMs=Infinity,landed?:()=>Promise<SpendStatus|undefined>,paced=!!landed):Promise<SpendStatus>{
+export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Promise<void|boolean>,api:PoolApi=poolApiOf(''),pollMs=1000,deadlineMs=Infinity,landed?:()=>Promise<SpendStatus|undefined>,paced=!!landed):Promise<SpendStatus>{
  let signed='',interval=pollMs;
  for(let round=0,end=Date.now()+deadlineMs;;round++){
-  if(Date.now()>end)throw new Error('The spend did not settle in time; the pool may still include it.');
+  if(Date.now()>end)throw Object.assign(new Error('The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),{code:'outcome-unknown'});
   // A watched spend asks nothing just after the POST it would link to; a drop never shows in the batches, so its id is still read.
   if(landed&&round>0){const found=await landed();if(found)return found;}
   if(!landed||round>0&&round%PRIVATE_VERDICT_EVERY===0){
@@ -129,7 +143,7 @@ export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Pr
    catch(error){if(!(error instanceof PoolRequestError)||!error.transient)throw error;}
    if(status?.status==='included'||status?.status==='dropped')return status;
    if(status?.status==='signing'){
-    if(status.arkTx!==signed){await onSigning(status);signed=status.arkTx!;}
+    if(status.arkTx!==signed&&await onSigning(status)!==false)signed=status.arkTx!;
     interval=pollMs;
    }
   }
