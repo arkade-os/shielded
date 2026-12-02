@@ -433,14 +433,44 @@ test('within one opening an admitted id stays known for an hour of elapsed time,
 });
 
 test('an id leaves the table after an hour of elapsed time in this opening',async t=>{
- const net=offline(),directory=scratch('rollup-epoch-forget-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
+ const net=offline(),directory=scratch('rollup-epoch-forget-'),service=await ready(net,directory,keySet('epoch'),'64');
  const spend=epochSpend(deposit(anchors(service),0n)) as Stored;
  await service.submit(spend as never);await until('it lands',()=>service.spend(spend.id)?.status==='included',net);
  const wait=setTimeout;await freezeTicks(t,['setTimeout','Date']);
  t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,500));
  assert.equal(service.spend(spend.id)?.status,'included','not before the hour');
  ageMonotonic(t,3_700_000);t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,500));
- assert.equal(service.spend(spend.id),undefined);void pool;
+ assert.equal(service.spend(spend.id),undefined);
+});
+
+test('a pool closed while restore() runs settles no later record either',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-close-later-'),first=await ready(net,directory,keySet('epoch'),'64');
+ const landed=epochSpend(deposit(anchors(first),0n)) as Stored;
+ await first.submit(landed as never);await until('it lands',()=>first.spend(landed.id)?.status==='included',net);
+ const at=anchors(first),sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
+ const slow=epochSpend(deposit(at,BigInt(sats))) as Stored;
+ first.close();
+ const store=openSpendStore(join(directory,'spends')),now=Date.now();
+ store.save({id:slow.id,status:'pending',nullifier:String(slow.slot.nullifiers[0]),statement:String(slow.publics[0]),from:1,at:now-3,spend:encodeEpochSpend(slow as never,ref)});
+ // Left dropped on disk though its batch carried it: a restore that reaches it rewrites it included.
+ store.save({id:landed.id,status:'dropped',nullifier:String(landed.slot.nullifiers[0]),statement:String(landed.publics[0]),from:0,at:now-1,reason:'x'});
+ const read=net.indexer.getVirtualTxs;let release=()=>{},reached=false;const gate=new Promise<void>(r=>{release=r;});
+ net.indexer.getVirtualTxs=async(ids:string[])=>{reached=true;await gate;return read(ids);};
+ t.after(()=>{net.indexer.getVirtualTxs=read;release();});
+ const again=await net.open(directory,join(directory,'keys'),'64'),opening=again.step();
+ await until('restore() is waiting on the first record',()=>reached,net);
+ again.close();release();await opening;net.indexer.getVirtualTxs=read;
+ assert.equal(JSON.parse(readFileSync(join(directory,'spends',`${landed.id}.json`),'utf8')).status,'dropped','the next opening owns the directory, so nothing after the close is written');
+});
+
+test('a pending record without its body and with an unreadable nullifier never reaches the sweep',async t=>{
+ const rejections:unknown[]=[],caught=(error:unknown)=>{rejections.push(error);};process.on('unhandledRejection',caught);t.after(()=>process.off('unhandledRejection',caught));
+ const net=offline(),directory=scratch('rollup-epoch-bodiless-');
+ (await ready(net,directory,keySet('epoch'),'64')).close();
+ openSpendStore(join(directory,'spends')).save({id:'bodiless',status:'pending',nullifier:'not-a-number',from:0,at:Date.now()});
+ const again=await reopen(net,directory);
+ await new Promise(resolve=>setTimeout(resolve,3000));
+ assert.deepEqual([again.spend('bodiless'),rejections.map(error=>(error as Error).message)],[undefined,[]]);
 });
 
 test('a status read during restore() names no opening, and a spend read is answered not open yet',async t=>{
