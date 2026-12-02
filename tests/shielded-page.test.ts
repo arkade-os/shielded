@@ -513,6 +513,13 @@ test('the retry hint belongs only to the wallet\'s own shielding whose failure i
  assert.ok(readFileSync('src/shielded/wallet.ts','utf8').includes("shieldedHandle({title:shieldTitle(plan,this.depositFeeOnPlan(plan)),steps:shieldedSteps.shield,railId:'shielded-deposit'}"),'the rail id the wallet gives its shield() handle, which auto-shield runs');
 });
 
+test('any action the wallet started, proven not sent, is a failure; unproven it stays unconfirmed; the hint stays the auto-shield\'s',async()=>{
+ const {soundbarItem}=await import('../app/src/wallet-soundbar.tsx');
+ const merge=async(release:boolean)=>{const states:any[]=[],handle=shieldedHandle({title:'Merging two notes',steps:['Pick two notes','Included'],railId:'shielded-merge'},async()=>{throw Object.assign(new Error('refused'),{release});});pageSheet(s=>states.push(s)).announce(handle,handle.title,false);await handle.settled().catch(()=>{});await flush();return soundbarItem({sheet:states.at(-1),recovering:false,inFlight:false,recoveryLine:''});};
+ const proven=await merge(true);assert.deepEqual([proven?.title,proven?.line,proven?.state],['Merging two notes didn’t go through.','refused','failed']);
+ const unproven=await merge(false);assert.deepEqual([unproven?.title,unproven?.state],['Not confirmed yet','unknown']);
+});
+
 test('a plain failed handle retains its string error when the page catches settlement',async()=>{
  const release=deferred();const states:unknown[]=[];
  const handle=makeHandle('plain',async emit=>{emit({status:'sent'});await release.promise;throw 'pool refused';});

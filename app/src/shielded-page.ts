@@ -442,8 +442,8 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
    const selected=begin(title);watched.set(next,selected);
    selected.attach(watchHandle(next,title,s=>selected.update(()=>s)));
    // StepState keeps only the message, and a handle the wallet started (auto-shield) has no run() to word its failure.
-   // Only a proven not-sent auto-shield releases its coins and is retried (RETRY_MS); an unresolved one stays out until reopen.
-   if(isShieldedHandle(next))void next.settled().catch(error=>{if(pausedErrorText(error))selected.fail(error);else if(wallet&&next.id.startsWith(AUTO_SHIELD_RAIL+':')&&!outcomeUnknown(error,true))selected.fail(error,false,true);});
+   // Of those, only a proven not-sent auto-shield releases its coins and is retried (RETRY_MS); an unresolved one stays out until reopen.
+   if(isShieldedHandle(next))void next.settled().catch(error=>{if(pausedErrorText(error))selected.fail(error);else if(wallet&&!outcomeUnknown(error,true))selected.fail(error,false,next.id.startsWith(AUTO_SHIELD_RAIL+':'));});
    return selected;
   },
   clear(){active?.dismiss();},
