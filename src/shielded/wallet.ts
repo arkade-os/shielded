@@ -456,10 +456,10 @@ export class ShieldedWallet extends Wallet {
  /** Offline, only tick()'s checked load() moves the account, so a first-run open never replays from batch 0. */
  async sync():Promise<number>{
   if(this.offline)return 0;
-  // Only a sync begun after a hold was left can have seen its spend land.
-  const due=[...this.heldUntilSync??[]];
-  const applied=await epochCatchUp(this.account,this.api,(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),()=>this.save(),()=>this.openLinkNullifiers(),this.onSyncProgress);
-  if(due.length){for(const n of due)this.heldUntilSync!.delete(n);this.notes.release(due);}
+  // Only a sync begun after a hold was left can have seen its spend land; each held note is this one sync's, so an overlapping one cannot free a note reserved again since.
+  const due=[...this.heldUntilSync??[]];this.heldUntilSync?.clear();
+  const applied=await epochCatchUp(this.account,this.api,(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),()=>this.save(),()=>this.openLinkNullifiers(),this.onSyncProgress).catch((error:unknown)=>{for(const n of due)this.heldUntilSync!.add(n);throw error;});
+  if(due.length)this.notes.release(due);
   if(applied||due.length)this.changed();
   return applied;
  }

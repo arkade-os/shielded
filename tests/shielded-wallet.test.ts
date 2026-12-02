@@ -1509,6 +1509,21 @@ test('notes held after a landed spend whose sync failed are freed by the next sy
  }finally{await wallet.dispose();}
 });
 
+test('a note one sync freed and a new payment reserved stays reserved when an overlapping sync ends',async()=>{
+ const wallet=await open(),pages:{resolve:(v:unknown)=>void}[]=[];
+ try{
+  const pool=await fundPrivate(wallet,[{amount:500n}]),[note]=wallet.account.notes();
+  wallet.notes.inFlight.add(note!.nullifier);(wallet as any).heldUntilSync=new Set([note!.nullifier]);
+  wallet.api=(async(path:string)=>path.startsWith('/batches')?new Promise(resolve=>pages.push({resolve:()=>resolve(pool.api(path))})):pool.api(path)) as never;
+  const first=wallet.sync(),second=wallet.sync();
+  for(let i=0;i<50&&!pages.length;i++)await setImmediate();pages.shift()!.resolve(undefined);await first;
+  assert.equal(wallet.inFlight.has(note!.nullifier),false,'the first sync frees it');
+  await wallet.notes.pick(async()=>note!.nullifier,nf=>[nf]);
+  for(let i=0;i<50&&!pages.length;i++)await setImmediate();pages.shift()?.resolve(undefined);await second;
+  assert.equal(wallet.inFlight.has(note!.nullifier),true,'the new reservation survives the overlapping sync');
+ }finally{await wallet.dispose();}
+});
+
 test("a later sync that fails leaves a landed spend's notes held, and the next one that succeeds frees them",async()=>{
  const wallet=await open();let down=false;
  try{
