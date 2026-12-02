@@ -52,6 +52,7 @@ const EXPECTED:[string,...string[]][]=[
  ['settings-contacts','Remember recent payees'],
  ['settings-contacts-delete-confirm','Delete'],
  ['settings-contacts-empty','No contacts yet.'],
+ ['settings-viewing','Show full viewing key'],
  ['settings-network','The proving keys come from a small testnet ceremony'],
  ['send-review-private','Private payment'],
  ['send-review-lightning','Coffee and a pastry at the corner shop'],
@@ -68,6 +69,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-result-not-sent','Not sent'],
  ['send-result-unknown-own','The request went out and no answer came back, so it may have run.'],
  ['send-result-unknown-other','The wallet could not confirm what happened to this payment.'],
+ ['send-compose-amount','Max','Amount (sats)','Combine notes'],
  ['status-soundbar-active','Step 2 of 3'],
  ['status-soundbar-done','Done'],
  ['status-soundbar-failed','Can’t reach the wallet’s servers.'],
@@ -87,6 +89,8 @@ const EXPECTED:[string,...string[]][]=[
  ['status-passkey-fallback-android','this phone’s fingerprint or PIN'],
  ['status-lightning-recovery','Check onchain recovery'],
  ['status-lightning-recovery-quote','Check onchain recovery'],
+ ['status-notices','Release reserved shields','No shield was released.','Dismiss'],
+ ['status-claim-links','Your claim links','Take back'],
  ['tx-sent-loading','Loading…'],
  ['tx-received','Commitment transaction'],
  ['tx-pending','Bitcoin transaction'],
@@ -97,6 +101,7 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-unified','Any Lightning wallet can pay this address.'],
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
+ ['receive-arkade-details','Renew expiring sats','Shield again'],
  ['receive-loading','Preparing your shielded address…'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');

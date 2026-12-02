@@ -13,10 +13,10 @@ import {ReceivePortal} from '../src/wallet-receive.tsx';
 import {LightningRecoveryQuote} from '../src/lightning-recovery.tsx';
 import {TxSheet,type TxSource,type TxView} from '../src/tx-details.tsx';
 import {WalletBrand} from '../src/WalletHeaderActions.tsx';
-import {Icon,WalletBalanceNotice} from '../src/components.tsx';
+import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
-import {NO_SWAP_LINE,lightningAddressQr} from '../src/rollup-client.ts';
+import {NO_SWAP_LINE,lightningAddressQr,sendLimitLine} from '../src/rollup-client.ts';
 import {OFFLINE_TEXT,earlyPhraseOffered,failedSend,pageBusyText,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
@@ -35,6 +35,11 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  unifiedLine:copied(RW,'Any Lightning wallet can pay this address.'),shieldedLine:copied(RW,'Share this for direct private payments inside the pool.'),arkadeLine:copied(RW,'Eligible deposits move into your private balance while this wallet is open.'),shieldedLoading:copied(RW,'Preparing your shielded address…'),
  expired:copied('app/src/shielded-page.ts','This quote expired. Review again for a new one.'),ownUnknown:copied('src/shielded/sealed-fetch.ts','The request went out and no answer came back, so it may have run.'),settleTimeout:copied('src/shielded/pool.ts','The spend did not settle in time; the pool may still include it.'),
  settled:copied(RW,'Settled',"item.settled?'Settled':'Preconfirmed'"),preconfirmed:copied(RW,'Preconfirmed',"item.settled?'Settled':'Preconfirmed'"),funding:copied(RW,'Arkade funding'),
+ max:copied(RW,'Max',">Max</button>"),amountLabel:copied(RW,'Amount',"<label>Amount ({unit})"),combine:copied(RW,'Combine notes',">Combine notes</button>"),
+ viewKey:copied(RW,'View key · read only'),showView:copied(RW,'Show view key',">Show view key</button>"),fullKey:copied(RW,'Full viewing key · sees spends'),showFull:copied(RW,'Show full viewing key',">Show full viewing key</button>"),
+ pending:copied(RW,'Some payments have unresolved outcomes. Their inputs stay reserved until this wallet can prove they cannot land, which it rechecks every minute; a dropped status alone is no proof.'),release:copied(RW,'Release reserved shields',">Release reserved shields</button></p>}"),noRelease:copied(RW,'No shield was released.'),dismiss:copied(RW,'Dismiss',">Dismiss</button></p></section>}"),
+ fees:copied(RW,'Fees & test funds',"<summary>Fees & test funds</summary>"),intoPool:copied(RW,'Sats sent here move into the pool while this wallet is open.'),renew:copied(RW,'Renew expiring sats',">Renew expiring sats</button>"),backOn:copied(RW,'BACK ON ARKADE FROM THE POOL',"<small>BACK ON ARKADE FROM THE POOL</small>"),stayOn:copied(RW,'Withdrawals stay on Arkade until you move them back.'),shieldAgain:copied(RW,'Shield again',">Shield again</button></div>}"),
+ claimLinks:copied(RW,'Your claim links',"<h2>Your claim links</h2>"),unclaimed:copied(RW,'Unclaimed',"unclaimed:'Unclaimed'"),copyLink:copied(RW,'Copy link',"label=\"Copy link\""),takeBack:copied(RW,'Take back',">Take back</button></div>}"),
  lost:copied('app/src/native-setup-journal.ts','The native wallet secret is unavailable. Keep the app data and restore access to its vault.')};
 
 const noop=()=>{};
@@ -44,13 +49,13 @@ const titled=(name:string)=>name[0]!.toUpperCase()+name.slice(1);
 type Tab=typeof TABS[number];
 
 /** The page RollupWallet renders once the pool is ready, with its docked sheet below 761 px as there. */
-function Wallet({tab='home',sheet=false,home=<><Balance/><Recent/></>,notice,header,children,after,overlay}:{tab?:Tab;sheet?:boolean;home?:ReactNode;notice?:ReactNode;header?:ReactNode;children?:ReactNode;after?:ReactNode;overlay?:ReactNode}){
+function Wallet({tab='home',sheet=false,home=<><Balance/><Recent/></>,notice,header,warnings,children,side,after,overlay}:{tab?:Tab;sheet?:boolean;home?:ReactNode;notice?:ReactNode;header?:ReactNode;warnings?:ReactNode;children?:ReactNode;side?:ReactNode;after?:ReactNode;overlay?:ReactNode}){
  const dock=useMedia('(max-width:760px)'),open=dock&&sheet;
  return <div className={'stock-page'+(dock?' has-dock':'')+(open?' has-sheet':'')+(open&&tab==='activity'?' has-activity':'')}>
   {notice}
   <div className="wallet-glass-field" aria-hidden="true"><svg viewBox="0 0 640 900" preserveAspectRatio="xMidYMid slice"><defs><pattern id="wallet-contours" width="96" height="96" patternUnits="userSpaceOnUse"><path d="M-24 48Q24 0 72 48T168 48M-24 64Q24 16 72 64T168 64M-24 80Q24 32 72 80T168 80M-24 96Q24 48 72 96T168 96" fill="none" stroke="currentColor" strokeWidth=".6"/></pattern></defs><path d="M320 76Q442 130 542 130V394Q542 610 320 752Q98 610 98 394V130Q198 130 320 76Z" fill="url(#wallet-contours)" stroke="currentColor"/></svg></div>
   <main className="stock-shell"><header className="stock-header"><h1 className="visually-hidden">{T.wallet}</h1><WalletBrand native={false} onAbout={noop}/><div className="app-header-status">{header}<button type="button" className="stock-settings-open" aria-label={T.settings} aria-haspopup="dialog"><Icon name="gear"/></button></div></header>
-   <details className="stock-warning stock-network"><summary><strong>{T.network}</strong><span>{T.test}</span></summary><p>{T.networkNote}</p></details>
+   {warnings}<details className="stock-warning stock-network"><summary><strong>{T.network}</strong><span>{T.test}</span></summary><p>{T.networkNote}</p></details>
    {!dock&&<nav className="stock-tabs stock-main-tabs wallet-glass-track" style={{'--glass-index':TABS.indexOf(tab),'--glass-count':4} as CSSProperties} aria-label={T.sections}><span className="wallet-glass-lens" aria-hidden="true"/>{TABS.map(name=><button key={name} type="button" aria-current={tab===name?'page':undefined} className={tab===name?'selected':''}><Icon name={NAV_ICON[name]} size={18}/>{titled(name)}</button>)}</nav>}
    <div className="stock-grid"><div className="stock-col">
     {dock&&home}
@@ -58,7 +63,7 @@ function Wallet({tab='home',sheet=false,home=<><Balance/><Recent/></>,notice,hea
      {dock&&<div className="stock-panel-head"><h2 id="stock-panel-title" data-sheet-page="">{titled(tab)}</h2><span className="stock-grabber" aria-hidden="true"/><button type="button" aria-label={T.close}><Icon name="close" size={18}/></button></div>}
      <div className="stock-panel-body" data-sheet-page="">{tab==='home'?(!dock?<div className="stock-home-view">{home}</div>:null):tab==='activity'?<section className="stock-card stock-history stock-history-full">{!dock&&<h2>{T.activity}</h2>}{children}</section>:tab==='receive'?<div className="stock-receive">{children}</div>:children}</div>
      {open&&(['previous','next'] as const).map(side=>{const name=DOCK[(DOCK as readonly string[]).indexOf(tab)+(side==='next'?1:-1)];return name&&<div key={side} className={'stock-panel-peek is-'+side} data-sheet-page={side} aria-hidden="true"><h2>{titled(name)}</h2><div className={'is-'+name}>{PEEK[name].map((shape,i)=><i key={i} className={'is-'+shape}/>)}</div></div>;})}
-    </section></div></div>
+    </section></div>{side}</div>
    {after}
   </main>
   {dock&&<>{open&&<div className="stock-backdrop" aria-hidden="true"/>}<nav className={'stock-dock wallet-glass-track'+(open?'':' is-home')} style={{'--glass-index':Math.max(0,(DOCK as readonly string[]).indexOf(tab)),'--glass-count':DOCK.length} as CSSProperties} aria-label={T.navigation}><span className="wallet-glass-lens" aria-hidden="true"/>{DOCK.map(name=><button key={name} type="button" aria-controls="stock-panel" aria-expanded={open&&tab===name} className={open&&tab===name?'selected':''}><Icon name={NAV_ICON[name]} size={18}/>{titled(name)}</button>)}</nav></>}
@@ -160,6 +165,7 @@ export const STATES:GalleryState[]=[
  {id:'settings-contacts',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={contacts} recents={recents} recentsOn onChange={noop}/>)},
  {id:'settings-contacts-delete-confirm',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={contacts} recents={recents} recentsOn onChange={noop}/>),play:[press('.stock-contacts button','Delete')]},
  {id:'settings-contacts-empty',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={[]} recents={[]} recentsOn={false} onChange={noop}/>)},
+ {id:'settings-viewing',group:'settings',render:()=>settings('viewing',<><section className="stock-security-key"><h4>{T.viewKey}</h4><button type="button" className="stock-ghost stock-mini">{T.showView}</button></section><section className="stock-security-key"><h4>{T.fullKey}</h4><button type="button" className="stock-ghost stock-mini">{T.showFull}</button></section></>)},
  {id:'settings-network',group:'settings',render:()=>settings('network',<p className="stock-muted">{T.networkNote}</p>)},
 
  {id:'send-review-private',group:'send',render:()=>review(privateReview)},
@@ -177,6 +183,7 @@ export const STATES:GalleryState[]=[
  {id:'send-result-not-sent',group:'send',render:()=>result(lightning('Coffee and a pastry at the corner shop'),failedSend(new Error(NO_SWAP_LINE),false))},
  {id:'send-result-unknown-own',group:'send',render:()=>result(privateReview,failedSend(Object.assign(new Error(T.ownUnknown),{code:'outcome-unknown'}),true))},
  {id:'send-result-unknown-other',group:'send',render:()=>result(privateReview,failedSend(new Error(T.settleTimeout),true))},
+ {id:'send-compose-amount',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><button type="button" className="stock-textlink stock-max">{T.max}</button><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue=""/></label></div><p className="stock-muted">{sendLimitLine(184250n,'sats',true)} <button type="button" className="stock-textlink">{T.combine}</button></p></form>)},
 
  {id:'status-soundbar-active',group:'status',render:()=><Wallet overlay={<Soundbar item={step({})} onDismiss={noop}/>}/>},
  {id:'status-soundbar-done',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:2,done:true})} onDismiss={noop}/>}/>},
@@ -197,6 +204,8 @@ export const STATES:GalleryState[]=[
  {id:'status-passkey-fallback-android',group:'status',render:()=>native({passkey,children:<PasskeyFallbackSheet platform="android" windowsWarning={false} passkeyName={passkeyUserName(AT)} busy={false} onContinue={noop} onCancel={noop}/>})},
  {id:'status-lightning-recovery',group:'status',render:()=>recovery},
  {id:'status-lightning-recovery-quote',group:'status',render:()=>recovery,play:[press('button','Check onchain recovery')]},
+ {id:'status-notices',group:'status',render:()=><Wallet warnings={<><section className="stock-warning" role="status"><span>{T.pending}</span><p><button type="button" className="stock-ghost stock-mini">{T.release}</button></p></section><section className="stock-warning" role="status"><span>{T.noRelease}</span><p><button type="button" className="stock-ghost stock-mini">{T.dismiss}</button></p></section></>}/>},
+ {id:'status-claim-links',group:'status',render:()=><Wallet side={<div className="stock-col"><section className="stock-card"><h2>{T.claimLinks}</h2><div className="stock-notes"><div><span>25,000 sats</span><span className="wait">{T.unclaimed}</span><div className="stock-actions"><CopyButton value={`https://shielded.mutinynet.arkade.sh/claim#${TXID}`} label={T.copyLink}/><button className="stock-ghost stock-mini">{T.takeBack}</button></div></div></div></section></div>}/>},
 
  {id:'tx-sent-loading',group:'activity-detail',render:()=>tx({kind:'ark',value:TXID,title:'Private payment',facts:facts('−25,000 sats',T.settled),explorer:`https://explorer.mutinynet.arkade.sh/tx/${TXID}`},source(()=>new Promise<Response>(noop)))},
  {id:'tx-received',group:'activity-detail',render:()=>tx({kind:'commitment',value:TXID,title:T.funding,facts:facts('+184,250 sats',T.settled)},source(()=>json({totalInputAmount:'1840000',totalOutputAmount:'1838200',totalInputVtxos:12,totalOutputVtxos:14,endedAt:String(AT/1000)})))},
@@ -210,5 +219,6 @@ export const STATES:GalleryState[]=[
  {id:'receive-unified',group:'receive',render:()=>portal({mode:'unified',payload:'lightning',value:LN_ADDRESS,qrValue:lightningAddressQr(LN_ADDRESS),description:T.unifiedLine})},
  {id:'receive-shielded',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:SHIELDED,description:T.shieldedLine})},
  {id:'receive-arkade',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine})},
+ {id:'receive-arkade-details',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more"><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool}</p></details><button type="button" className="stock-ghost stock-mini">{T.renew}</button></ReceivePortal><div className="stock-address"><small>{T.backOn}</small><b>48,000 sats</b><p className="stock-muted">{T.stayOn}</p><button className="stock-ghost stock-mini">{T.shieldAgain}</button></div></Wallet>},
  {id:'receive-loading',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:'',loading:T.shieldedLoading,description:T.shieldedLine})},
 ];
