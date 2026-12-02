@@ -134,7 +134,7 @@ test('a rate limit on one page reader pauses them all and resumes once after the
  },(_values,errors)=>seen.push({...errors}),{retry:true,delayMs:1});
  refresh.request();await flush();
  assert.deepEqual([balances,histories],[1,1],'each reader asked once');
- assert.equal(seen.at(-1)!.balance,`${page.PAGE_BUSY_NOTICE} Showing your saved balance; retrying in 30 s.`);
+ assert.equal(seen.at(-1)!.balance,page.PAGE_BUSY_NOTICE);assert.equal(refresh.waitingMs,page.PAGE_BUSY_MS);
  refresh.request();await flush();
  assert.deepEqual([balances,histories],[1,1],'the sibling read that succeeded did not lift the pause, and nothing fired inside it');
  t.mock.timers.tick(page.PAGE_BUSY_MS-1);await flush();
@@ -166,7 +166,7 @@ test('a refusal the native transport already recorded as a rate limit pauses the
  const refresh=page.pageRefresh({balance:async()=>{reads++;throw new Error('Failed to fetch UTXOs: ');}},(_values,errors)=>seen.push({...errors}),{retry:true,delayMs:1});
  refresh.request();await flush();
  assert.equal(reads,1);
- assert.equal(seen.at(-1)!.balance,`${page.PAGE_BUSY_NOTICE} Showing your saved balance; retrying in 45 s.`,'it waits out the Retry-After the transport recorded, not its own shorter floor');
+ assert.equal(seen.at(-1)!.balance,page.PAGE_BUSY_NOTICE);assert.equal(refresh.waitingMs,45_000,'it waits out the Retry-After the transport recorded, not its own shorter floor');
  t.mock.timers.tick(45_000);await flush();assert.equal(reads,2);
  await refresh.close();
 });
@@ -178,7 +178,7 @@ test('a paced page read gives up inside one round rather than retrying a refusal
  refresh.request();await flush();
  for(let i=0;i<12;i++){t.mock.timers.tick(page.PAGE_BUSY_MAX_MS);await flush();}
  assert.equal(reads,page.PAGE_READ_ATTEMPTS);
- assert.match(seen.at(-1)!.balance!,/Wallet services are busy/);
+ assert.equal(seen.at(-1)!.balance,page.PAGE_BUSY_NOTICE);
  await refresh.close();
 });
 
@@ -230,7 +230,7 @@ test('a stored read cannot reset the pause a network refusal set',async t=>{
 });
 
 test('a busy wait and a real failure are reported apart, never as one classified string',()=>{
- const busy=page.pageBusyText(40_000);
+ const busy=page.PAGE_BUSY_NOTICE;
  assert.deepEqual(page.pageReadErrors({balance:busy,history:'History unavailable'}),{busy,error:'History unavailable'});
  assert.deepEqual(page.pageReadErrors({history:'History unavailable',balance:busy}),{busy,error:'History unavailable'});
  assert.deepEqual(page.pageReadErrors({balance:busy}),{busy,error:''});

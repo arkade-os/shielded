@@ -92,9 +92,9 @@ export function pageCache(source:ShieldedNoteRepository){
 }
 
 export const PAGE_BUSY_MS=30_000,PAGE_BUSY_MAX_MS=300_000,PAGE_READ_ATTEMPTS=5;
-export const PAGE_BUSY_NOTICE='Wallet services are busy.';
-export const pageBusyText=(ms:number)=>`${PAGE_BUSY_NOTICE} Showing your saved balance; retrying in ${Math.max(1,Math.round(ms/1000))} s.`;
-export const isPageBusy=(text:string)=>text.startsWith(PAGE_BUSY_NOTICE);
+// No seconds: the text is written once at the refusal and nothing re-renders it while the pause runs down.
+export const PAGE_BUSY_NOTICE='Showing your saved balance. The wallet’s servers are busy; trying again shortly.';
+export const isPageBusy=(text:string)=>text===PAGE_BUSY_NOTICE;
 /** An explicit status names its own outcome, so a 403 is never read off someone else's cooldown; only a statusless failure falls back to the message and to the transport's record of a 429. */
 const pageRateLimited=(error:unknown)=>{
  const status=(error as {status?:number})?.status;
@@ -241,7 +241,7 @@ export function pageRefresh<T extends Record<string,unknown>>(readers:{[K in key
  const reads=(Object.keys(readers) as (keyof T)[]).map(key=>{
   let queued=false,running:Promise<void>|undefined,live=true;
   const report=(error:unknown)=>{if(closed)return;errors[key]=readErrorText(error);publish({...values},{...errors});};
-  const busy=(ms:number)=>{if(closed)return;errors[key]=pageBusyText(ms);publish({...values},{...errors});};
+  const busy=()=>{if(closed)return;errors[key]=PAGE_BUSY_NOTICE;publish({...values},{...errors});};
   const request=(network=false)=>{
    if(closed)return;queued=true;live||=network;
    running??=Promise.resolve().then(async()=>{

@@ -2,7 +2,8 @@ import type {CSSProperties,ReactElement,ReactNode} from 'react';
 import {bech32} from '@scure/base';
 import WalletOnboarding from '../src/WalletOnboarding.tsx';
 import WalletSettings from '../src/WalletSettings.tsx';
-import WalletSyncStatus,{ActivityEmpty} from '../src/WalletSyncStatus.tsx';
+import WalletSyncStatus,{ActivityEmpty,ReadFailure} from '../src/WalletSyncStatus.tsx';
+import NativeTorHealth from '../src/NativeTorHealth.tsx';
 import NativeConnectionWarning from '../src/NativeConnectionWarning.tsx';
 import PasskeyFallbackSheet,{deviceLockName} from '../src/PasskeyFallbackSheet.tsx';
 import {NativeUpdateLink} from '../src/AppUpdates.tsx';
@@ -17,7 +18,7 @@ import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
 import {NO_SWAP_LINE,lightningAddressQr,sendLimitLine} from '../src/rollup-client.ts';
-import {OFFLINE_TEXT,earlyPhraseOffered,failedSend,pageBusyText,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
+import {OFFLINE_TEXT,PAGE_BUSY_NOTICE,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
 import type {StepState} from '../../src/shielded/handle.ts';
@@ -63,6 +64,7 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  pending:copied(RW,'Some payments have unresolved outcomes. Their inputs stay reserved until this wallet can prove they cannot land, which it rechecks every minute; a dropped status alone is no proof.'),release:copied(RW,'Release reserved shields',">Release reserved shields</button></p>}"),noRelease:copied(RW,'No shield was released.'),dismiss:copied(RW,'Dismiss',">Dismiss</button></p></section>}"),
  fees:copied(RW,'Fees & test funds',"<summary>Fees & test funds</summary>"),intoPool:copied(RW,'Sats sent here move into the pool while this wallet is open.'),renew:copied(RW,'Renew expiring sats',">Renew expiring sats</button>"),backOn:copied(RW,'BACK ON ARKADE FROM THE POOL',"<small>BACK ON ARKADE FROM THE POOL</small>"),stayOn:copied(RW,'Withdrawals stay on Arkade until you move them back.'),shieldAgain:copied(RW,'Shield again',">Shield again</button></div>}"),
  claimLinks:copied(RW,'Your claim links',"<h2>Your claim links</h2>"),unclaimed:copied(RW,'Unclaimed',"unclaimed:'Unclaimed'"),copyLink:copied(RW,'Copy link',"label=\"Copy link\""),takeBack:copied(RW,'Take back',">Take back</button></div>}"),
+ renewNothing:copied(RW,'Nothing changed: none of your sats needed renewing.'),
  lost:copied('app/src/native-setup-journal.ts','The native wallet secret is unavailable. Keep the app data and restore access to its vault.')};
 
 const noop=()=>{};
@@ -71,14 +73,14 @@ const PEEK={activity:Array<string>(9).fill('row'),receive:['pill','qr','line','l
 const titled=(name:string)=>name[0]!.toUpperCase()+name.slice(1);
 type Tab=typeof TABS[number];
 
-/** The page RollupWallet renders once the pool is ready, with its docked sheet below 761 px as there. */
-function Wallet({tab='home',sheet=false,home=<><Balance/><Recent/></>,notice,header,warnings,children,side,after,overlay}:{tab?:Tab;sheet?:boolean;home?:ReactNode;notice?:ReactNode;header?:ReactNode;warnings?:ReactNode;children?:ReactNode;side?:ReactNode;after?:ReactNode;overlay?:ReactNode}){
+/** The page RollupWallet renders once the pool is ready, with its docked sheet below 761 px as there. `warnings` stand above the network note and `below` under it, as there. */
+function Wallet({tab='home',sheet=false,home=<><Balance/><Recent/></>,notice,header,warnings,below,children,side,after,overlay}:{tab?:Tab;sheet?:boolean;home?:ReactNode;notice?:ReactNode;header?:ReactNode;warnings?:ReactNode;below?:ReactNode;children?:ReactNode;side?:ReactNode;after?:ReactNode;overlay?:ReactNode}){
  const dock=useMedia('(max-width:760px)'),open=dock&&sheet;
  return <div className={'stock-page'+(dock?' has-dock':'')+(open?' has-sheet':'')+(open&&tab==='activity'?' has-activity':'')}>
   {notice}
   <div className="wallet-glass-field" aria-hidden="true"><svg viewBox="0 0 640 900" preserveAspectRatio="xMidYMid slice"><defs><pattern id="wallet-contours" width="96" height="96" patternUnits="userSpaceOnUse"><path d="M-24 48Q24 0 72 48T168 48M-24 64Q24 16 72 64T168 64M-24 80Q24 32 72 80T168 80M-24 96Q24 48 72 96T168 96" fill="none" stroke="currentColor" strokeWidth=".6"/></pattern></defs><path d="M320 76Q442 130 542 130V394Q542 610 320 752Q98 610 98 394V130Q198 130 320 76Z" fill="url(#wallet-contours)" stroke="currentColor"/></svg></div>
   <main className="stock-shell"><header className="stock-header"><h1 className="visually-hidden">{T.wallet}</h1><WalletBrand native={false} onAbout={noop}/><div className="app-header-status">{header}<button type="button" className="stock-settings-open" aria-label={T.settings} aria-haspopup="dialog"><Icon name="gear"/></button></div></header>
-   {warnings}<details className="stock-warning stock-network"><summary><strong>{T.network}</strong><span>{T.test}</span></summary><p>{T.networkNote}</p></details>
+   {warnings}<details className="stock-warning stock-network"><summary><strong>{T.network}</strong><span>{T.test}</span></summary><p>{T.networkNote}</p></details>{below}
    {!dock&&<nav className="stock-tabs stock-main-tabs wallet-glass-track" style={{'--glass-index':TABS.indexOf(tab),'--glass-count':4} as CSSProperties} aria-label={T.sections}><span className="wallet-glass-lens" aria-hidden="true"/>{TABS.map(name=><button key={name} type="button" aria-current={tab===name?'page':undefined} className={tab===name?'selected':''}><Icon name={NAV_ICON[name]} size={18}/>{titled(name)}</button>)}</nav>}
    <div className="stock-grid"><div className="stock-col">
     {dock&&home}
@@ -93,11 +95,11 @@ function Wallet({tab='home',sheet=false,home=<><Balance/><Recent/></>,notice,hea
   {overlay}
  </div>;
 }
-function Balance({sats='184,250',privateReady=true,error='',onRetry}:{sats?:string;privateReady?:boolean;error?:string;onRetry?:()=>void}){
- return <section className="stock-card stock-balance"><div className="stock-balance-main"><div className="stock-balance-head"><small>{T.balance}</small><button type="button" className="stock-balance-eye" aria-pressed={false} aria-label={T.hide}><Icon name="eye"/></button></div><strong><span>{sats}</span> <em>sats</em></strong><WalletSyncStatus privateReady={privateReady} error={error} onRetry={onRetry}/></div></section>;
+function Balance({sats='184,250',privateReady=true,error='',retrying}:{sats?:string;privateReady?:boolean;error?:string;retrying?:boolean}){
+ return <section className="stock-card stock-balance"><div className="stock-balance-main"><div className="stock-balance-head"><small>{T.balance}</small><button type="button" className="stock-balance-eye" aria-pressed={false} aria-label={T.hide}><Icon name="eye"/></button></div><strong><span>{sats}</span> <em>sats</em></strong><WalletSyncStatus privateReady={privateReady} error={error} retrying={retrying}/></div></section>;
 }
 function Recent({read=true,error=''}:{read?:boolean;error?:string}){
- return <section className="stock-card stock-history stock-history-preview"><div className="stock-recent-head"><h2>{T.recent}</h2><button type="button">{T.seeAll}</button></div>{read&&!error?<><p className="stock-muted">{T.noPayments}</p><button type="button" className="stock-ghost">{T.receive}</button></>:<ActivityEmpty read={read} error={error} onRetry={noop}/>}</section>;
+ return <section className="stock-card stock-history stock-history-preview"><div className="stock-recent-head"><h2>{T.recent}</h2><button type="button">{T.seeAll}</button></div>{read&&!error?<><p className="stock-muted">{T.noPayments}</p><button type="button" className="stock-ghost">{T.receive}</button></>:<ActivityEmpty read={read} error={error}/>}</section>;
 }
 
 const field=(type:number,bytes:Uint8Array)=>{const words=bech32.toWords(bytes);return [type,words.length>>5,words.length&31,...words];};
@@ -218,13 +220,16 @@ export const STATES:GalleryState[]=[
  {id:'status-soundbar-done',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:2,done:true})} onDismiss={noop}/>}/>},
  {id:'status-soundbar-failed',group:'status',render:()=><Wallet overlay={<Soundbar item={step({error:OFFLINE_TEXT})} onDismiss={noop}/>}/>},
  {id:'status-sync-syncing',group:'status',render:()=><Wallet home={<><Balance privateReady={false}/><Recent read={false}/></>}/>},
- {id:'status-sync-busy',group:'status',render:()=><Wallet home={<><Balance privateReady={false} error={pageBusyText(30000)}/><Recent/></>}/>},
- {id:'status-sync-error',group:'status',render:()=><Wallet home={<><Balance privateReady={false} error={OFFLINE_TEXT} onRetry={noop}/><Recent error={OFFLINE_TEXT}/></>}/>},
- {id:'status-activity-reading',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read={false} error="" onRetry={noop}/></Wallet>},
- {id:'status-activity-empty',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error="" onRetry={noop}/><button type="button" className="stock-primary">{T.firstPayment}</button></Wallet>},
+ {id:'status-sync-busy',group:'status',render:()=><Wallet home={<><Balance error={PAGE_BUSY_NOTICE}/><Recent error={PAGE_BUSY_NOTICE}/></>}/>},
+ {id:'status-sync-error',group:'status',render:()=><Wallet below={<ReadFailure native={false} detail={OFFLINE_TEXT} retrying={false} onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT}/><Recent error={OFFLINE_TEXT}/></>}/>},
+ {id:'status-sync-retrying',group:'status',render:()=><Wallet below={<ReadFailure native={false} detail={OFFLINE_TEXT} retrying onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT} retrying/><Recent error={OFFLINE_TEXT}/></>}/>},
+ {id:'status-sync-error-native',group:'status',render:()=><Wallet header={<NativeTorHealth health={torReady} compact onToggleTor={noop} onReconnect={noop} problem={OFFLINE_TEXT}/>} below={<ReadFailure native detail={OFFLINE_TEXT} retrying={false} onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT}/><Recent error={OFFLINE_TEXT}/></>}/>},
+ {id:'status-activity-reading',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read={false} error=""/></Wallet>},
+ {id:'status-activity-empty',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error=""/><button type="button" className="stock-primary">{T.firstPayment}</button></Wallet>},
  {id:'status-activity-rows',group:'status',render:()=><Wallet tab="activity" sheet><ul>{row('send','Private payment','−25,000 sats','out')}{row('send',`Private payment · ${LONG_NAME}`,'−1,250,000 sats','out')}</ul></Wallet>},
  {id:'status-activity-rows-long-amount',group:'status',render:()=><Wallet tab="activity" sheet><ul>{row('receive','Arkade funding','+1,234,567,890.12345678 LONGTICKER12 · Unverified','in')}{row('receive',`Arkade funding · ${LONG_NAME}`,'+1,234,567,890.12345678 LONGTICKER12 · Unverified','in')}</ul></Wallet>},
- {id:'status-activity-error',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error={OFFLINE_TEXT} onRetry={noop}/></Wallet>},
+ {id:'status-activity-error',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error={OFFLINE_TEXT}/></Wallet>},
+ {id:'status-renew-nothing',group:'status',render:()=><Wallet below={<section className="stock-warning" role="status"><span>{T.renewNothing}</span><p><button type="button" className="stock-ghost stock-mini">{T.dismiss}</button></p></section>}/>},
  {id:'status-balance-notice',group:'status',render:()=><Wallet home={<><Balance sats="2,099,999,997,690,000"/><Recent/></>} notice={<WalletBalanceNotice notice={{id:'n1',text:'+2,099,999,997,690,000 sats',detail:'Lightning payment',received:true,more:2}} onDismiss={noop}/>}/>},
  {id:'status-balance-notice-masked',group:'status',render:()=><Wallet notice={<WalletBalanceNotice notice={{id:'n2',text:'+50,000 sats',detail:'',received:true,more:0}} masked onDismiss={noop}/>}/>},
  {id:'status-update-link',group:'status',render:()=><Wallet header={<NativeUpdateLink/>}/>},

@@ -86,6 +86,9 @@
 .stock-page .stock-balance em{font-size:18px;font-weight:400;color:var(--slate)}
 .stock-page .stock-balance-state{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--slate)}
 .stock-page .stock-balance-state::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--vert);box-shadow:0 0 0 4px rgba(31,107,82,.13)}
+.stock-page .stock-balance-state.is-working::before{background:var(--navy);box-shadow:0 0 0 4px rgba(16,53,84,.1);animation:native-tor-pulse 1.4s ease-in-out infinite}
+.stock-page .stock-balance-state.is-stale::before{background:var(--or);box-shadow:0 0 0 4px rgba(184,134,43,.16)}
+@media(prefers-reduced-motion:reduce){.stock-page .stock-balance-state.is-working::before{animation:none}}
 .stock-page .stock-balance-side{display:flex;flex-wrap:wrap;gap:7px 24px}
 .stock-page .stock-balance-side>div{display:flex;align-items:baseline;gap:8px;padding:0;border:0;border-radius:0;background:none}
 .stock-page .stock-balance-side b{font-size:13px;font-weight:560;font-variant-numeric:tabular-nums}
