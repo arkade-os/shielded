@@ -1322,7 +1322,7 @@ let directOrigins=0;
 /** A funded wallet on a real default-mode poolApiOf: `post` answers each attempt at POST /spends (undefined: its answer is lost), `read` each GET of that id. */
 async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response|Promise<Response>,mode?:'native'|'sealed'){
  const wallet=await open();clearTimeout((wallet as any).timer);
- const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,ids:new Set<string>(),read:new Set<string>(),down:false,instance:undefined as string|undefined,onBatches:undefined as (()=>void)|undefined,signWith:(()=>Response.json({})) as (sign:number)=>Response|undefined,body:undefined as EpochSpendBody|undefined};
+ const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,ids:new Set<string>(),read:new Set<string>(),down:false,monoBehind:0,instance:undefined as string|undefined,onBatches:undefined as (()=>void)|undefined,signWith:(()=>Response.json({})) as (sign:number)=>Response|undefined,body:undefined as EpochSpendBody|undefined};
  const land=()=>{pool.land('spend',[fromBody(seen.body!)]);return pool.records.at(-1)!.txid!;};
  const raw=(async(url:string,init?:RequestInit)=>{
   const {pathname,search}=new URL(url),path=pathname.replace('/api/rollup','');
@@ -1336,8 +1336,10 @@ async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|
  }) as typeof fetch;
  wallet.api=poolApiOf(`https://direct-${++directOrigins}.test`,mode?markPrivateFetch(mode==='sealed'?markSealedFetch(raw):raw):raw);if(mode==='sealed')(wallet as any).sealedTransport=true;
  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+ // The monotonic clock follows the mocked one, `monoBehind` behind it, so a test can step the two apart.
+ const realNow=performance.now.bind(performance);t.mock.method(performance,'now',()=>Date.now()-seen.monoBehind);
  // Note encryption runs on the threadpool, so a busy machine can spend ticks before the work it waits for exists: only real time bounds the wait.
- const until=async(done:()=>boolean,ms=60_000)=>{const began=performance.now();for(let at=0;;at+=1000){for(let i=0;i<8;i++)await setImmediate();if(done())return;if(at>=ms&&performance.now()-began>30_000)throw new Error('never happened');t.mock.timers.tick(1000);}};
+ const until=async(done:()=>boolean,ms=60_000)=>{const began=realNow();for(let at=0;;at+=1000){for(let i=0;i<8;i++)await setImmediate();if(done())return;if(at>=ms&&realNow()-began>30_000)throw new Error('never happened');t.mock.timers.tick(1000);}};
  return {wallet,seen,until};
 }
 const settledOf=(handle:ShieldedPaymentHandle)=>handle.settled().then(()=>undefined,(error:Error)=>error);
@@ -1396,7 +1398,7 @@ test('a spend POST the opening it was posted to never saw reads as pending for t
 const admissionLimit=()=>Response.json({error:'Too many requests from this address; try again in a minute.',code:'admission-rate-limit'},{status:429,headers:{'Retry-After':'1'}});
 test('a 404 asked for before the grace ended reads pending, however late it is answered',async t=>{
  let held:ReturnType<typeof deferred<Response>>|undefined;
- const {wallet,seen,until}=await directPool(t,()=>undefined,()=>{const asked=Date.now()-seen.postedAt;if(!held&&asked>NATIVE_GRACE_MS-5000&&asked<=NATIVE_GRACE_MS){held=deferred<Response>();return held.promise;}return unknownTo(OPENING)();});opened(wallet,OPENING);
+ const {wallet,seen,until}=await directPool(t,()=>undefined,()=>{const asked=Date.now()-seen.postedAt;if(!held&&seen.posts>0&&asked>NATIVE_GRACE_MS-20_000&&asked<=NATIVE_GRACE_MS){held=deferred<Response>();return held.promise;}return unknownTo(OPENING)();});opened(wallet,OPENING);
  try{
   const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
   await until(()=>!!held||handle.status!=='pending',NATIVE_GRACE_MS);
@@ -1472,6 +1474,31 @@ test('a status that is not ready gives a submit no baseline, so a 404 carrying i
  }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
+const MIN=60_000;
+/** A spend posted to the opening its 404s name, with the two clocks stepped apart by `split` once the POST is out; `posted` holds the POST's answer until `split` has run. */
+async function splitClocks(t:TestContext,split:(seen:{monoBehind:number})=>void,until:(wall:number)=>boolean,holdPost=false){
+ let answer=()=>{};const held=new Promise<void>(r=>{answer=r;});
+ const {wallet,seen,until:wait}=await directPool(t,async()=>{if(holdPost)await held;return Response.json({status:'pending'},{status:202});},unknownTo(OPENING));opened(wallet,OPENING);
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
+  await wait(()=>seen.posts>0);const sent=Date.now();split(seen);answer();
+  await wait(()=>until(Date.now()-sent)||handle.status!=='pending',60*MIN);await flush();
+  return [handle.status,wallet.inFlight.size];
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+}
+test('a forward step of the wallet wall clock does not skip the grace',async t=>{
+ assert.deepEqual(await splitClocks(t,seen=>{t.mock.timers.setTime(Date.now()+16*MIN);seen.monoBehind+=16*MIN;},wall=>wall>16*MIN+30_000),['pending',1],'15 minutes have not passed on the monotonic clock');
+});
+test('a backward step of the wallet wall clock does not skip the grace on the monotonic clock either',async t=>{
+ assert.deepEqual(await splitClocks(t,seen=>{seen.monoBehind-=16*MIN;},wall=>wall>30_000),['pending',1],'15 minutes have not passed on the wall clock');
+});
+test('a backward step of the wallet wall clock does not stretch the window',async t=>{
+ assert.deepEqual(await splitClocks(t,seen=>{seen.monoBehind-=31*MIN;},wall=>wall>20*MIN),['pending',1],'once 15 minutes have passed on the wall clock, 45 have passed on the monotonic one');
+});
+test('a wallet that slept through its POST does not stretch the window on the monotonic clock',async t=>{
+ assert.deepEqual(await splitClocks(t,seen=>{t.mock.timers.setTime(Date.now()+31*MIN);seen.monoBehind+=31*MIN;},wall=>wall>48*MIN,true),['pending',1],'the grace passes only once 45 minutes have passed on the wall clock');
+});
+
 test('a 404 from a pool that names no opening reads pending while the account does not show the spend',async t=>{
  const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),unknownTo());
  try{
