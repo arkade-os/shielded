@@ -116,8 +116,10 @@ test('a user reads "on-chain" with one spelling, hyphenated, everywhere in the a
 
 test('in a notice, two buttons in a row keep apart and Details is one control; the network note keeps its More',()=>{
  const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
- const rules=['.stock-page .stock-warning p>button+button{margin-left:8px}','.stock-page .stock-warning details summary{color:var(--or-ink)}','.stock-page .stock-warning details summary::after{content:none}'];
+ const rules=['.stock-page .stock-warning p>button+button{margin-left:8px}','.stock-page .stock-warning details summary{color:var(--or-ink)}',".stock-page .stock-warning details summary::after{content:'+';margin-left:8px;font-size:inherit}",".stock-page .stock-warning details[open] summary::after{content:'−'}"];
  for(const rule of rules)assert.ok(glass.includes(rule),rule);
+ const opening=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ assert.ok(opening.includes(".wallet-onboarding-options>summary::after {content:'+';margin-left:8px;")&&opening.includes(".wallet-onboarding-options[open]>summary::after {content:'−'}"),'the same marker the opening screen\'s Details uses');
  assert.ok(glass.indexOf(rules[1]!)>glass.indexOf('.stock-page .stock-warning summary::after{color:var(--or-ink);text-decoration:none}'),'after the hint rule it overrides');
  assert.ok(readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8').includes(".stock-warning summary::after{content:'More';"),'the network note, whose summary is the notice\'s own, keeps its hint');
 });
