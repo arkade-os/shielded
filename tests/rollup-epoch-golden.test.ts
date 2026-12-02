@@ -46,13 +46,14 @@ test('the epoch /status carries these paths and these values',async()=>{
  assert.deepEqual(pathsOf(status).sort(),[
   'fundingAddress','message','minimumFundingSats','network.arkUrl','network.dust','network.emulatorKey','network.emulatorUrl','network.emulatorVersion','network.exitDelay.type','network.exitDelay.value',
   'network.nativeAdmission','network.network','network.operatorMaxWeight','network.serverKey','network.weightLimit','phase','pool.address','pool.batches','pool.batchesInEpoch','pool.epoch','pool.epochLen',
-  'pool.erCount','pool.head.txid','pool.head.value','pool.head.vout','pool.heapBytes','pool.maxReserves','pool.nullifiers','pool.operator','pool.padding','pool.pending','pool.prevNoteRoot','pool.reserves',
+  'pool.erCount','pool.head.txid','pool.head.value','pool.head.vout','pool.heapBytes','pool.instance','pool.maxReserves','pool.nullifiers','pool.operator','pool.padding','pool.pending','pool.prevNoteRoot','pool.reserves',
   'pool.root','pool.rsCount','pool.script','pool.token','proving.batch.wasm','proving.batch.zkey','proving.batchJoin.wasm','proving.batchJoin.zkey','proving.batchRecover.wasm','proving.batchRecover.zkey',
   'proving.join.wasm','proving.join.zkey','proving.spend.wasm','proving.spend.zkey','version',
- ]);
+ ],'pool.instance is new on purpose: the opening a wallet compares a 404 against');
+ assert.match(String((status as {pool:{instance:unknown}}).pool.instance),/^[0-9a-f]{16}$/);
  const {proving,pool,...top}=without(status,'network') as Record<string,any>,pair=(c:string)=>({wasm:sha(`${c}.wasm`),zkey:sha(`${c}.zkey`)});
  assert.deepEqual(top,{version:1,phase:'ready',message:'The rollup pool is open.',minimumFundingSats:2000,fundingAddress:'tark1operator'});
- assert.deepEqual(without(pool,'heapBytes','lastBatch','pending','padding'),{
+ assert.deepEqual(without(pool,'heapBytes','instance','lastBatch','pending','padding'),{
   token,operator:'462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b',
   address:'tark1qqdcf32k0vfxgsyet5ldt246q4jaw8scx3sysx0lnstlt6w4m5rc7yrkfkntpvyg80edjkwexza06ca6cl5g3nmusp00k8cvqc75fta7ym2rzt',
   script:'512010764da6b0b0883bf2d959d930bafd63bac7e888cf7c805efb1f0c063d44afbe',batches:202,root:'5867867729133052292667243496802579568941844556107288965176322207124614318495',
