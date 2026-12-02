@@ -499,6 +499,14 @@ export async function pageQuoteRoute<T>(route:()=>Promise<T>,pending:()=>Promise
  catch(error){const start=pending();if(!start)throw error;await start.catch(()=>{});return route();}
 }
 
+/** "Try again" after a failed pull redoes that pull's private sync; the error it returns is what the notice keeps. */
+export async function retryReads(o:{sync?:()=>Promise<unknown>;refresh:()=>Promise<void>}){
+ let error='';
+ if(o.sync)try{await o.sync();}catch(cause){error=readErrorText(cause);}
+ await o.refresh().catch(()=>{});
+ return error;
+}
+
 export async function renewPageCoins(renew:()=>Promise<string|undefined>,sheet:ReturnType<typeof pageSheet>){
  const owner=sheet.begin('Renewing your coins');
  owner.update(()=>({title:'Renewing your coins',steps:['Join the next batch swap','Renewed'],current:0}));

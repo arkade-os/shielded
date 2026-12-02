@@ -520,6 +520,15 @@ test('any action the wallet started, proven not sent, is a failure; unproven it 
  const unproven=await merge(false);assert.deepEqual([unproven?.title,unproven?.state],['Not confirmed yet','unknown']);
 });
 
+test('Try again after a failed pull redoes its private sync, and its error clears only when that sync succeeds',async()=>{
+ const calls:string[]=[],run=(sync?:()=>Promise<unknown>,refresh=async()=>{calls.push('refresh');})=>page.retryReads({sync,refresh});
+ assert.equal(await run(async()=>{calls.push('sync');throw new Error('Failed to fetch');}),page.OFFLINE_TEXT,'failing again, the notice stays with the new error');
+ assert.equal(await run(async()=>{calls.push('sync');}),'');
+ assert.equal(await run(),'','no failed pull, nothing to redo');
+ assert.deepEqual(calls,['sync','refresh','sync','refresh','refresh'],'the sync first, then the reads, every time');
+ assert.equal(await run(undefined,async()=>{throw new Error('closed');}),'','a read that throws cannot leave Trying… behind');
+});
+
 test('a plain failed handle retains its string error when the page catches settlement',async()=>{
  const release=deferred();const states:unknown[]=[];
  const handle=makeHandle('plain',async emit=>{emit({status:'sent'});await release.promise;throw 'pool refused';});

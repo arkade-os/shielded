@@ -44,7 +44,7 @@ test('a failed read is one notice: the wallet\'s sentence, one action in its own
  let pressed=0;const button=(node:any):any=>!node||typeof node!=='object'?undefined:node.type==='button'?node:[node.props?.children].flat(Infinity).map(button).find(Boolean);
  const press=(retrying:boolean)=>button(ReadFailure({native:false,detail:'x',retrying,onRetry:()=>{pressed++;}})).props.onClick();
  press(true);assert.equal(pressed,0,'a press while trying does nothing');press(false);assert.equal(pressed,1);
- assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes("{const refresh=refreshRef.current;if(!refresh){setPullSyncError('');return;}setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current){setRetrying(false);setPullSyncError('');}});}"),'the notice stays mounted under the focused button until the read answers');
+ assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes(".then(error=>{if(mounted.current){setRetrying(false);setPullSyncError(error);}});}"),'the notice stays mounted under the focused button until the retry answers');
  assert.doesNotMatch(view({native:false,retrying:false}),/<button/,'no action while a payment holds the wallet open');
 });
 
@@ -54,15 +54,15 @@ test('Home prints one notice for a failed read, wired to the one retry, and no s
  assert.ok(wallet.includes('{readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}'));
  assert.ok(wallet.includes("const readProblem=ready?[...new Set([startupError,refreshError,pullSyncError].filter(Boolean))].join(' '):'';"));
  assert.ok(wallet.includes('<WalletSyncStatus privateReady={synced} error={startupError||refreshError||pullSyncError||refreshBusy} retrying={retrying}/>'));
- assert.ok(wallet.includes("const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;if(!refresh){setPullSyncError('');return;}setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current){setRetrying(false);setPullSyncError('');}});};"),'both hosts re-read where the browser did; where it reloads, native has no button and the header panel keeps the one Reconnect');
+ assert.ok(wallet.includes("const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;if(!refresh)return;setRetrying(true);void retryReads({sync:wallet&&pullSyncError?()=>wallet.syncIfMoved():undefined,refresh:()=>refresh.request(true)}).then(error=>{if(mounted.current){setRetrying(false);setPullSyncError(error);}});};"),'both hosts re-read where the browser did; where it reloads, native has no button and the header panel keeps the one Reconnect');
 });
 
 test('"Trying…" cannot stick: a reload never sets it, and a re-read sets it only when there is a read to await',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),retry=/const readRetry=([^\n]*)/.exec(wallet)?.[1]??'';
  const [reloadBranch,reread]=retry.split('):()=>');
  assert.doesNotMatch(reloadBranch??'',/setRetrying/,'a native host can reconnect without remounting this view, so nothing would clear it');
- assert.match(reread??'',/^\{const refresh=refreshRef\.current;if\(!refresh\)\{setPullSyncError\(''\);return;\}setRetrying\(true\);/);
- assert.match(reread??'',/\.finally\(\(\)=>\{if\(mounted\.current\)\{setRetrying\(false\);/);
+ assert.match(reread??'',/^\{const refresh=refreshRef\.current;if\(!refresh\)return;setRetrying\(true\);/,'with nothing to redo, nothing is cleared either');
+ assert.match(reread??'',/\.then\(error=>\{if\(mounted\.current\)\{setRetrying\(false\);setPullSyncError\(error\);\}\}\)/,'retryReads never rejects, so this always runs');
 });
 
 test('Activity says it is reading until history arrives, says quietly when a read failed or is paused, and only then is empty',async()=>{
