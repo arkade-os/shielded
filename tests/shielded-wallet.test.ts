@@ -21,7 +21,7 @@ import {epochTransferBody,type EpochSpendBody} from '../src/shielded/epoch-pool.
 import type {SubmitMember} from '../src/shielded/submit.ts';
 import type {PoolApi,RollupPoolStatus} from '../src/shielded/pool.ts';
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
-import {historyDirection,pageActivityHistory,pageActivityNotice,pageSheet} from '../app/src/shielded-page.ts';
+import {historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
 import {lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
@@ -1719,4 +1719,37 @@ test('a fee refresh waiting for an older heartbeat rejects when the wallet close
   assert.match((await fee)?.message??'resolved',/wallet was closed/);
   assert.equal(reads,1);assert.equal(wallet.pool.status,before);
  }finally{older.resolve(status(0));await Promise.allSettled([heartbeat,fee]);await wallet.dispose();}
+});
+
+test('once a payment exists, only the wallet\'s own released verdict reads as not sent',async t=>{
+ const outcome=async(api:(pool:ReturnType<typeof epochPool>)=>PoolApi,drive?:(settled:Promise<unknown>)=>Promise<void>)=>{
+  const wallet=await open(),pool=await fundPrivate(wallet,[{amount:500n}]);clearTimeout((wallet as any).timer);
+  wallet.api=api(pool);if(drive)t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+  try{
+   const handle=await wallet.pay(recipient.address,100n),settled=handle.settled().then(()=>undefined,(error:unknown)=>error);
+   await drive?.(settled);
+   const error=await settled;assert.ok(error,'the payment failed');
+   return {unknown:outcomeUnknown(error,true),message:(error as Error).message};
+  }finally{t.mock.timers.reset();await wallet.dispose();}
+ };
+ const included=await outcome(pool=>(async(path:string,body?:unknown)=>path==='/spends'?{}:path.startsWith('/spends/')?{status:'included',batch:1}:(()=>{throw new Error('The pool did not answer (network error).');})()) as PoolApi);
+ assert.deepEqual(included,{unknown:true,message:'The pool did not answer (network error).'},'it landed, then the sync failed: may be in');
+ const refused=await outcome(pool=>(async(path:string,body?:unknown)=>path==='/spends'?(()=>{throw Object.assign(new Error('stale-anchor'),{status:400,code:'stale-anchor'});})():pool.api(path,body as never)) as PoolApi);
+ assert.deepEqual(refused,{unknown:false,message:'stale-anchor'},'refused before admission twice, and released: not sent');
+ const late=await outcome(()=>(async(path:string)=>path==='/spends'?{}:{status:'pending'}) as PoolApi,async settled=>{let done=false;void settled.then(()=>{done=true;});for(let i=0;i<400&&!done;i++){await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(60_000);}});
+ assert.deepEqual(late,{unknown:true,message:'The spend did not settle in time; the pool may still include it.'},'pending at its deadline: may be in');
+ const quotes=pageQuotes(()=>{}),before=await quotes.send({wallet:{},revision:0,key:'k'},{} as never).then(()=>undefined,(error:unknown)=>error);
+ assert.equal(outcomeUnknown(before,false),false,'nothing exists before the handle: not sent');
+});
+
+test('a settle timeout on a pending spend carries no verdict, so only the payment having started makes it may be in',async()=>{
+ const wallet=await open();await fundPrivate(wallet,[{amount:500n}]);clearTimeout((wallet as any).timer);
+ let stopped=false;
+ wallet.api=(async(path:string)=>{if(stopped)throw new Error('test over');return path==='/spends'?{}:{status:'pending'};}) as never;
+ try{
+  const handle=await wallet.pay(recipient.address,100n),error=await handle.settled({timeoutMs:50}).then(()=>undefined,(e:unknown)=>e);
+  assert.match((error as Error).message,/settle timeout/,'the SDK\'s own timeout, not a ReservationFailure');
+  assert.equal((error as {release?:unknown}).release,undefined);
+  assert.deepEqual([outcomeUnknown(error,true),outcomeUnknown(error,false)],[true,false]);
+ }finally{stopped=true;await wallet.dispose();}
 });

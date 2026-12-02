@@ -41,8 +41,6 @@
 .stock-card textarea:focus{outline:none;border-color:var(--or);box-shadow:0 0 0 3px rgba(184,134,43,.18)}
 @media(max-width:600px){.stock-history dd:has(>.stock-copy){grid-column:1/-1}}
 
-.stock-route{display:grid;gap:.15rem;padding:.6rem .75rem;border:1px solid var(--rule);border-radius:.5rem}
-.stock-route small{color:var(--slate)}
 /* An address or key has no break points; without this its min-content widens the whole grid past the screen. */
 .stock-card{overflow-wrap:anywhere}
 .stock-shell>*{min-width:0}

@@ -139,18 +139,18 @@ test('Paste uses the native clipboard adapter, and Send keeps its sheet and spin
  assert.match(source('../src-tauri/capabilities/main.json'),/"shielded-platform:allow-clipboard-text"/);
  assert.match(source('../src-tauri/plugins/shielded-platform/android/src/main/java/io/arkade/shielded/platform/ShieldedPlatformPlugin.kt'),/fun clipboardText\(invoke: Invoke\)/);
  const submit=/const submit=\(\)=>\{if\(quote\)\{([\s\S]*?)\},routeCopy/.exec(wallet)?.[1]??'';
- assert.doesNotMatch(submit.split('try{')[0]!,/setSheetOpen\(false\)/,'the sheet does not close before the payment is prepared');
- assert.match(submit,/\}finally\{if\(mounted\.current\)setSheetOpen\(false\);\}/);
+ assert.doesNotMatch(submit.split('const handle=await quotes.send(')[0]!,/setSheetOpen\(false\)/,'the sheet does not close before the payment is prepared');
+ assert.match(submit,/const handle=await quotes\.send\([^;]*\);started=true;if\(mounted\.current\)setSheetOpen\(false\);setSent\(s=>s&&\{\.\.\.s,started:true\}\);return handle;/,'and closes it once the payment exists, not when preparing it fails');
  assert.match(wallet,/aria-busy=\{busy\|\|quoting\}>\{busy\|\|quoting\?<><span className="stock-spinner" aria-hidden="true"\/>/);
 });
 
 test('Send ignores a confirm in the quote\'s first moment and its route always restates the amount and recipient',async()=>{
  const {readFileSync}=await import('node:fs');
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.match(wallet,/const submit=\(\)=>\{if\(quote\)\{if\(!quotes\.confirmable\(quoteContext\)\)return;const dest=to\.trim\(\);void run\(/,'returns before run(), so no failed sheet opens');
- const route=/\{quote&&<div className="stock-route">([\s\S]*?)<\/div>\}/.exec(wallet)?.[1]??'';
- assert.match(route,/<small>Amount \{assetId\?assetText\(units!,assetId,sendMeta\):`\$\{sats\(quote\.amount\)\} sats`\}(?:\{assetId&&quote\.amount>0&&<> · with \{sats\(quote\.amount\)\} sats<\/>\})? · To \{contactNameOf\(names,to\.trim\(\)\)\?\?\(to\.trim\(\)\.length>13\?short\(to\.trim\(\)\):to\.trim\(\)\)\}<\/small>/);
- assert.doesNotMatch(route.split('<small>Amount')[0]!,/quote\.fee>0/,'not only when there is a fee');
+ assert.match(wallet,/const submit=\(\)=>\{if\(quote\)\{if\(!quotes\.confirmable\(quoteContext\)\)return;const from=draft\.current;let started=false,owns=false;const dest=to\.trim\(\);void run\(/,'returns before run(), so no failed sheet opens');
+ assert.ok(wallet.includes('review=shownQuote&&paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),asset:assetId?assetText(units!,assetId,sendMeta):undefined})'));
+ const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8');
+ assert.match(review,/<dl>\s*<dt>You send<\/dt><dd className="stock-review-amount">\{review\.send\}<\/dd>\s*<dt>To<\/dt><dd>/,'not only when there is a fee');
 });
 
 test('a wallet-announced action takes the sheet only when no user action owns it',async()=>{
@@ -214,6 +214,6 @@ test('every end of a user action releases the sheet, including the busy flag cle
 
 test('an asset quote restates the sats its route carries with the asset',async()=>{
  const {readFileSync}=await import('node:fs');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes("<small>Amount {assetId?assetText(units!,assetId,sendMeta):`${sats(quote.amount)} sats`}{assetId&&quote.amount>0&&<> · with {sats(quote.amount)} sats</>} · To {"),'the withdraw rail carries the typed sats or dust; the shielded rail carries none, so says nothing');
+ const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8');
+ assert.ok(review.includes('send:o.asset&&quote.amount>0?`${amount} with ${sats(quote.amount)} sats`:amount'),'the withdraw rail carries the typed sats or dust; the shielded rail carries none, so says nothing');
 });
