@@ -22,6 +22,7 @@ export interface WalletOnboardingProps {
  onCreate:()=>void;
  onRestore:()=>void;
  onReconnect:()=>void;
+ onReload?:()=>void;
  torHealth?:NativeTorHealthState;
  onToggleTor?:()=>void;
  transportBusy?:boolean;
@@ -74,7 +75,7 @@ export function EngravedShield(){
  </svg></div>;
 }
 
-export default function WalletOnboarding({transport,setup,busy,opening=false,stalled=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,onShowPhrase,confirm,children}:WalletOnboardingProps){
+export default function WalletOnboarding({transport,setup,busy,opening=false,stalled=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,onReload,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,onShowPhrase,confirm,children}:WalletOnboardingProps){
  const [restoring,setRestoring]=useState(false),[confirming,setConfirming]=useState(false),[erasing,setErasing]=useState(false),[privacyPanel,changePrivacyPanel]=useReducer(walletPrivacyPanel,null),id=useId();
  const [passkeyWords,setPasskeyWords]=useState<PasskeyWordCount>(12),[passkeyAction,setPasskeyAction]=useState<'create'|'restore'>(),[passkeyStep,setPasskeyStep]=useState(false),[leftOver,setLeftOver]=useState(false);
  const onTorOpenChange=useCallback((open:boolean)=>changePrivacyPanel({panel:'tor',open}),[]);
@@ -101,6 +102,7 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,sta
     {opening?<p className="wallet-onboarding-phase wallet-onboarding-opening-phase" role="status" aria-live="polite"><span className={'wallet-onboarding-spinner'+(stalled?' is-still':'')} aria-hidden="true"/><span>{phase||'Preparing your private wallet'}</span></p>
      :(!setup||waiting)&&<p className="wallet-onboarding-phase" role="status">{(busy||waiting)&&<span className="wallet-onboarding-spinner" aria-hidden="true"/>}{phase||(native?(direct?'Connecting directly':tor?'Connecting to Tor':'Opening Shielded'):'Opening your wallet')}</p>}
     {error&&(opening&&stalled?<details className="wallet-onboarding-options"><summary>Details</summary>{error}</details>:<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>)}
+    {onReload&&<div className="wallet-onboarding-actions"><button className="wallet-onboarding-secondary" type="button" onClick={onReload}>Reload</button></div>}
     {opening&&error&&!stalled&&<div className="wallet-onboarding-actions"><button className="wallet-onboarding-primary" type="button" disabled={busy} onClick={onReconnect}>{busy?'Opening…':'Reload wallet'}</button></div>}
     {!opening&&(restore?<form className="wallet-onboarding-restore-form" onSubmit={event=>{event.preventDefault();if(!disabled&&phrase.trim()){setPasskeyAction(undefined);onRestore();}}}>
      <label htmlFor={phraseId}>Recovery phrase</label>

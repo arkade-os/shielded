@@ -18,7 +18,7 @@ import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
 import {NO_SWAP_LINE,lightningAddressQr,releaseLine,sendLimitLine} from '../src/rollup-client.ts';
-import {OFFLINE_TEXT,OPEN_RETRY_LINE,PAGE_BUSY_NOTICE,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
+import {OFFLINE_TEXT,OPEN_RETRY_LINE,PAGE_BUSY_NOTICE,WALLET_EXISTS,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
 import type {SheetState} from '../src/shielded-page.ts';
@@ -57,7 +57,7 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  couldNotOpen:copied(RW,'Wallet could not open'),phrase:copied(RW,'Recovery phrase',"title=\"Recovery phrase\""),where:copied(RW,'Where',"<dt>Where</dt>"),status:copied(RW,'Status',"<dt>Status</dt>"),payoutPublic:copied(RW,'The payout is public until it enters the pool.'),waitingToShield:copied(RW,'Received; waiting to shield'),
  to:copied(RW,'To',"<label>To<input"),toPlaceholder:copied(RW,'Address or invoice'),scan:copied(RW,'Scan a payment code',"aria-label=\"Scan a payment code\""),paste:copied(RW,'Paste',"aria-label=\"Paste\""),amount:copied(RW,'Amount',"[['Amount',amount]"),time:copied(RW,'Time',"['Time',when(item.createdAt)]"),
  unifiedLine:copied(RW,'Any Lightning wallet can pay this address.'),shieldedLine:copied(RW,'Share this for direct private payments inside the pool.'),arkadeLine:copied(RW,'Eligible deposits move into your private balance while this wallet is open.'),shieldedLoading:copied(RW,'Preparing your shielded address…'),
- expired:copied('app/src/shielded-page.ts','This quote expired. Review again for a new one.'),deadline:copied('src/shielded/pool.ts','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),noAnswer:copied('src/shielded/pool.ts','The pool did not answer (network error).'),walletChanged:copied(RW,'The wallet changed. Review its route again.'),
+ expired:copied('app/src/shielded-page.ts','This quote expired. Review again for a new one.'),deadline:copied('src/shielded/pool.ts','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),noAnswer:copied('src/shielded/pool.ts','The pool did not answer (network error).'),walletChanged:copied(RW,'The wallet changed. Review its route again.'),nothingToPaste:copied(RW,'Nothing to paste.',"setCodeError('Nothing to paste.')"),toError:copied(RW,'stock-to-error','{codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}'),
  settled:copied(RW,'Settled',"item.settled?'Settled':'Preconfirmed'"),preconfirmed:copied(RW,'Preconfirmed',"item.settled?'Settled':'Preconfirmed'"),funding:copied(RW,'Arkade funding'),
  max:copied(RW,'Max',">Max</button>"),amountLabel:copied(RW,'Amount',"<label>Amount ({unit})"),combine:copied(RW,'Combine notes',">Combine notes</button>"),
  viewKey:copied(RW,'View key · read only'),showView:copied(RW,'Show view key',">Show view key</button>"),fullKey:copied(RW,'Full viewing key · sees spends'),showFull:copied(RW,'Show full viewing key',">Show full viewing key</button>"),
@@ -172,6 +172,7 @@ export const STATES:GalleryState[]=[
  {id:'onboarding-opening-retry-failed',group:'first-run',render:()=>opening(OPEN_RETRY_LINE,'ready',{stalled:true,error:T.noAnswer})},
  {id:'onboarding-startup-error',group:'first-run',render:()=>onboarding({setup:false,phase:T.couldNotOpen,error:OFFLINE_TEXT,onShowPhrase:showPhrase({error:OFFLINE_TEXT})})},
  {id:'onboarding-startup-error-phrase',group:'first-run',render:()=>onboarding({setup:false,phase:T.couldNotOpen,error:OFFLINE_TEXT,onShowPhrase:showPhrase({error:OFFLINE_TEXT}),children:<div className="stock-page stock-phrase-host"><WalletSettings view="phrase" title={T.phrase} returnTo="[data-show-phrase]" onClose={noop}>{panel()}</WalletSettings></div>})},
+ {id:'onboarding-wallet-exists',group:'first-run',render:()=>onboarding({error:WALLET_EXISTS,onReload:noop})},
  {id:'onboarding-confirm-passkey',group:'first-run',render:()=>onboarding({passkey,confirm:{onConfirm:noop,onStartOver:noop}})},
  {id:'onboarding-unlock-browser',group:'first-run',render:()=>onboarding({unlock:{label:passkeyUserName(AT),onUnlock:noop,onUsePhrase:noop}})},
  {id:'onboarding-unlock-replace',group:'first-run',render:()=>onboarding({unlock:{label:passkeyUserName(AT),onUnlock:noop,onUsePhrase:noop}}),play:[press('button','Use recovery phrase instead')]},
@@ -220,6 +221,7 @@ export const STATES:GalleryState[]=[
  {id:'send-result-unknown-own',group:'send',render:()=>result(privateReview,failedSend(Object.assign(new Error(T.deadline),{code:'outcome-unknown'}),true))},
  {id:'send-result-unknown-other',group:'send',render:()=>result(privateReview,failedSend(new Error(T.noAnswer),true))},
  {id:'send-compose-amount',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><button type="button" className="stock-textlink stock-max">{T.max}</button><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue=""/></label></div><p className="stock-muted">{sendLimitLine(184250n,'sats',true)} <button type="button" className="stock-textlink">{T.combine}</button></p></form>)},
+ {id:'send-paste-nothing',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-to"><label>{T.to}<input id="stock-to" placeholder={T.toPlaceholder} autoComplete="off" spellCheck={false} aria-describedby={T.toError}/></label><button type="button" className="icon-button" aria-label={T.scan}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label={T.paste}><Icon name="paste"/></button></div><p id={T.toError} className="stock-blocked" role="alert">{T.nothingToPaste}</p></form>)},
 
  {id:'status-soundbar-active',group:'status',render:()=><Wallet overlay={<Soundbar item={step({})} onDismiss={noop}/>}/>},
  {id:'status-soundbar-done',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:4,done:true})} onDismiss={noop}/>}/>},

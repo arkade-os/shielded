@@ -291,7 +291,7 @@ test('the review says Preparing… until the payment exists and Sending… after
 test('a scan, paste or payment link clears a shown result, and a payment it replaced cannot show its result later',()=>{
  const wallet=page(),fill=wallet.slice(wallet.indexOf('const fill=(code:string,replace=false)=>{'),wallet.indexOf('const paste='));
  assert.ok(fill.startsWith('const fill=(code:string,replace=false)=>{\n  payment.current=undefined;setSent(undefined);'.replace('\n',wallet.includes('\r\n')?'\r\n':'\n')),'before any field is written, on every path through fill');
- for(const caller of ['fill(await readWalletClipboard())','fill(pendingLink.code,pendingLink.replace)','fill(paymentRequest.uri,true)','setScanning(false);fill(code);'])assert.ok(wallet.includes(caller),caller);
+ for(const caller of ['if(text.trim())fill(text);','fill(pendingLink.code,pendingLink.replace)','fill(paymentRequest.uri,true)','setScanning(false);fill(code);'])assert.ok(wallet.includes(caller),caller);
  assert.equal(wallet.match(/[^.\w]fill\(/g)?.length,4,'those four callers and no other');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});payment.current=review;'));
  assert.equal(wallet.match(/resultTakesPanel\(sendShown\.current,payment\.current,review,from,draft\.current\)/g)?.length,2,'both setters check the payment is still the one on screen');

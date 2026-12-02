@@ -328,3 +328,11 @@ test('replacing a locked or missing wallet promises what the phrase restores, no
  assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('{`This replaces the ${unlock?\'locked\':\'missing\'} wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning payments still in progress on this device may need the old data.`}'));
  assert.match(html,/Use recovery phrase instead/);
 });
+
+test('"A wallet already exists in this browser. Reload to open it." comes with Reload, in a row of its own',async()=>{
+ const {WALLET_EXISTS}=await import('../app/src/shielded-page.ts');
+ const html=render({error:WALLET_EXISTS,onReload(){}});
+ assert.match(html,/<p id="[^"]*" class="wallet-onboarding-error" role="alert">A wallet already exists in this browser\. Reload to open it\.<\/p><div class="wallet-onboarding-actions"><button class="wallet-onboarding-secondary" type="button">Reload<\/button><\/div>/);
+ assert.doesNotMatch(render({error:WALLET_EXISTS}),/>Reload<\/button>/);
+ assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes('onReload={restoreError.startsWith(WALLET_EXISTS)?reload:undefined}'),'the suffixed passkey variant too');
+});

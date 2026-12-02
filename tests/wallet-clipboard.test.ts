@@ -32,3 +32,9 @@ test('native clipboard errors propagate without falling back or exposing clipboa
  const clipboard=createWalletClipboard(()=>true,async()=>{throw new Error('Clipboard unavailable');},()=>{throw new Error('unexpected browser fallback');});
  await assert.rejects(clipboard.readText(),/Clipboard unavailable/);await assert.rejects(clipboard.writeText('private'),/Clipboard unavailable/);
 });
+
+test('a clipboard with nothing usable throws the one message the page answers with "Nothing to paste."',async()=>{
+ const {NO_PAYMENT_TEXT}=await import('../app/src/wallet-clipboard.ts');
+ assert.equal(NO_PAYMENT_TEXT,'The clipboard holds no usable payment text.');
+ for(const held of [undefined,'x'.repeat(8193)])await assert.rejects(createWalletClipboard(()=>false,async()=>undefined,()=>({readText:async()=>held as string,writeText:async()=>{}})).readText(),{message:NO_PAYMENT_TEXT});
+});
