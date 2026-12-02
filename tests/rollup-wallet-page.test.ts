@@ -362,6 +362,8 @@ test('the bar keeps the raw text under its steps, never as the main line',()=>{
  assert.match(html,/<ol class="stock-steps" id="stock-soundbar-steps">.*<li>The pool answered 503\.<\/li><\/ol>/);
  assert.match(html,/class="stock-soundbar is-unknown is-idle|class="stock-soundbar is-unknown"/);
  assert.match(html,/<b>Sending privately may still go through\. Check Activity\.<\/b>/);
+ assert.doesNotMatch(html,/class="error"/,'no red step under an amber bar');
+ assert.match(renderToStaticMarkup(createElement(Soundbar,{item:soundbarItem({sheet:{...sheet,unknown:false},recovering:false,inFlight:false,recoveryLine:''}),onDismiss(){}})),/<li class="error"><i><\/i>Submit to the pool<\/li>/);
 });
 
 test('amber mirrors the failed bar\'s rules, each right after its sibling',()=>{

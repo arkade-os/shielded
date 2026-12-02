@@ -60,7 +60,7 @@ export function Soundbar({item,onDismiss}:{item?:SoundbarItem;onDismiss:()=>void
  return <>
   {map&&<svg width="0" height="0" aria-hidden="true" focusable="false" style={{position:'absolute',pointerEvents:'none'}}><defs><filter id="wallet-liquid-glass" x="0" y="0" width={map.width} height={map.height} filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" colorInterpolationFilters="sRGB"><feImage href={map.href} x="0" y="0" width={map.width} height={map.height} preserveAspectRatio="none" result="displacement"/><feDisplacementMap in="SourceGraphic" in2="displacement" scale="24" xChannelSelector="R" yChannelSelector="G"/></filter></defs></svg>}
   <aside ref={bar} className={'stock-soundbar'+(item?` is-${item.state}`:' is-idle')+(open?' is-open':'')+(map?' has-refraction':'')} aria-label="Wallet activity">
-  {steps&&<ol className="stock-steps" id="stock-soundbar-steps">{steps.steps.map((label,i)=><li key={i} className={steps.error&&i===steps.current?'error':i<steps.current||steps.done?'done':i===steps.current?'active':''}><i/>{label}</li>)}{steps.error&&steps.error!==PAUSED_ERROR&&<li>{steps.error}</li>}</ol>}
+  {steps&&<ol className="stock-steps" id="stock-soundbar-steps">{steps.steps.map((label,i)=><li key={i} className={steps.error&&i===steps.current?(item?.state==='failed'?'error':''):i<steps.current||steps.done?'done':i===steps.current?'active':''}><i/>{label}</li>)}{steps.error&&steps.error!==PAUSED_ERROR&&<li>{steps.error}</li>}</ol>}
   <div className="stock-soundbar-bar">
    <span className="stock-eq" aria-hidden="true"><i/><i/><i/><i/><i/></span>
    <span className="stock-soundbar-text" role="status" aria-live="polite" aria-atomic="true">{item&&<><b>{item.title}</b><span>{item.line}</span></>}</span>
