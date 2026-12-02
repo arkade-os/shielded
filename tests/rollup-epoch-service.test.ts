@@ -360,15 +360,15 @@ async function restoring(t:TestContext){
  const store=openSpendStore(join(directory,'spends')),now=Date.now();
  store.save({id:slow.id,status:'pending',nullifier:String(slow.slot.nullifiers[0]),statement:String(slow.publics[0]),from:0,at:now-2,spend:encodeEpochSpend(slow as never,ref)});
  store.save({id:resent.id,status:'pending',nullifier:String(resent.slot.nullifiers[0]),statement:String(resent.publics[0]),from:0,at:now-1,spend:encodeEpochSpend(resent as never)});
- const read=net.indexer.getVirtualTxs;let release=()=>{},reached=false;const gate=new Promise<void>(r=>{release=r;});
- net.indexer.getVirtualTxs=async(ids:string[])=>{reached=true;await gate;return read(ids);};
+ const read=net.indexer.getVirtualTxs;let release=()=>{},reached=false,failing=false;const gate=new Promise<void>(r=>{release=r;});
+ net.indexer.getVirtualTxs=async(ids:string[])=>{reached=true;await gate;if(failing)throw new Error('the indexer went away with the closed pool');return read(ids);};
  t.after(()=>{net.indexer.getVirtualTxs=read;release();});
  const again=await net.open(directory,join(directory,'keys'),'64');t.after(()=>again.close());
  const opening=again.step();
  await until('restore() is waiting on the first record',()=>reached,net);
- return {net,again,resent,done:async()=>{release();await opening;net.indexer.getVirtualTxs=read;}};
+ return {net,directory,again,slow,resent,fail:()=>{failing=true;},done:async()=>{release();await opening;net.indexer.getVirtualTxs=read;}};
 }
-test('R8-T1 nothing is admitted while restore() runs, so a resend is never served dropped while it waits to land',async t=>{
+test('nothing is admitted while restore() runs, so a resend is never served dropped while it waits to land',async t=>{
  const {net,again,resent,done}=await restoring(t);
  const admitted=await again.submit(resent as never).then(()=>true,()=>false);
  assert.deepEqual([again.ready(),admitted,again.instance()],[false,false,undefined],'a restoring pool admits nothing and names no opening');
@@ -378,6 +378,14 @@ test('R8-T1 nothing is admitted while restore() runs, so a resend is never serve
  assert.deepEqual(served,{status:'pending'},'restored from its record, never dropped');
 });
 
+test('a pool closed while restore() runs writes nothing more, names no opening and never reads ready',async t=>{
+ const {directory,again,slow,resent,fail,done}=await restoring(t);
+ again.close();fail();await done();
+ const records=[slow,resent].map(s=>JSON.parse(readFileSync(join(directory,'spends',`${s.id}.json`),'utf8')).status);
+ const admitted=await again.submit(resent as never).then(()=>true,()=>false);
+ assert.deepEqual([again.instance(),again.status().pool?.instance,again.status().phase==='ready',again.ready(),admitted,records],[undefined,undefined,false,false,false,['pending','pending']]);
+});
+
 test('a status read during restore() names no opening, and a spend read is answered not open yet',async t=>{
  const {again,done}=await restoring(t),request=await listen(again);
  const status=await (await request('/api/rollup/status')).json(),missing=await request('/api/rollup/spends/'+'ab'.repeat(16));
@@ -385,7 +393,7 @@ test('a status read during restore() names no opening, and a spend read is answe
  await done();
 });
 
-test('R8-T2 a dropped deposit whose correction to included cannot be written still reads included after a restart',async t=>{
+test('a dropped deposit whose correction to included cannot be written still reads included after a restart',async t=>{
  const {net,id,publish,answering,copy}=await abandonedThatLanded(),receipt=await publish(),directory=copy('rollup-epoch-adopted-ro-');
  answering(true);t.after(()=>answering(false));
  const record=join(directory,'spends',`${id}.json`);chmodSync(record,0o444);t.after(()=>{if(existsSync(record))chmodSync(record,0o644);});
@@ -396,7 +404,7 @@ test('R8-T2 a dropped deposit whose correction to included cannot be written sti
  assert.deepEqual((await reopen(net,directory)).spend(id),{status:'included',batch:0,txid:receipt.txid},'a restart must not take back a landing the pool already served');
 });
 
-test('R8-T3 a spend whose drop can be neither written nor removed is reported once, not on every tick',async t=>{
+test('a spend whose drop can be neither written nor removed is reported once, not on every tick',async t=>{
  const net=offline(),directory=scratch('rollup-epoch-flood-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
  await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
  const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
@@ -413,7 +421,7 @@ test('R8-T3 a spend whose drop can be neither written nor removed is reported on
  assert.deepEqual([service.spend(id)?.status,net.logs.filter(line=>line.includes(id)).length-before],['pending',0],'each warning once per spend');
 });
 
-test('R8-T5 a closed instance admits nothing and names no opening',async()=>{
+test('a closed instance admits nothing and names no opening',async()=>{
  const net=offline(),directory=scratch('rollup-epoch-closed-'),service=await ready(net,directory,keySet('epoch'),'64');
  const spend=epochSpend(deposit(anchors(service),0n)) as Stored;
  service.close();

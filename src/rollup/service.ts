@@ -262,6 +262,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  /** Re-admits spends that were waiting when the service stopped, oldest first so groups keep the order their id commits to. */
  async function restore(operator:RollupEpochOperator){
   for(const record of store.load()){
+   // A pool closed while it restores leaves the rest to the next opening, which owns the directory now.
+   if(stopped)return;
    if(Date.now()-record.at>3600_000){removeRecord(record.id);continue;}
    const statement=record.statement??record.spend?.publics[0];
    const entry={status:record.status,nullifier:record.nullifier,...(statement?{statement}:{}),...(record.from!==undefined?{from:record.from}:{}),at:record.at,...(record.batch!==undefined?{batch:record.batch}:{}),...(record.txid?{txid:record.txid}:{}),...(record.reason?{reason:record.reason}:{})};
@@ -271,7 +273,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    if(record.status!=='pending'||!record.spend)continue;
    if(landed(operator.state,BigInt(record.nullifier))){settleLanded(record.id,entry);continue;}
    try{const {spend}=record,coin=spend.coin?await resolveCoin(spend.coin):undefined;await operator.submit({...decodeEpochSpend(spend as EncodedEpochSpend),...(coin?{coin}:{})});}
-   catch(error){settle(record.id,{status:'dropped',reason:'It could not be re-admitted after the pool restarted: '+(error as Error).message});}
+   catch(error){if(!stopped)settle(record.id,{status:'dropped',reason:'It could not be re-admitted after the pool restarted: '+(error as Error).message});}
   }
  }
 
@@ -352,7 +354,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    onDrop,verify,...(fee?{depositFee:fee.operator}:{})});
   const address=new ArkAddress(hex.decode(network.serverKey),pool.tree.pkScript.subarray(2),'tark').encode();
   live={operator,network,genesis:saved,address,pool,leaves,indexer};
-  await restore(operator);instance=randomBytes(8).toString('hex');
+  await restore(operator);if(stopped)return;instance=randomBytes(8).toString('hex');
   status={...status,phase:'ready',message:'The rollup pool is open.',fundingAddress};
   run({spend:prover('epoch-spend'),join:prover('epoch-join')});
  }
