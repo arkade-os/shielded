@@ -1474,31 +1474,31 @@ test('a status that is not ready gives a submit no baseline, so a 404 carrying i
  }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
-const MIN=60_000;
-/** A spend posted to the opening its 404s name, with the two clocks stepped apart by `split` once the POST is out; `posted` holds the POST's answer until `split` has run. */
-async function splitClocks(t:TestContext,split:(seen:{monoBehind:number})=>void,until:(wall:number)=>boolean,holdPost=false){
- let answer=()=>{};const held=new Promise<void>(r=>{answer=r;});
- const {wallet,seen,until:wait}=await directPool(t,async()=>{if(holdPost)await held;return Response.json({status:'pending'},{status:202});},unknownTo(OPENING));opened(wallet,OPENING);
- try{
-  const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
-  await wait(()=>seen.posts>0);const sent=Date.now();split(seen);answer();
-  await wait(()=>until(Date.now()-sent)||handle.status!=='pending',60*MIN);await flush();
-  return [handle.status,wallet.inFlight.size];
- }finally{t.mock.timers.reset();await wallet.dispose();}
-}
-test('a forward step of the wallet wall clock does not skip the grace',async t=>{
- assert.deepEqual(await splitClocks(t,seen=>{t.mock.timers.setTime(Date.now()+16*MIN);seen.monoBehind+=16*MIN;},wall=>wall>16*MIN+30_000),['pending',1],'15 minutes have not passed on the monotonic clock');
-});
-test('a backward step of the wallet wall clock does not skip the grace on the monotonic clock either',async t=>{
- assert.deepEqual(await splitClocks(t,seen=>{seen.monoBehind-=16*MIN;},wall=>wall>30_000),['pending',1],'15 minutes have not passed on the wall clock');
-});
-test('a backward step of the wallet wall clock does not stretch the window',async t=>{
- assert.deepEqual(await splitClocks(t,seen=>{seen.monoBehind-=31*MIN;},wall=>wall>20*MIN),['pending',1],'once 15 minutes have passed on the wall clock, 45 have passed on the monotonic one');
-});
-test('a wallet that slept through its POST does not stretch the window on the monotonic clock',async t=>{
- assert.deepEqual(await splitClocks(t,seen=>{t.mock.timers.setTime(Date.now()+31*MIN);seen.monoBehind+=31*MIN;},wall=>wall>48*MIN,true),['pending',1],'the grace passes only once 45 minutes have passed on the wall clock');
-});
-
+const MIN=60_000;
+/** A spend posted to the opening its 404s name, with the two clocks stepped apart by `split` once the POST is out; `posted` holds the POST's answer until `split` has run. */
+async function splitClocks(t:TestContext,split:(seen:{monoBehind:number})=>void,until:(wall:number)=>boolean,holdPost=false){
+ let answer=()=>{};const held=new Promise<void>(r=>{answer=r;});
+ const {wallet,seen,until:wait}=await directPool(t,async()=>{if(holdPost)await held;return Response.json({status:'pending'},{status:202});},unknownTo(OPENING));opened(wallet,OPENING);
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
+  await wait(()=>seen.posts>0);const sent=Date.now();split(seen);answer();
+  await wait(()=>until(Date.now()-sent)||handle.status!=='pending',60*MIN);await flush();
+  return [handle.status,wallet.inFlight.size];
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+}
+test('a forward step of the wallet wall clock does not skip the grace',async t=>{
+ assert.deepEqual(await splitClocks(t,seen=>{t.mock.timers.setTime(Date.now()+16*MIN);seen.monoBehind+=16*MIN;},wall=>wall>16*MIN+30_000),['pending',1],'15 minutes have not passed on the monotonic clock');
+});
+test('a backward step of the wallet wall clock does not skip the grace on the monotonic clock either',async t=>{
+ assert.deepEqual(await splitClocks(t,seen=>{seen.monoBehind-=16*MIN;},wall=>wall>30_000),['pending',1],'15 minutes have not passed on the wall clock');
+});
+test('a backward step of the wallet wall clock does not stretch the window',async t=>{
+ assert.deepEqual(await splitClocks(t,seen=>{seen.monoBehind-=31*MIN;},wall=>wall>20*MIN),['pending',1],'once 15 minutes have passed on the wall clock, 45 have passed on the monotonic one');
+});
+test('a wallet that slept through its POST does not stretch the window on the monotonic clock',async t=>{
+ assert.deepEqual(await splitClocks(t,seen=>{t.mock.timers.setTime(Date.now()+31*MIN);seen.monoBehind+=31*MIN;},wall=>wall>48*MIN,true),['pending',1],'the grace passes only once 45 minutes have passed on the wall clock');
+});
+
 test('a 404 from a pool that names no opening reads pending while the account does not show the spend',async t=>{
  const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),unknownTo());
  try{
