@@ -473,6 +473,28 @@ test('a pending record without its body and with an unreadable nullifier never r
  assert.deepEqual([again.spend('bodiless'),rejections.map(error=>(error as Error).message)],[undefined,[]]);
 });
 
+test('an id whose admission is still being checked reads pending, and a second copy of it is refused',async()=>{
+ const net=offline(),service=await ready(net,scratch('rollup-epoch-admitting-'),keySet('epoch'),'64'),request=await listen(service);
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored,check=net.holdCheck(),admitting=service.submit(spend as never);
+ await until('the proof check is held',()=>check.reached,net);
+ const read=async()=>{const answer=await request('/api/rollup/spends/'+spend.id);return [answer.status,await answer.json()];};
+ assert.deepEqual(await read(),[200,{status:'pending'}],'not unknown while its admission runs');
+ assert.equal(await service.submit(spend as never).then(()=>'admitted',(error:Error)=>error.message),'Duplicate rollup spend id.');
+ assert.deepEqual(await read(),[200,{status:'pending'}],'a refused second copy does not hide the first');
+ check.release();await admitting;
+ await until('it lands',()=>service.spend(spend.id)?.status==='included',net);
+});
+
+test('an admission that is refused leaves the id unknown again',async()=>{
+ const net=offline(),service=await ready(net,scratch('rollup-epoch-admit-refused-'),keySet('epoch'),'64'),request=await listen(service);
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored,check=net.holdCheck(),admitting=service.submit(spend as never).then(()=>true,()=>false);
+ await until('the proof check is held',()=>check.reached,net);
+ assert.equal(service.spend(spend.id)?.status,'pending');
+ check.release(false);assert.equal(await admitting,false,'refused');
+ const answer=await request('/api/rollup/spends/'+spend.id);
+ assert.deepEqual([answer.status,(await answer.json()).instance],[404,service.instance()]);
+});
+
 test('a status read during restore() names no opening, and a spend read is answered not open yet',async t=>{
  const {again,done}=await restoring(t),request=await listen(again);
  const status=await (await request('/api/rollup/status')).json(),missing=await request('/api/rollup/spends/'+'ab'.repeat(16));
