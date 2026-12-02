@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {chmodSync,cpSync,existsSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import fs,{chmodSync,cpSync,existsSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {after,test,type TestContext} from 'node:test';
 import {CSVMultisigTapscript,MultisigTapscript,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
@@ -23,7 +24,7 @@ import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS} from '../src/rollup/epoch-o
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
 import {EPOCH_KEY_FILES,openRollupService,rollupDepositFeeFromEnv,rollupEpochLenOf,rollupEpochPin,rollupGenesisOf,rollupProvingOf,rollupSpecOf,type RollupService} from '../src/rollup/service.ts';
 import {encodeEpochSpend,openSpendStore} from '../src/rollup/spend-store.ts';
-import {signDeposit} from '../src/shielded/pool.ts';
+import {batchStatements,signDeposit} from '../src/shielded/pool.ts';
 import {stockJournalFingerprint} from '../src/stock/journal.ts';
 import {stockCustomerSigned,stockSignedWeights,verifyStockCustomerSignatures,type StockNativeReceipt,type StockWireRequest} from '../src/stock/transport.ts';
 import {epochHarness,rejection} from './fixtures/epoch.ts';
@@ -252,7 +253,7 @@ test('a spend admitted when its record cannot be written is still admitted, and 
  assert.ok(onlyWarned(net,unsaved.id),'the lost record is logged as a warning, and the landing does not fail');
 });
 
-test('a dropped deposit whose record cannot be written reads dropped, and the pool goes on landing',async()=>{
+test('a deposit whose drop can neither be written nor its stale record removed stays pending, and the pool goes on landing',async()=>{
  const net=offline(),directory=scratch('rollup-epoch-unsaved-drop-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
  await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
  const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
@@ -261,7 +262,8 @@ test('a dropped deposit whose record cannot be written reads dropped, and the po
  await service.submit(spend,ref);
  await until('the batch asks the depositor to sign',()=>service.spend(id)?.status==='signing',net);
  service.sign(id,await signDeposit(depositor,service.spend(id)!));unwritable(directory,id);
- await until('the refused batch is abandoned and its deposit reported dropped',()=>service.spend(id)?.status==='dropped',net);
+ await until('the refused batch is abandoned and its drop refused',()=>net.logs.some(line=>line.includes(id)&&line.includes('stays pending')),net);
+ assert.equal(service.spend(id)?.status,'pending','a restart could re-admit it from its stale record, so it is not reported dropped');
  net.transport.submit=sent;const after=epochSpend(deposit(anchors(service),0n)) as Stored,landed=pool().batches;
  await service.submit(after as never);
  await until('a later spend lands',()=>service.spend(after.id)?.status==='included',net);
@@ -272,10 +274,81 @@ test('a restart whose re-admission fails on a record it cannot rewrite still ope
  const net=offline(),directory=scratch('rollup-epoch-unsaved-restart-');
  (await ready(net,directory,keySet('epoch'),'64')).close();
  openSpendStore(join(directory,'spends')).save({id:'broken',status:'pending',nullifier:'7',from:0,at:Date.now(),spend:{publics:['1']} as never});
- const record=join(directory,'spends','broken.json');chmodSync(record,0o444);t.after(()=>chmodSync(record,0o644));
+ const record=join(directory,'spends','broken.json');chmodSync(record,0o444);t.after(()=>{if(existsSync(record))chmodSync(record,0o644);});
  const service=await reopen(net,directory);
  assert.deepEqual([service.status().phase,service.spend('broken')?.status],['ready','dropped']);
  assert.ok(onlyWarned(net,'broken'));
+});
+
+/** The pool's own batch carrying `spend` is published, its answer lost and never confirmed; `lose` then spoils the spend's record, and the pool restarts on the same directory. */
+async function lostRecordBatch(t:TestContext,lose:(directory:string,id:string)=>void){
+ const net=offline(),directory=scratch('rollup-epoch-lost-record-'),service=await ready(net,directory,keySet('epoch'),'64'),{submit}=net.transport;
+ let published=false;
+ net.transport.submit=async(request,first)=>{if(published)throw new Error('the emulator already knows this batch');published=true;await submit(request,first);throw new Error('proxy timeout');};
+ t.after(()=>{net.transport.submit=submit;});
+ await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored,opening=service.status().pool!.instance;
+ await service.submit(spend as never);lose(directory,spend.id);
+ await until('the batch is published and its answer lost',()=>net.landed.length===1&&net.logs.some(line=>line.includes('proxy timeout')),net);
+ service.close();
+ const again=await reopen(net,directory),wait=setTimeout;
+ await freezeTicks(t,['setTimeout','Date']);
+ for(let s=0;s<20*60;s+=10){t.mock.timers.tick(10_000);await new Promise(resolve=>wait(resolve,20));}
+ return {again,spend,opening,carried:batchStatements(net.landed[0]!).includes(BigInt(spend.publics[0]!))};
+}
+for(const [name,lose] of [
+ ['cannot be written at admission',(directory:string,id:string)=>{const path=join(directory,'spends',`${id}.json`);rmSync(path,{force:true});mkdirSync(path,{recursive:true});}],
+ ['is torn after admission',(directory:string,id:string)=>writeFileSync(join(directory,'spends',`${id}.json`),'{"id":')],
+] as const)test(`a spend whose record ${name} is answered 404 after a restart only by a new opening, while the unresolved batch the pool published carries it`,async t=>{
+ const {again,spend,opening,carried}=await lostRecordBatch(t,lose);
+ assert.ok(carried,'the published batch carries the spend');
+ assert.equal(again.status().pool!.batches,0,'20 minutes after the restart the count has not moved');
+ assert.equal(again.spend(spend.id),undefined,'the restarted pool does not know the id');
+ assert.ok(again.instance()&&again.instance()!==opening,'so its 404 names another opening than the one the spend was posted to, and cannot vouch');
+});
+test('control: with its record intact, a spend in an unresolved published batch reads pending after a restart',async t=>{
+ const {again,spend,carried}=await lostRecordBatch(t,()=>{});
+ assert.deepEqual([carried,again.status().pool!.batches,again.spend(spend.id)],[true,0,{status:'pending'}]);
+});
+
+test('a dropped deposit whose drop could not be written is removed, so a restart neither knows nor re-admits it',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-drop-restart-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
+ await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
+ const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
+ const spend={...epochSpend(deposit(anchors(service),BigInt(sats))) as object,coin:await service.depositCoin(ref)} as never,{id}=spend as Stored,sent=net.transport.submit;
+ net.transport.submit=async()=>{throw Object.assign(new Error('the Arkade Service refused the batch'),{refused:true});};
+ t.after(()=>{net.transport.submit=sent;});
+ await service.submit(spend,ref);
+ await until('the batch asks the depositor to sign',()=>service.spend(id)?.status==='signing',net);
+ service.sign(id,await signDeposit(depositor,service.spend(id)!));
+ const record=join(directory,'spends',`${id}.json`);chmodSync(record,0o444);t.after(()=>{if(existsSync(record))chmodSync(record,0o644);});
+ await until('the refused batch is abandoned and its deposit reported dropped',()=>service.spend(id)?.status==='dropped',net);
+ assert.equal(existsSync(record),false,'the stale pending record is gone');
+ service.close();net.transport.submit=sent;
+ const again=await reopen(net,directory);
+ assert.equal(again.spend(id),undefined,'a restart neither knows nor re-admits it');
+});
+
+test('the hour sweep of a spend whose record cannot be removed does not reject the tick',async t=>{
+ const rejections:unknown[]=[],caught=(error:unknown)=>{rejections.push(error);};process.on('unhandledRejection',caught);t.after(()=>process.off('unhandledRejection',caught));
+ const net=offline(),directory=scratch('rollup-epoch-sweep-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
+ await service.submit(epochSpend(deposit(anchors(service),0n)));await until('a first batch lands',()=>pool().batches===1,net);
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored;
+ unwritable(directory,spend.id);
+ await service.submit(spend as never);await until('it lands',()=>service.spend(spend.id)?.status==='included',net);
+ const wait=setTimeout;await freezeTicks(t,['setTimeout','Date']);
+ t.mock.timers.setTime(Date.now()+3_700_000);t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,1000));
+ assert.deepEqual(rejections.map(error=>(error as Error).message),[]);
+});
+
+test('a restart over an hour-old record it cannot remove still opens',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-stale-record-');
+ (await ready(net,directory,keySet('epoch'),'64')).close();
+ openSpendStore(join(directory,'spends')).save({id:'stale',status:'included',nullifier:'7',from:0,at:Date.now()-2*3600_000});
+ const remove=fs.rmSync;fs.rmSync=((path:fs.PathLike,options?:fs.RmOptions)=>{if(String(path).endsWith('stale.json'))throw Object.assign(new Error('read-only file system'),{code:'EROFS'});return remove(path,options);}) as typeof fs.rmSync;
+ syncBuiltinESMExports();t.after(()=>{fs.rmSync=remove;syncBuiltinESMExports();});
+ const service=await reopen(net,directory);
+ assert.deepEqual([service.status().phase,net.logs.some(line=>line.includes('stale')&&line.startsWith('warning: '))],['ready',true]);
 });
 
 test('a deposit the abandon path reported dropped reads included once its batch is adopted, on disk too',async()=>{
