@@ -351,6 +351,76 @@ test('a restart over an hour-old record it cannot remove still opens',async t=>{
  assert.deepEqual([service.status().phase,net.logs.some(line=>line.includes('stale')&&line.startsWith('warning: '))],['ready',true]);
 });
 
+/** A reopened pool whose restore() is held on its first record, a deposit's coin read; the second record is a plain spend waiting to be re-admitted. */
+async function restoring(t:TestContext){
+ const net=offline(),directory=scratch('rollup-epoch-restore-race-'),first=await ready(net,directory,keySet('epoch'),'64'),at=anchors(first);
+ const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
+ const slow=epochSpend(deposit(at,BigInt(sats))) as Stored,resent=epochSpend(deposit(at,0n)) as Stored;
+ first.close();
+ const store=openSpendStore(join(directory,'spends')),now=Date.now();
+ store.save({id:slow.id,status:'pending',nullifier:String(slow.slot.nullifiers[0]),statement:String(slow.publics[0]),from:0,at:now-2,spend:encodeEpochSpend(slow as never,ref)});
+ store.save({id:resent.id,status:'pending',nullifier:String(resent.slot.nullifiers[0]),statement:String(resent.publics[0]),from:0,at:now-1,spend:encodeEpochSpend(resent as never)});
+ const read=net.indexer.getVirtualTxs;let release=()=>{},reached=false;const gate=new Promise<void>(r=>{release=r;});
+ net.indexer.getVirtualTxs=async(ids:string[])=>{reached=true;await gate;return read(ids);};
+ t.after(()=>{net.indexer.getVirtualTxs=read;release();});
+ const again=await net.open(directory,join(directory,'keys'),'64');t.after(()=>again.close());
+ const opening=again.step();
+ await until('restore() is waiting on the first record',()=>reached,net);
+ return {net,again,resent,done:async()=>{release();await opening;net.indexer.getVirtualTxs=read;}};
+}
+test('R8-T1 nothing is admitted while restore() runs, so a resend is never served dropped while it waits to land',async t=>{
+ const {net,again,resent,done}=await restoring(t);
+ const admitted=await again.submit(resent as never).then(()=>true,()=>false);
+ assert.deepEqual([again.ready(),admitted,again.instance()],[false,false,undefined],'a restoring pool admits nothing and names no opening');
+ await done();
+ const served=again.spend(resent.id);
+ await until('the restored spend lands',()=>again.spend(resent.id)?.status==='included',net);
+ assert.deepEqual(served,{status:'pending'},'restored from its record, never dropped');
+});
+
+test('a status read during restore() names no opening, and a spend read is answered not open yet',async t=>{
+ const {again,done}=await restoring(t),request=await listen(again);
+ const status=await (await request('/api/rollup/status')).json(),missing=await request('/api/rollup/spends/'+'ab'.repeat(16));
+ assert.deepEqual([status.phase==='ready',status.pool?.instance,missing.status,'instance' in await missing.json()],[false,undefined,503,false]);
+ await done();
+});
+
+test('R8-T2 a dropped deposit whose correction to included cannot be written still reads included after a restart',async t=>{
+ const {net,id,publish,answering,copy}=await abandonedThatLanded(),receipt=await publish(),directory=copy('rollup-epoch-adopted-ro-');
+ answering(true);t.after(()=>answering(false));
+ const record=join(directory,'spends',`${id}.json`);chmodSync(record,0o444);t.after(()=>{if(existsSync(record))chmodSync(record,0o644);});
+ const service=await reopen(net,directory);
+ await until('the kept plan is adopted',()=>service.status().pool!.batches===1,net);
+ assert.deepEqual(service.spend(id),{status:'included',batch:0,txid:receipt.txid});
+ service.close();
+ assert.deepEqual((await reopen(net,directory)).spend(id),{status:'included',batch:0,txid:receipt.txid},'a restart must not take back a landing the pool already served');
+});
+
+test('R8-T3 a spend whose drop can be neither written nor removed is reported once, not on every tick',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-flood-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
+ await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
+ const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
+ const spend={...epochSpend(deposit(anchors(service),BigInt(sats))) as object,coin:await service.depositCoin(ref)} as never,{id}=spend as Stored,sent=net.transport.submit;
+ net.transport.submit=async()=>{throw Object.assign(new Error('the Arkade Service refused the batch'),{refused:true});};
+ t.after(()=>{net.transport.submit=sent;});
+ await service.submit(spend,ref);
+ await until('the batch asks the depositor to sign',()=>service.spend(id)?.status==='signing',net);
+ service.sign(id,await signDeposit(depositor,service.spend(id)!));unwritable(directory,id);
+ await until('the drop is refused',()=>net.logs.some(line=>line.includes(id)&&line.includes('stays pending')),net);
+ net.transport.submit=sent;
+ const before=net.logs.filter(line=>line.includes(id)).length;
+ await new Promise(resolve=>setTimeout(resolve,5000));
+ assert.deepEqual([service.spend(id)?.status,net.logs.filter(line=>line.includes(id)).length-before],['pending',0],'each warning once per spend');
+});
+
+test('R8-T5 a closed instance admits nothing and names no opening',async()=>{
+ const net=offline(),directory=scratch('rollup-epoch-closed-'),service=await ready(net,directory,keySet('epoch'),'64');
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored;
+ service.close();
+ const admitted=await service.submit(spend as never).then(()=>true,()=>false);
+ assert.deepEqual([service.ready(),admitted,service.instance()],[false,false,undefined]);
+});
+
 test('a deposit the abandon path reported dropped reads included once its batch is adopted, on disk too',async()=>{
  const {net,id,nullifier,publish,answering,copy}=await abandonedThatLanded(),receipt=await publish(),directory=copy('rollup-epoch-adopted-');
  answering(true);

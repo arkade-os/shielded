@@ -225,13 +225,15 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  let lastBatch:RollupStatusBatch|undefined;
  const sessions=new Map<string,Session>(),tracked=new Map<string,RollupSpendStatus&{nullifier:string;statement?:string;from?:number;at:number}>(),store=openSpendStore(join(o.directory,'spends'));
  // The spend is tracked in memory by now, so a failed write must neither refuse it nor stop a landing, a drop or a restart that settles it.
- const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){log(`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
- const removeRecord=(id:string)=>{try{store.remove(id);return true;}catch(error){log(`warning: the record of spend ${id} could not be removed (${(error as Error).message}).`);return false;}};
+ // A record stuck on a failing volume is retried every tick, so each warning is logged once per spend.
+ const warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
+ const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){warn(record.id,'save',`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
+ const removeRecord=(id:string)=>{try{store.remove(id);return true;}catch(error){warn(id,'remove',`warning: the record of spend ${id} could not be removed (${(error as Error).message}).`);return false;}};
  /** Moves a tracked spend to a new status, on disk too, so a restart neither forgets nor re-runs it. The slot and the batch count it was admitted at ride along: a settled record keeps no spend body to read them back from. */
  const settle=(id:string,patch:Partial<RollupSpendStatus>)=>{
   const t=tracked.get(id);if(!t)return;const n={...t,...patch};
   // A drop a restart could revive from the stale pending record is served only once that record is gone.
-  if(!saveRecord({id,status:n.status==='signing'?'pending':n.status,nullifier:n.nullifier,...(n.statement?{statement:n.statement}:{}),...(n.from!==undefined?{from:n.from}:{}),at:n.at,...(n.batch!==undefined?{batch:n.batch}:{}),...(n.txid?{txid:n.txid}:{}),...(n.reason?{reason:n.reason}:{})})&&n.status==='dropped'&&!removeRecord(id)){log(`warning: spend ${id} stays pending: neither its drop nor the removal of its record was written, so a restart could re-admit it.`);return;}
+  if(!saveRecord({id,status:n.status==='signing'?'pending':n.status,nullifier:n.nullifier,...(n.statement?{statement:n.statement}:{}),...(n.from!==undefined?{from:n.from}:{}),at:n.at,...(n.batch!==undefined?{batch:n.batch}:{}),...(n.txid?{txid:n.txid}:{}),...(n.reason?{reason:n.reason}:{})})&&n.status==='dropped'&&!removeRecord(id)){warn(id,'pending',`warning: spend ${id} stays pending: neither its drop nor the removal of its record was written, so a restart could re-admit it.`);return;}
   Object.assign(t,patch);
  };
  /** The accepted batch whose record carries this very slot, newest first down to the batch count the spend was admitted at, since no batch below that can hold it. A walk the cap cuts short proves nothing either way. */
@@ -264,6 +266,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const statement=record.statement??record.spend?.publics[0];
    const entry={status:record.status,nullifier:record.nullifier,...(statement?{statement}:{}),...(record.from!==undefined?{from:record.from}:{}),at:record.at,...(record.batch!==undefined?{batch:record.batch}:{}),...(record.txid?{txid:record.txid}:{}),...(record.reason?{reason:record.reason}:{})};
    tracked.set(record.id,entry);
+   // A landing whose correction to included could not be written is read back from the batches, as included() does.
+   if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){const carried=carriedBy(entry.statement,entry.from);if(carried&&carried!=='unproven'){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
    if(record.status!=='pending'||!record.spend)continue;
    if(landed(operator.state,BigInt(record.nullifier))){settleLanded(record.id,entry);continue;}
    try{const {spend}=record,coin=spend.coin?await resolveCoin(spend.coin):undefined;await operator.submit({...decodeEpochSpend(spend as EncodedEpochSpend),...(coin?{coin}:{})});}
@@ -366,7 +370,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
      if(landed(operator.state,BigInt(t.nullifier)))settleLanded(id,t);
      else settle(id,{status:'dropped',reason:'The operator dropped this spend before it reached a batch; build it again.'});
     }
-    if(Date.now()-t.at>3600_000){tracked.delete(id);removeRecord(id);}
+    if(Date.now()-t.at>3600_000){tracked.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
@@ -493,7 +497,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     log(status.message);
    }
   },
-  ready:()=>!!live,
+  ready:()=>!!live&&instance!==undefined&&!stopped,
   instance:()=>instance,
   // The batch key is published too, so anyone can prove a batch, and the pool keeps moving, if this operator stops.
   keyFile:(name:string)=>manifest?rollupKeyPath(keys,name):undefined,
@@ -558,7 +562,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const result=await follow(()=>operator.follow({...followed,slots}));if(spender?.txid===txid)spender=undefined;included(result.batch,result.txid);return result;
   },
   submit:async(spend:Omit<RollupEpochSpend,'receivedAt'>,coin?:CoinRef)=>{
-   if(!live)throw new Error('The rollup pool is not open yet.');
+   if(!live||instance===undefined||stopped)throw new Error('The rollup pool is not open yet.');
    if(tracked.has(spend.id))throw new Error('Duplicate rollup spend id.');
    const from=live.operator.status().archive.batches;
    await live.operator.submit(spend);kick();
@@ -578,7 +582,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    if(!same(signed.arkTx,s.arkTx)||!same(signed.checkpoint,s.checkpoints[s.vin]!))throw new Error('The signed transactions are not this batch.');
    s.signed=signed;
   },
-  close:()=>{stopped=true;for(const t of timers)clearTimeout(t);setup?.kill();live?.operator.close();},
+  close:()=>{stopped=true;instance=undefined;for(const t of timers)clearTimeout(t);setup?.kill();live?.operator.close();},
  };
 }
 export type RollupService=Awaited<ReturnType<typeof openRollupService>>;
