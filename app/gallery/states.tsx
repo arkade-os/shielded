@@ -17,7 +17,7 @@ import {WalletBrand} from '../src/WalletHeaderActions.tsx';
 import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
-import {NO_SWAP_LINE,lightningAddressQr,sendLimitLine} from '../src/rollup-client.ts';
+import {NO_SWAP_LINE,lightningAddressQr,releaseLine,sendLimitLine} from '../src/rollup-client.ts';
 import {OFFLINE_TEXT,PAGE_BUSY_NOTICE,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
@@ -61,7 +61,8 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  settled:copied(RW,'Settled',"item.settled?'Settled':'Preconfirmed'"),preconfirmed:copied(RW,'Preconfirmed',"item.settled?'Settled':'Preconfirmed'"),funding:copied(RW,'Arkade funding'),
  max:copied(RW,'Max',">Max</button>"),amountLabel:copied(RW,'Amount',"<label>Amount ({unit})"),combine:copied(RW,'Combine notes',">Combine notes</button>"),
  viewKey:copied(RW,'View key · read only'),showView:copied(RW,'Show view key',">Show view key</button>"),fullKey:copied(RW,'Full viewing key · sees spends'),showFull:copied(RW,'Show full viewing key',">Show full viewing key</button>"),
- pending:copied(RW,'Some payments have unresolved outcomes. Their inputs stay reserved until this wallet can prove they cannot land, which it rechecks every minute; a dropped status alone is no proof.'),release:copied(RW,'Release reserved shields',">Release reserved shields</button></p>}"),noRelease:copied(RW,'No shield was released.'),dismiss:copied(RW,'Dismiss',">Dismiss</button></p></section>}"),
+ pendingTitle:copied(RW,'Some payments aren’t confirmed yet','<strong>Some payments aren’t confirmed yet</strong>'),pending:copied(RW,'The money they used stays set aside until the wallet can tell whether they went through. It checks about every minute.'),stopWaiting:copied(RW,'Stop waiting','>Stop waiting</button></p>)}'),keepWaiting:copied(RW,'Keep waiting','>Keep waiting</button>'),
+ stopConfirm:copied(RW,'This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.'),checkFailed:copied(RW,'The wallet can’t check its unconfirmed payments right now.'),journalInvalid:copied('src/native/mutations.ts','The native payment journal is invalid; funds remain reserved.'),details:copied(RW,'Details','<details><summary>Details</summary>{journalError}</details>'),dismiss:copied(RW,'Dismiss',">Dismiss</button></p></section>}"),
  fees:copied(RW,'Fees & test funds',"<summary>Fees & test funds</summary>"),intoPool:copied(RW,'Sats sent here move into the pool while this wallet is open.'),renew:copied(RW,'Renew expiring sats',">Renew expiring sats</button>"),backOn:copied(RW,'BACK ON ARKADE FROM THE POOL',"<small>BACK ON ARKADE FROM THE POOL</small>"),stayOn:copied(RW,'Withdrawals stay on Arkade until you move them back.'),shieldAgain:copied(RW,'Shield again',">Shield again</button></div>}"),
  claimLinks:copied(RW,'Your claim links',"<h2>Your claim links</h2>"),unclaimed:copied(RW,'Unclaimed',"unclaimed:'Unclaimed'"),copyLink:copied(RW,'Copy link',"label=\"Copy link\""),takeBack:copied(RW,'Take back',">Take back</button></div>}"),
  renewNothing:copied(RW,'Nothing changed: none of your sats needed renewing.'),
@@ -142,6 +143,8 @@ const privateReview=paymentReview({railId:'shielded',amount:25000,fee:0,total:25
 const review=(r:PaymentReview,o:Partial<Parameters<typeof SendReview>[0]>={})=>send(<SendReview review={r} onSend={noop} onEdit={noop} onReviewAgain={noop} {...o}/>);
 const result=(r:PaymentReview,o:Partial<Parameters<typeof SendResult>[0]>={})=>send(<SendResult review={r} onDone={noop} onAnother={noop} onBack={noop} onActivity={noop} {...o}/>);
 
+const pending=(action?:ReactNode)=><section className="stock-warning" role="status"><strong>{T.pendingTitle}</strong><span>{T.pending}</span>{action}</section>;
+const released=(line:string)=><section className="stock-warning" role="status"><span>{line}</span><p><button type="button" className="stock-ghost stock-mini">{T.dismiss}</button></p></section>;
 const step=(o:Partial<StepState>)=>soundbarItem({sheet:{title:'Sending privately',steps:['Proving the payment','Joining the batch','Confirming'],current:1,...o},recovering:false,inFlight:false,recoveryLine:''});
 const json=(body:unknown)=>Promise.resolve(new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}}));
 const source=(answer:(url:string)=>Promise<Response>):TxSource=>({fetch:(input=>answer(String(input))) as typeof fetch,indexer:'https://indexer.invalid',esplora:'https://esplora.invalid'});
@@ -239,7 +242,11 @@ export const STATES:GalleryState[]=[
  {id:'status-passkey-fallback-android',group:'status',render:()=>native({passkey,children:<PasskeyFallbackSheet platform="android" windowsWarning={false} passkeyName={passkeyUserName(AT)} busy={false} onContinue={noop} onCancel={noop}/>})},
  {id:'status-lightning-recovery',group:'status',render:()=>recovery},
  {id:'status-lightning-recovery-quote',group:'status',render:()=>recovery,play:[press('button','Check onchain recovery')]},
- {id:'status-notices',group:'status',render:()=><Wallet warnings={<><section className="stock-warning" role="status"><span>{T.pending}</span><p><button type="button" className="stock-ghost stock-mini">{T.release}</button></p></section><section className="stock-warning" role="status"><span>{T.noRelease}</span><p><button type="button" className="stock-ghost stock-mini">{T.dismiss}</button></p></section></>}/>},
+ {id:'status-pending',group:'status',render:()=><Wallet warnings={pending(<p><button type="button" className="stock-ghost stock-mini">{T.stopWaiting}</button></p>)}/>},
+ {id:'status-pending-confirm',group:'status',render:()=><Wallet warnings={pending(<><span>{T.stopConfirm}</span><p><button type="button" className="stock-ghost stock-mini">{T.stopWaiting}</button><button type="button" className="stock-ghost stock-mini">{T.keepWaiting}</button></p></>)}/>},
+ {id:'status-pending-released',group:'status',render:()=><Wallet warnings={released(releaseLine({released:1,payments:0,waiting:0}))}/>},
+ {id:'status-pending-nothing',group:'status',render:()=><Wallet warnings={<>{pending()}{released(releaseLine({released:0,payments:1,waiting:1}))}</>}/>},
+ {id:'status-pending-check-failed',group:'status',render:()=><Wallet warnings={<section className="stock-warning" role="status"><span>{T.checkFailed}</span><details><summary>{T.details}</summary>{T.journalInvalid}</details></section>}/>},
  {id:'status-claim-links',group:'status',render:()=><Wallet side={<div className="stock-col"><section className="stock-card"><h2>{T.claimLinks}</h2><div className="stock-notes"><div><span>25,000 sats</span><span className="wait">{T.unclaimed}</span><div className="stock-actions"><CopyButton value={`https://shielded.mutinynet.arkade.sh/claim#${TXID}`} label={T.copyLink}/><button className="stock-ghost stock-mini">{T.takeBack}</button></div></div></div></section></div>}/>},
 
  {id:'tx-sent-loading',group:'activity-detail',render:()=>tx({kind:'ark',value:TXID,title:'Private payment',facts:facts('−25,000 sats',T.settled),explorer:`https://explorer.mutinynet.arkade.sh/tx/${TXID}`},source(()=>new Promise<Response>(noop)))},

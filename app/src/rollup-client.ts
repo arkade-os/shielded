@@ -15,6 +15,9 @@ export const listingBlocked=(pool:RollupPoolStatus['pool'])=>
 
 /** One line for the mobile status sheet: the step in progress, or how the action ended. */
 export const sheetLine=(a:{steps:readonly string[];current:number;done?:boolean;error?:string})=>a.error??(a.done?'Done':`Step ${a.current+1} of ${a.steps.length}: ${a.steps[a.current]}`);
+// No "the wallet shields it again": a coin whose attempt never resolved stays in the wallet's used set until it reopens.
+export const releaseLine=({released,payments,waiting}:{released:number;payments:number;waiting:number})=>released?`Stopped waiting for ${released===1?'one shielding':`${released} shieldings`}. If an earlier attempt went through, that money is already in your private balance.`
+ :['Nothing changed.',waiting?'Shieldings from the last 15 minutes may still go through, so they stay set aside.':'',payments?'Payments stay set aside until the wallet can tell whether they went through.':'',waiting||payments?'':'Nothing was waiting.'].filter(Boolean).join(' ');
 /** Arkade asset units by asset, with the coins the pool paid out kept apart, since auto-shield leaves those alone. */
 export function arkAssetHoldings(coins:readonly ArkCoin[],payout:(coin:ArkCoin)=>boolean){
  const rows=new Map<string,{assetId:string;payout:boolean;units:bigint;coins:ArkCoin[]}>();
