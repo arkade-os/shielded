@@ -1407,6 +1407,20 @@ test('a 404 asked for before the grace ended reads pending, however late it is a
  }finally{held?.resolve(unknownTo(OPENING)());t.mock.timers.reset();await wallet.dispose();}
 });
 
+test('a 404 past the grace for a spend the pool admitted (202) does not read nothing sent while the spend can still land',async t=>{
+ let landIt:(()=>string)|undefined;
+ const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),(_,land)=>{landIt??=land;return unknownSpend();});
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>handle.status!=='pending'||seen.posts>0&&Date.now()-seen.postedAt>NATIVE_GRACE_MS+60_000,NATIVE_GRACE_MS+70_000);await flush();
+  const early=handle.status==='pending'?undefined:(await done)?.message;
+  assert.deepEqual([early,wallet.inFlight.size],[undefined,1],'an admitted spend whose record the pool lost may be in a batch the pool has not resolved: it stays pending, its note held');
+  landIt!();
+  await until(()=>handle.status!=='pending',NATIVE_GRACE_MS);await flush();
+  assert.deepEqual([await done,wallet.inFlight.size],[undefined,0]);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
 test('a 404 from another opening than the one before the POST reads pending, then included once the account shows the spend',async t=>{
  let landNow=false,landed=false;
  const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),(_,land)=>{if(landNow&&!landed){land();landed=true;}return unknownTo(RESTARTED)();});opened(wallet,OPENING);

@@ -397,3 +397,13 @@ test('a write whose answer body never ends is read as unreadable once its header
  const admitted=await run(rollupApi('/spends',{},(async()=>stalled(202)) as typeof fetch,1000,'https://stalled-202.test'));
  assert.deepEqual([admitted.value,admitted.error,cancelled],[{},undefined,6]);
 });
+
+test('a write whose answer body is complete JSON but never closes is still unreadable after 15 s, not a recognised refusal',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ const open=()=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('{"error":"The rollup pool is starting."}'));}}),{status:503,headers:{'content-type':'application/json'}});
+ let n=0;const pending=outcome(rollupApi('/spends',{},(async()=>{n++;return open();}) as typeof fetch,1000,'https://unclosed-503.test'));
+ let done=false;void pending.then(()=>{done=true;});
+ for(let i=0;!done;i++){assert.ok(i<200,'the read never ended');await flush();t.mock.timers.tick(1000);}
+ const {error}=await pending as {error:{lost?:boolean;message:string;status?:number}};assert.ok(error);
+ assert.deepEqual([n,error.lost,error.message,error.status],[5,true,'The pool did not answer (503).',503]);
+});
