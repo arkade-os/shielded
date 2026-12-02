@@ -189,7 +189,7 @@ test('Send To and the restore phrase field are tied to the errors about them',as
  assert.ok(wallet.includes('{codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}'));
  assert.ok(wallet.includes('{recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}'));
  assert.ok(onboarding.includes('{error&&<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>}'));
- assert.ok(onboarding.includes('aria-invalid={!!error||undefined} aria-describedby={error?`${errorId} ${warningId}`:warningId}'));
+ assert.ok(onboarding.includes('aria-invalid={!!error||undefined} aria-describedby={`${restoreId} ${error?`${errorId} ${warningId}`:warningId}`}'));
 });
 
 test('copy buttons keep a polite live region and a denied clipboard is caught, not left unhandled',async t=>{
