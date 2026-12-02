@@ -1,4 +1,5 @@
 import {arkTarget,btcTarget,invoiceTarget,type RouteQuote} from '@arkade-os/sdk';
+import {useLayoutEffect,useRef,useState} from 'react';
 import {invoiceDescription} from '../../src/shielded/lightning-receipt.ts';
 import {shieldedTargetOf} from '../../src/shielded/rails.ts';
 import {Icon} from './components.tsx';
@@ -36,12 +37,18 @@ export function sendMax({synced,maxSend,asset,decimals,to}:{synced:boolean;maxSe
  return synced&&max>0n&&(arkadeOnly||private_)&&!invoiceCarriesAmount(to)?formatAssetAmount(max,decimals,false):undefined;
 }
 
+function Memo({text}:{text:string}){
+ const span=useRef<HTMLSpanElement>(null),[fits,setFits]=useState(false);
+ useLayoutEffect(()=>{const el=span.current;if(el&&el.scrollHeight<=el.clientHeight)setFits(true);},[]);
+ return fits||[...text].length<=MEMO_FOLD?<>{text}</>:<details className="stock-review-memo"><summary><span ref={span}>{text}</span></summary></details>;
+}
+
 export function SendReview({review,expired,busy=false,started=false,sendDisabled=false,onSend,onEdit,onReviewAgain}:{review:PaymentReview;expired?:string;busy?:boolean;started?:boolean;sendDisabled?:boolean;onSend:()=>void;onEdit:()=>void;onReviewAgain:()=>void}){
  const route=routeCopy(review.railId);
  return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Review payment</h3><dl>
   <dt>You send</dt><dd className="stock-review-amount">{review.send}</dd>
   <dt>To</dt><dd>{review.name&&<b>{review.name}</b>}<code>{isInvoice(review.to)?shortTo(review.to):review.to}</code></dd>
-  {review.memo&&<><dt>Invoice memo</dt><dd>{[...review.memo].length>MEMO_FOLD?<details className="stock-review-memo"><summary><span>{review.memo}</span></summary></details>:review.memo}</dd></>}
+  {review.memo&&<><dt>Invoice memo</dt><dd><Memo key={review.memo} text={review.memo}/></dd></>}
   <dt className="stock-review-line">Fee</dt><dd className="stock-review-line">{review.fee===0?'None':`${sats(review.fee)} sats`}</dd>
   <dt className="stock-review-line">Total</dt><dd className="stock-review-line">{!review.asset?`${sats(review.total)} sats`:review.total>0?`${review.amount} and ${sats(review.total)} sats`:review.amount}</dd>
   {review.expiresAt!==undefined&&!expired&&<><dt className="stock-review-line">Valid until</dt><dd className="stock-review-line">{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'})}</dd></>}

@@ -405,3 +405,10 @@ test('the secondary action of the review and result panels is a full-width stack
  assert.equal(review.match(/className="stock-send stock-review"/g)?.length,4,'the four panel roots: review, link review, sent, not sent or not confirmed');
  assert.doesNotMatch(wallet,/stock-review"/,'no other panel wears the class');
 });
+
+test('a long memo is measured once while folded, and shown plain when its two lines already hold it',()=>{
+ const source=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8');
+ assert.match(source,/useLayoutEffect\(\(\)=>\{const el=span\.current;if\(el&&el\.scrollHeight<=el\.clientHeight\)setFits\(true\);\},\[\]\);/,'measured before paint, once, closed');
+ assert.ok(source.includes('<dd><Memo key={review.memo} text={review.memo}/></dd>'),'keyed by its text, so a new memo is measured afresh');
+ assert.match(source,/fits\|\|\[\.\.\.text\]\.length<=MEMO_FOLD\?<>\{text\}<\/>:<details className="stock-review-memo"><summary><span ref=\{span\}>\{text\}<\/span><\/summary><\/details>/);
+});
