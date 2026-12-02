@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import fs,{mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
@@ -19,7 +20,7 @@ import type {RollupEpochRecord,RollupEpochRecordSlot} from '../packages/protocol
 import {assetFieldOfId,destinationFieldOf,groupIdOf,noteOf,statementOf} from '../packages/protocol/src/rollup/notes.ts';
 import {ctDigestOf,openRollupNotes,ROLLUP_RECORD_BYTES,rollupRecipientOf,sealRollupNotes,type RollupNote,type RollupRecipient} from '../packages/protocol/src/rollup/wallet.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupPublicItems,rollupWitness,ROLLUP_STATE_PACKET,type RollupCoin,type SnarkProof} from '../src/rollup/covenant.ts';
-import {openRollupEpochOperator,ROLLUP_QUICK_REFUSAL_MS,ROLLUP_RESEND_GRACE_MS,slotOf,type RollupEpochSpend,type RollupTransport} from '../src/rollup/epoch-operator.ts';
+import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS,ROLLUP_QUICK_REFUSAL_MS,ROLLUP_RESEND_GRACE_MS,slotOf,type RollupEpochSpend,type RollupTransport} from '../src/rollup/epoch-operator.ts';
 import {headCommitment} from '../src/rollup/epoch-snapshot.ts';
 import {readEpochBatchTx} from '../src/rollup/external.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
@@ -560,6 +561,21 @@ test('a restart replays its own records back to the committed state across a rot
  assert.equal((await w.open(t)).state.commitment(),commitment,'the refusal released the journal');
 });
 
+test('a batch record reaches its file fsynced and whole, whether the operator landed the batch or followed it',async t=>{
+ const w=await world(64),a=await w.open(t),dir=mkdtempSync(join(tmpdir(),'rollup-epoch-synced-')),b=await w.open(t,{directory:dir});
+ const opened=new Map<number,string>(),synced:string[]=[],open=fs.openSync,fsync=fs.fsyncSync;
+ t.mock.method(fs,'openSync',(...args:Parameters<typeof fs.openSync>)=>{const fd=open(...args);opened.set(fd,String(args[0]));return fd;});
+ t.mock.method(fs,'fsyncSync',(fd:number)=>{synced.push(opened.get(fd)!);fsync(fd);});
+ syncBuiltinESMExports();
+ try{await land(a,'spend',[fastSpend(a.state)]);await b.follow({...landedTx(w,0),at:1});}
+ finally{t.mock.restoreAll();syncBuiltinESMExports();}
+ for(const at of [w.dir,dir]){
+  const batches=join(at,'batches'),text=readFileSync(join(batches,'0.json'),'utf8');
+  assert.ok(synced.some(path=>path.startsWith(join(batches,'0.json'))),`${at}: ${synced.join(', ')}`);
+  assert.deepEqual([text,readdirSync(batches)],[JSON.stringify(JSON.parse(text)),['0.json']]);
+ }
+});
+
 const queue=async(op:Operator,client=fastSpend(op.state))=>{await op.submit(client);op.addPadding(padsFor(op.state,'spend',BATCH_SLOTS-1));return client;};
 const blocked=async(op:Operator)=>{const tick=await op.tick();assert.ok(tick&&'blocked' in tick,JSON.stringify(tick));return tick.blocked;};
 const landsAs=async(op:Operator)=>{const tick=await op.tick();assert.ok(tick&&'txid' in tick,JSON.stringify(tick));return tick.batch;};
@@ -609,6 +625,133 @@ test('after a restart, following the winner drops the journaled plan with no app
  assert.deepEqual([c.status().pending,c.state.commitment()],[undefined,a.state.commitment()]);
 });
 
+const body=(r:RollupEpochRecord)=>({kind:r.kind,slots:r.slots,noteBlockRoot:r.noteBlockRoot});
+/** The operator's batch lands but its submit throws, so its plan stays journaled; `ref` builds the same batch on a network that answers, for the record the plan holds. */
+async function lostAnswer(t:TestContext,indexed:boolean){
+ const w=await world(64),found=new Map<string,StockNativeReceipt>(),drops:string[][]=[],net={indexed,broken:''},refDir=mkdtempSync(join(tmpdir(),'rollup-epoch-ref-'));
+ const transport:RollupTransport={...w.transport,lookup:async request=>{if(net.broken)throw new Error(net.broken);return net.indexed?found.get(request.arkTx):undefined;},
+  submit:async(request,first)=>{found.set(request.arkTx,await w.transport.submit(request,first));throw new Error('proxy timeout');}};
+ const open=()=>w.open(t,{transport,onDrop:ids=>drops.push(ids)}),op=await open();
+ const ref=await w.open(t,{directory:refDir,transport:{...w.transport,submit:async(request,first)=>{const receipt=await w.transport.submit(request,first);w.landed.pop();return receipt;}}});
+ const mine=await w.shield(op.state,1000n),pads=padsFor(op.state,'spend',BATCH_SLOTS-1);
+ for(const o of [op,ref]){await o.submit(mine);o.addPadding(pads);}
+ assert.match(await blocked(op),/proxy timeout/);
+ assert.equal(await landsAs(ref),0);
+ return {w,op,mine,net,drops,open,expected:recordIn(refDir,0)};
+}
+
+test('following the operator\'s own landed batch whose answer was lost keeps the plan\'s record and note records, and drops nothing',async t=>{
+ const {w,op,mine,drops,expected}=await lostAnswer(t,true),{tx}=landedTx(w,0);
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:1}),{batch:0,txid:tx.id});
+ const record=recordAt(w,0);
+ assert.deepEqual([body(record),record.txid,chainOnly(record),record.slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!))],[body(expected),tx.id,false,true]);
+ assert.deepEqual([op.status().pending,op.pendingIds(),drops,stateAt(op)],[undefined,[],[],headAt(op)]);
+});
+
+test('following the operator\'s own batch before the network shows it leaves the plan to the tick, which lands its record',async t=>{
+ const {w,op,net,expected}=await lostAnswer(t,false);
+ await assert.rejects(op.follow({...landedTx(w,0),at:Date.now()}),/own batch 0/);
+ assert.deepEqual([op.status().pending?.stage,readdirSync(join(w.dir,'batches'))],['submitted',[]]);
+ assert.match(await blocked(op),/no known outcome/,'the refused follow kept the resend grace');
+ net.indexed=true;
+ assert.equal(await landsAs(op),0);
+ assert.deepEqual([body(recordAt(w,0)),stateAt(op)],[body(expected),headAt(op)]);
+});
+
+const gaveUp=(warn:{mock:{calls:{arguments:unknown[]}[]}},txid:string)=>warn.mock.calls.filter(c=>String(c.arguments[0]).includes(txid)).length;
+
+test('past the own-follow grace, a follow of the operator\'s own batch the network never confirms is followed with the plan\'s own slots, once warned, and batching resumes',async t=>{
+ const {w,op,net,mine,expected}=await lostAnswer(t,false),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0),landed=Date.now()-OWN_FOLLOW_GRACE_MS;
+ await assert.rejects(op.follow({...landedTx(w,0),at:landed+5000}),/own batch 0/,'inside the grace');
+ assert.equal(op.status().pending?.stage,'submitted');
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:landed-1}),{batch:0,txid:tx.id});
+ assert.deepEqual([op.status().pending,body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id),kept(w)],[undefined,body(expected),true,headAt(op),1,1]);
+ net.indexed=true;await queue(op);assert.match(await blocked(op),/proxy timeout/);
+ assert.equal(kept(w),0,'the plan kept for the give-up goes at the next tick, its head moved');
+ assert.equal(await landsAs(op),1,'built, sent and settled on the followed head');
+});
+
+test('a crash right after giving up an own pending plan loses no note records: the reopened operator follows with the plan kept on disk',async t=>{
+ const {w,op,open,mine,expected}=await lostAnswer(t,false),{tx}=landedTx(w,0),at=Date.now()-OWN_FOLLOW_GRACE_MS-1,rename=fs.renameSync;
+ t.mock.method(console,'warn',()=>{});
+ const died=t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{if(String(to).includes('batches'))throw new Error('the process died here');return rename(from,to);});
+ syncBuiltinESMExports();
+ try{await assert.rejects(op.follow({...landedTx(w,0),at}),/the process died here/);}finally{died.mock.restore();syncBuiltinESMExports();}
+ assert.deepEqual([op.status().pending,readdirSync(join(w.dir,'batches')).filter(n=>n.endsWith('.json'))],[undefined,[]],'the plan left the journal before any record was written');
+ op.close();const again=await open();
+ assert.deepEqual(await again.follow({...landedTx(w,0),at}),{batch:0,txid:tx.id});
+ assert.deepEqual([body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(again)],[body(expected),true,headAt(again)]);
+});
+
+test('past the own-follow grace, a follow of the operator\'s own batch the network does confirm still settles from its plan',async t=>{
+ const {w,op,expected}=await lostAnswer(t,true),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0);
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:Date.now()-2*OWN_FOLLOW_GRACE_MS}),{batch:0,txid:tx.id});
+ assert.deepEqual([body(recordAt(w,0)),gaveUp(warn,tx.id)],[body(expected),0]);
+});
+
+test('past the own-follow grace, a kept plan the network never confirms is followed with its own slots, once warned, and the next batch is built',async t=>{
+ const {w,op,net,mine,expected}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0);
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:net.clock-OWN_FOLLOW_GRACE_MS-1}),{batch:0,txid:tx.id});
+ assert.deepEqual([body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id)],[body(expected),true,headAt(op),1]);
+ await queue(op);assert.match(await blocked(op),/already knows/);
+ assert.deepEqual([op.status().pending,kept(w)],[{id:'batch-1',stage:'submitted'},0]);
+});
+
+test('a lookup that throws refuses a follow of the operator\'s own batch inside the grace, keeping its resend grace, and past it the plan\'s slots are followed and the error named once',async t=>{
+ const {w,op,net,mine,expected}=await lostAnswer(t,false),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0),landed=Date.now()-OWN_FOLLOW_GRACE_MS;
+ net.broken='indexer unreachable';
+ await assert.rejects(op.follow({...landedTx(w,0),at:landed+5000}),/indexer unreachable/);
+ net.broken='';assert.match(await blocked(op),/no known outcome/,'sent as on the not-confirmed path');
+ net.broken='indexer unreachable';
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:landed-1}),{batch:0,txid:tx.id});
+ assert.deepEqual([op.status().pending,body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id)],[undefined,body(expected),true,headAt(op),1]);
+ assert.match(String(warn.mock.calls.find(c=>String(c.arguments[0]).includes(tx.id))!.arguments[0]),/indexer unreachable/);
+});
+
+test('a lookup that throws refuses a follow of a kept plan inside the grace, and past it the plan\'s slots are followed and the error named once',async t=>{
+ const {w,op,net,mine,expected}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0);
+ net.broken='indexer unreachable';
+ await assert.rejects(op.follow({...landedTx(w,0),at:net.clock}),/indexer unreachable/);
+ assert.equal(kept(w),1);
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:net.clock-OWN_FOLLOW_GRACE_MS-1}),{batch:0,txid:tx.id});
+ assert.deepEqual([body(recordAt(w,0)),recordAt(w,0).slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!)),stateAt(op),gaveUp(warn,tx.id)],[body(expected),true,headAt(op),1]);
+ assert.match(String(warn.mock.calls.find(c=>String(c.arguments[0]).includes(tx.id))!.arguments[0]),/indexer unreachable/);
+});
+
+test('past the own-follow grace, a kept plan whose slots do not verify falls back to the posted slots, and the warning says so',async t=>{
+ const {w,op,net}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),{tx}=landedTx(w,0),path=join(w.dir,'abandoned',`${tx.id}.json`),plan=JSON.parse(readFileSync(path,'utf8'));
+ plan.record.slots[0].ctDigest='7';writeFileSync(path,JSON.stringify(plan));
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:net.clock-OWN_FOLLOW_GRACE_MS-1}),{batch:0,txid:tx.id});
+ assert.deepEqual([chainOnly(recordAt(w,0)),stateAt(op),gaveUp(warn,tx.id)],[true,headAt(op),1]);
+ assert.match(String(warn.mock.calls.find(c=>String(c.arguments[0]).includes(tx.id))!.arguments[0]),/do not verify.*Slot 0 does not match the statement/);
+});
+
+test('past the own-follow grace, a kept plan the network does confirm is still adopted',async t=>{
+ const {w,op,net,expected}=await abandonedLate(t);
+ net.indexed=true;
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:net.clock-2*OWN_FOLLOW_GRACE_MS}),{batch:0,txid:landedTx(w,0).tx.id});
+ assert.deepEqual([body(recordAt(w,0)),kept(w)],[body(expected),0]);
+});
+
+test('a follow of the operator\'s own batch at the very moment the tick would abandon it leaves it pending, never abandoned',async t=>{
+ let clock=1_000_000,landed=false;
+ const w=await world(64),op=await w.open(t,{now:()=>clock,transport:{...w.transport,
+  submit:async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await w.transport.submit(request,first);throw new Error('proxy timeout');}}});
+ await queue(op);assert.match(await blocked(op),/proxy timeout/);
+ clock+=ROLLUP_RESEND_GRACE_MS;assert.match(await blocked(op),/already knows/);
+ clock+=ROLLUP_RESEND_GRACE_MS;
+ await assert.rejects(op.follow({...landedTx(w,0),at:clock}),/own batch 0/);
+ assert.deepEqual([op.status().pending?.stage,kept(w)],['submitted',0]);
+ assert.deepEqual([await blocked(op),kept(w)],['A submitted batch was abandoned; its plan is kept in case it lands.',1],'the tick right after would have abandoned it');
+});
+
+test('a follow that brings the slots of the operator\'s own batch, after a restart, still ends with the plan\'s record',async t=>{
+ const {w,op,open,expected}=await lostAnswer(t,true);
+ op.close();const again=await open();
+ assert.deepEqual(await again.follow({...landedTx(w,0),slots:expected.slots.map(({ciphertext:_,...s})=>s),at:1}),{batch:0,txid:landedTx(w,0).tx.id});
+ assert.deepEqual([body(recordAt(w,0)),stateAt(again)],[body(expected),headAt(again)]);
+});
+
 test('a follow whose journal write fails applies nothing, and the batch is followed once the journal is free',async t=>{
  const w=await world(64),a=await w.open(t);
  await land(a,'spend',[fastSpend(a.state)]);
@@ -621,6 +764,108 @@ test('a follow whose journal write fails applies nothing, and the batch is follo
  await moving;
  assert.deepEqual(await b.follow({...landedTx(w,0),at:1}),{batch:0,txid:landedTx(w,0).tx.id});
  assert.deepEqual([b.state.commitment(),headCommitment(b.status().archive.head.sourceTxHex)],[a.state.commitment(),a.state.commitment()]);
+});
+
+/** The operator's batch reaches the network but every answer is lost, so it is abandoned and kept; `net.indexed` later shows it landed. `ref` builds the same batch on a network that answers. */
+async function abandonedLate(t:TestContext){
+ const w=await world(64),net={landed:undefined as {arkTx:string;receipt:StockNativeReceipt}|undefined,indexed:false,clock:1_000_000,broken:''},drops:string[][]=[],refDir=mkdtempSync(join(tmpdir(),'rollup-epoch-ref-'));
+ const transport:RollupTransport={...w.transport,unspent:async()=>!(net.indexed&&net.landed),lookup:async request=>{if(net.broken)throw new Error(net.broken);return net.indexed&&net.landed?.arkTx===request.arkTx?net.landed.receipt:undefined;},
+  submit:async(request,first)=>{if(net.landed)throw new Error('the emulator already knows this batch');net.landed={arkTx:request.arkTx,receipt:await w.transport.submit(request,first)};throw new Error('proxy timeout after the emulator accepted it');}};
+ const op=await w.open(t,{transport,now:()=>net.clock,onDrop:ids=>drops.push(ids)});
+ const ref=await w.open(t,{directory:refDir,transport:{...w.transport,submit:async(request,first)=>{const receipt=await w.transport.submit(request,first);w.landed.pop();return receipt;}}});
+ const mine=await w.shield(op.state,1000n),pads=padsFor(op.state,'spend',BATCH_SLOTS-1);
+ for(const o of [op,ref]){await o.submit(mine);o.addPadding(pads);}
+ assert.equal(await landsAs(ref),0);
+ assert.match(await blocked(op),/proxy timeout/);
+ for(const reason of [/already knows/,/abandoned/]){net.clock+=ROLLUP_RESEND_GRACE_MS;assert.match(await blocked(op),reason);}
+ assert.deepEqual([kept(w),drops],[1,[[mine.id]]]);
+ return {w,op,net,mine,drops,expected:recordIn(refDir,0)};
+}
+
+test('following the operator\'s abandoned batch that landed late adopts its kept plan, note records included, and requeues nothing',async t=>{
+ const {w,op,net,mine,drops,expected}=await abandonedLate(t),followed={...landedTx(w,0),at:net.clock},pads=op.padding('spend');
+ await assert.rejects(op.follow(followed),/abandoned batch 0/);
+ assert.deepEqual([kept(w),readdirSync(join(w.dir,'batches'))],[1,[]],'refused until the network shows it, the kept plan intact');
+ net.indexed=true;
+ assert.deepEqual(await op.follow(followed),{batch:0,txid:followed.tx.id});
+ const record=recordAt(w,0);
+ assert.deepEqual([body(record),record.slots.some(s=>s.ciphertext===hex.encode(mine.ciphertext!))],[body(expected),true]);
+ assert.deepEqual([kept(w),op.pendingIds(),op.padding('spend'),drops.length,stateAt(op)],[0,[],pads,1,headAt(op)]);
+});
+
+test('a follow that brings the slots of the operator\'s abandoned batch still ends with the kept plan\'s record',async t=>{
+ const {w,op,net,expected}=await abandonedLate(t);
+ net.indexed=true;
+ assert.deepEqual(await op.follow({...landedTx(w,0),slots:expected.slots.map(({ciphertext:_,...s})=>s),at:1}),{batch:0,txid:landedTx(w,0).tx.id});
+ assert.deepEqual([body(recordAt(w,0)),kept(w)],[body(expected),0]);
+});
+
+test('a follow of another transaction leaves a kept plan alone, and the tick drops it once the head moved',async t=>{
+ const {w,op}=await abandonedLate(t),a=await w.open(t,{directory:mkdtempSync(join(tmpdir(),'rollup-epoch-other-'))});
+ await land(a,'spend',[fastSpend(a.state)]);
+ assert.deepEqual(await op.follow({...landedTx(w,1),at:1}),{batch:0,txid:landedTx(w,1).tx.id});
+ assert.deepEqual([chainOnly(recordAt(w,0)),kept(w)],[true,1]);
+ assert.deepEqual([await op.tick(),kept(w)],[undefined,0]);
+});
+
+test('an abandoned plan reaches its file fsynced and whole',async t=>{
+ const opened=new Map<number,string>(),synced:string[]=[],open=fs.openSync,fsync=fs.fsyncSync;
+ t.mock.method(fs,'openSync',(...args:Parameters<typeof fs.openSync>)=>{const fd=open(...args);opened.set(fd,String(args[0]));return fd;});
+ t.mock.method(fs,'fsyncSync',(fd:number)=>{synced.push(opened.get(fd)!);fsync(fd);});
+ syncBuiltinESMExports();
+ let w:World;
+ try{({w}=await abandonedLate(t));}finally{t.mock.restoreAll();syncBuiltinESMExports();}
+ const dir=join(w.dir,'abandoned'),[name]=readdirSync(dir),text=readFileSync(join(dir,name!),'utf8');
+ assert.deepEqual([readdirSync(dir),name,text],[[`${landedTx(w,0).tx.id}.json`],`${landedTx(w,0).tx.id}.json`,JSON.stringify(JSON.parse(text))]);
+ assert.ok(synced.includes(join(w.dir,'abandoned.json.tmp')),synced.join(', '));
+});
+
+test('a torn or empty abandoned-plan file is ignored with one warning each, so ticks go on and batches land',async t=>{
+ const w=await world(64),warn=t.mock.method(console,'warn',()=>{}),dir=join(w.dir,'abandoned');
+ mkdirSync(dir,{recursive:true});writeFileSync(join(dir,`${'ab'.repeat(32)}.json`),'{"version":1,"request":{"arkTx":"cHNid');writeFileSync(join(dir,`${'cd'.repeat(32)}.json`),'');
+ const op=await w.open(t);
+ assert.equal(await op.tick(),undefined);
+ await queue(op);assert.equal(await landsAs(op),0);
+ assert.deepEqual([warn.mock.calls.filter(c=>String(c.arguments[0]).includes('abandoned')).length,kept(w)],[2,2],'each file is warned about once and left on disk');
+});
+
+test('a follow of a batch whose kept plan is torn is followed chain-only, as nothing more can be recovered',async t=>{
+ const {w,op,net}=await abandonedLate(t),{tx}=landedTx(w,0);
+ t.mock.method(console,'warn',()=>{});
+ writeFileSync(join(w.dir,'abandoned',`${tx.id}.json`),'{"version":1,"req');net.indexed=true;
+ assert.deepEqual(await op.follow({...landedTx(w,0),at:1}),{batch:0,txid:tx.id});
+ assert.deepEqual([chainOnly(recordAt(w,0)),stateAt(op)],[true,headAt(op)]);
+});
+
+test('only <txid>.json in abandoned/ is a kept plan, so a whole leftover temp file is never adopted',async t=>{
+ const {w,op,net}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),dir=join(w.dir,'abandoned'),name=`${landedTx(w,0).tx.id}.json`;
+ fs.renameSync(join(dir,name),join(dir,`${name}.tmp`));writeFileSync(join(dir,'notes.txt'),'kept by a person');net.indexed=true;
+ assert.deepEqual([await op.tick(),readdirSync(dir).sort(),warn.mock.calls.length],[undefined,[`${name}.tmp`,'notes.txt'],0]);
+});
+
+test('a crash between writing a kept plan and renaming it leaves nothing new in abandoned/, and the plan stays pending',async t=>{
+ let clock=1_000_000,landed=false;
+ const w=await world(64),op=await w.open(t,{now:()=>clock,transport:{...w.transport,
+  submit:async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await w.transport.submit(request,first);throw new Error('proxy timeout');}}});
+ await queue(op);assert.match(await blocked(op),/proxy timeout/);
+ clock+=ROLLUP_RESEND_GRACE_MS;assert.match(await blocked(op),/already knows/);
+ clock+=ROLLUP_RESEND_GRACE_MS;
+ const rename=fs.renameSync;
+ t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{if(String(to).includes('abandoned'))throw new Error('the process died here');return rename(from,to);});
+ syncBuiltinESMExports();
+ try{await assert.rejects(op.tick(),/the process died here/);}finally{t.mock.restoreAll();syncBuiltinESMExports();}
+ assert.deepEqual([readdirSync(join(w.dir,'abandoned')),op.status().pending?.stage],[[],'submitted']);
+});
+
+test('a kept plan that failed to read once is read again, so a later follow still waits for it and the tick adopts it',async t=>{
+ const {w,op,net,expected}=await abandonedLate(t),warn=t.mock.method(console,'warn',()=>{}),read=fs.readFileSync;let busy=1;
+ t.mock.method(fs,'readFileSync',(...args:Parameters<typeof fs.readFileSync>)=>{if(busy&&String(args[0]).includes('abandoned')){busy--;throw Object.assign(new Error('EBUSY: resource busy or locked'),{code:'EBUSY'});}return read(...args);});
+ syncBuiltinESMExports();
+ try{assert.equal(await op.tick(),undefined);}finally{t.mock.restoreAll();syncBuiltinESMExports();}
+ await assert.rejects(op.follow({...landedTx(w,0),at:net.clock}),/abandoned batch 0/);
+ assert.equal(kept(w),1);
+ net.indexed=true;assert.equal(await landsAs(op),0);
+ assert.deepEqual([body(recordAt(w,0)),warn.mock.calls.length],[body(expected),1]);
 });
 
 test('a batch the network keeps refusing is abandoned: its deposit is dropped, the rest is rebuilt and lands, and the kept plan goes once the head moves',async t=>{
