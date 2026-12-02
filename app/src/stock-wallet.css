@@ -21,7 +21,7 @@
 .stock-history summary b.out{color:var(--gules)}
 .stock-history summary time{grid-column:1/-1;font-size:12px;color:var(--slate)}
 .stock-kind{display:inline-flex;align-items:flex-start;gap:8px;font-size:14px;font-weight:600}
-.stock-kind::before{content:'';flex:none;width:8px;height:8px;margin-top:calc(.5lh - 4px);border-radius:50%;background:var(--teal)}
+.stock-kind::before{content:'';flex:none;width:8px;height:8px;margin-top:5px;margin-top:calc(.5lh - 4px);border-radius:50%;background:var(--teal)}
 .stock-kind.shield::before{background:var(--or)}
 .stock-kind.receive::before{background:var(--vert)}
 .stock-kind.send::before{background:var(--purpure)}

@@ -280,7 +280,7 @@
  .stock-page .receive-empty{width:min(100%,240px,max(32dvh,200px));min-height:auto;aspect-ratio:1}
  .stock-page .receive-description{max-width:36ch}
 }
-@media(max-width:600px){.stock-page button.stock-mini{min-height:44px}.stock-page .stock-card button.stock-textlink{padding-block:12.5px;margin-block:-12.5px}.stock-page .stock-security-subview button.stock-security-back{min-height:44px;margin-block:-6px}}
+@media(max-width:600px){.stock-page button.stock-mini{min-height:44px}.stock-page .stock-card button.stock-textlink:not(.stock-max){padding-block:12.5px;margin-block:-12.5px}.stock-page .stock-security-subview button.stock-security-back{min-height:44px;margin-block:-6px}}
 @media(max-width:380px){.stock-page .stock-shell{width:calc(100% - 22px)}.stock-page .stock-card{padding:16px}.stock-page .stock-balance{padding:22px 20px}.stock-page .stock-history summary{grid-template-columns:1fr}.stock-page .stock-history summary b{text-align:left}}
 @media(prefers-reduced-motion:reduce){.stock-page .stock-shell>*,.stock-page .stock-balance strong,.stock-page .stock-soundbar-track span{animation:none}.stock-page .stock-card button,.stock-page .stock-dock button,.stock-page .stock-panel,.stock-page .stock-soundbar{transition:none}}
 
