@@ -25,7 +25,7 @@ export function bootPrivate<T extends PrivateTransport|undefined|Promise<Private
 /** The start's order, kept here so it is tested by behaviour: the screen and the app load only once the gate has resolved, and none of them if it fails. */
 export async function bootInOrder(gate:()=>unknown,{closed,screen,app,crashed}:{closed:(error:unknown)=>void;screen?:(()=>Promise<unknown>|undefined)|undefined;app:()=>Promise<unknown>;crashed:(error:unknown)=>void}):Promise<void>{
  try{await gate();}catch(error){closed(error);throw error;}
- void screen?.()?.catch(()=>{});
+ try{void screen?.()?.catch(()=>{});}catch{}
  try{await app();}catch(error){crashed(error);throw error;}
 }
 

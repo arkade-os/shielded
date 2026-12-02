@@ -133,3 +133,9 @@ test('an install that fails after its code loaded keeps its own reason',async()=
  await assert.rejects(codeLoaded(Promise.resolve()).then(()=>{throw new Error('the pinned config does not decode');}),/^Error: the pinned config does not decode$/);
  assert.equal(closedMessage(new Error('this build has no private gateway pinned.')),"Private networking could not start, so the wallet stays closed: this build has no private gateway pinned. To turn private networking off, remove shielded-private-transport-v1 from this site's local storage, then open this page again without ?private=1 in its address.");
 });
+
+test('a screen starter that throws at once is swallowed like a rejected one, and the app still loads',async()=>{
+ const s=steps(()=>{throw new Error('screen starter threw');});
+ await bootInOrder(()=>undefined,s);
+ assert.deepEqual(s.log,['screen','app']);
+});
