@@ -9,7 +9,7 @@ export interface SoundbarItem {title:string;line:string;state:'active'|'done'|'f
 export function soundbarItem(o:{sheet?:SheetState;recovering:boolean;inFlight:boolean;recoveryLine:string}):SoundbarItem|undefined{
  const s=o.sheet;
  if(s?.error===PAUSED_ERROR)return {title:s.title,line:PAUSED_ERROR,state:'failed',steps:s};
- if(s?.error){const unknown=s.unknown!==false,retry=s.title.startsWith('Shielding')?'It tries again in a minute.':'';return unknown?{title:'Not confirmed yet',line:`${s.title} may still go through. Check Activity.${retry&&' '+retry}`,state:'unknown',steps:s}:{title:`${s.title} didn’t go through.`,line:retry,state:'failed',steps:s};}
+ if(s?.error){const unknown=s.unknown!==false,retry=s.title.startsWith('Shielding')?'It tries again in a minute.':'';return unknown?{title:'Not confirmed yet',line:`${s.title} may still go through. Check Activity.${retry&&' '+retry}`,state:'unknown',steps:s}:{title:`${s.title} didn’t go through.`,line:[s.error,retry].filter(Boolean).join(' '),state:'failed',steps:s};}
  if(s)return {title:s.title,line:sheetLine(s),state:s.done?'done':'active',steps:s};
  if(o.recovering)return {title:'Recovering',line:o.recoveryLine,state:'active'};
  if(o.inFlight)return {title:'Payments in progress',line:'Your balance updates when they’re confirmed.',state:'active'};

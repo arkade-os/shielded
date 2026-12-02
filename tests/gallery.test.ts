@@ -76,7 +76,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-paste-nothing','Nothing to paste.'],
  ['status-soundbar-active','Step 2 of 5: Prove the payment on this device'],
  ['status-soundbar-done','Done'],
- ['status-soundbar-failed','Sending privately didn’t go through.','The wallet changed. Review its route again.'],
+ ['status-soundbar-failed','Sending privately didn’t go through.The wallet changed. Review its route again.'],
  ['status-soundbar-unknown','Not confirmed yet','Sending privately may still go through. Check Activity.'],
  ['status-soundbar-unknown-steps','Submit to the pool','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'],
  ['status-soundbar-in-flight','Payments in progress','Your balance updates when they’re confirmed.'],

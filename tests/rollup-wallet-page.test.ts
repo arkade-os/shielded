@@ -343,7 +343,7 @@ test('the soundbar shows actions and recovery, leaving passive sync in the walle
  assert.equal(soundbarItem(idle),undefined);
  assert.deepEqual(soundbarItem({...idle,sheet,recovering:true,inFlight:true}),{title:'Shielding 3,000 sats',line:'Step 2 of 2: Prove the deposit on this device',state:'active',steps:sheet});
  assert.equal(soundbarItem({...idle,sheet:{...sheet,done:true}})?.state,'done');
- assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}}),{title:'Shielding 3,000 sats didn’t go through.',line:'It tries again in a minute.',state:'failed',steps:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}});
+ assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}}),{title:'Shielding 3,000 sats didn’t go through.',line:'The pool dropped this spend. It tries again in a minute.',state:'failed',steps:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}});
  assert.deepEqual(soundbarItem({...idle,recovering:true,inFlight:true}),{title:'Recovering',line:'Recovering notes.',state:'active'});
  assert.equal(soundbarItem({...idle,inFlight:true})?.title,'Payments in progress');
 });
@@ -352,7 +352,7 @@ test('a failed action is red only on the run\'s proof that nothing was sent; wit
  const idle={recovering:false,inFlight:false,recoveryLine:''},sheet={title:'Sending privately',steps:['Pick notes','Submit to the pool'],current:1};
  assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,error:'The spend did not settle in time; the pool may still include it.',unknown:true}}),{title:'Not confirmed yet',line:'Sending privately may still go through. Check Activity.',state:'unknown',steps:{...sheet,error:'The spend did not settle in time; the pool may still include it.',unknown:true}});
  assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'Failed to fetch'}})?.state,'unknown','a handle the wallet started has no run to prove it, so it is not called a failure');
- assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,error:'Not a shielded address.',unknown:false}}),{title:'Sending privately didn’t go through.',line:'',state:'failed',steps:{...sheet,error:'Not a shielded address.',unknown:false}});
+ assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,error:'Not a shielded address.',unknown:false}}),{title:'Sending privately didn’t go through.',line:'Not a shielded address.',state:'failed',steps:{...sheet,error:'Not a shielded address.',unknown:false}});
  assert.equal(soundbarItem({...idle,sheet:{...sheet,title:'Shielding 3,000 sats',error:PAUSED_ERROR}})?.state,'failed','the paused line says itself that the deposit did not go through');
 });
 
