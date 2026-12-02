@@ -169,3 +169,12 @@ test('only a plain file under assets/ ending .js or .css reaches the header, so 
  const {status,link}=await get('/wallet');
  assert.equal(status,200);assert.equal(link,WALLET_LINK);assert.doesNotMatch(link!,/[\r\n]/);
 });
+
+test('a screen with more than 32 files gets no header at all, never a truncated one',async t=>{
+ const files=(count:number)=>Array.from({length:count},(_,index)=>`assets/chunk-${index}.js`);
+ const over=await preloadServer(t,JSON.stringify({wallet:files(33),disclose:['assets/Disclose-c3.js']}));
+ assert.equal((await over('/wallet')).link,null);
+ assert.equal((await over('/verify')).link,'</assets/Disclose-c3.js>; rel=modulepreload; crossorigin','the other screen keeps its own');
+ const full=await preloadServer(t,JSON.stringify({wallet:files(32)}));
+ assert.equal((await full('/wallet')).link?.split(', ').length,32);
+});

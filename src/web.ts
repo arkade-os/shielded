@@ -10,13 +10,14 @@ import {routePath,routeScreen} from './routes.ts';
 const assetLinks=Buffer.from(JSON.stringify([{relation:['delegate_permission/common.handle_all_urls','delegate_permission/common.get_login_creds'],target:{namespace:'android_app',package_name:androidSigning.packageName,sha256_cert_fingerprints:[androidSigning.certificateSha256.toUpperCase().match(/../g)!.join(':')]}}]));
 
 // route-preloads.json comes from the build (app/vite.config.ts). Only a plain file name under assets/ reaches the header; a file that cannot be read or has the wrong shape leaves it out, and the page is served as before.
-const PRELOADABLE=/^assets\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.(js|css)$/;
+const PRELOADABLE=/^assets\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.(js|css)$/,PRELOAD_LIMIT=32;
 function routePreloadLinks(web:string):Map<string,string>{
  let file:unknown;try{file=JSON.parse(readFileSync(join(web,'route-preloads.json'),'utf8'));}catch{return new Map();}
  const links=new Map<string,string>();if(!file||typeof file!=='object'||Array.isArray(file))return links;
  for(const screen of ['wallet','disclose']){
-  const list=(file as Record<string,unknown>)[screen],value=(Array.isArray(list)?list:[]).filter((entry):entry is string=>typeof entry==='string'&&PRELOADABLE.test(entry)).map(entry=>entry.endsWith('.js')?`</${entry}>; rel=modulepreload; crossorigin`:`</${entry}>; rel=preload; as=style; crossorigin`).join(', ');
-  if(value)links.set(screen,value);
+  const list=(file as Record<string,unknown>)[screen],entries=(Array.isArray(list)?list:[]).filter((entry):entry is string=>typeof entry==='string'&&PRELOADABLE.test(entry));
+  // More than a screen ever needs means a broken build: no header at all, since a truncated list is harder to reason about than none.
+  if(entries.length&&entries.length<=PRELOAD_LIMIT)links.set(screen,entries.map(entry=>entry.endsWith('.js')?`</${entry}>; rel=modulepreload; crossorigin`:`</${entry}>; rel=preload; as=style; crossorigin`).join(', '));
  }
  return links;
 }
