@@ -2296,12 +2296,13 @@ test('once a payment exists, only the wallet\'s own released verdict reads as no
  };
  {
   const wallet=await open(),pool=await fundPrivate(wallet,[{amount:500n}]);clearTimeout((wallet as any).timer);let down=true;
-  wallet.api=(async(path:string,body?:unknown)=>path==='/spends'?{}:path.startsWith('/spends/')?{status:'included',batch:1}:down?(()=>{throw new Error('The pool did not answer (network error).');})():pool.api(path,body as never)) as PoolApi;
+  const [paid]=wallet.account.notes();
+  wallet.api=(async(path:string,body?:unknown)=>path==='/spends'?(pool.land('spend',[fromBody(body as EpochSpendBody)]),{}):path.startsWith('/spends/')?{status:'included',batch:1,txid:pool.records.at(-1)!.txid}:down?(()=>{throw new Error('The pool did not answer (network error).');})():pool.api(path,body as never)) as PoolApi;
   try{
    const handle=await wallet.pay(recipient.address,100n);
    assert.ok(await handle.settled(),'it landed, then the sync failed: sent');await flush();
    assert.ok(wallet.inFlight.size>0,'its notes stay reserved until a sync succeeds');
-   down=false;await wallet.sync();await flush();assert.equal(wallet.inFlight.size,0,'and that sync frees them');
+   down=false;await wallet.sync();await flush();assert.deepEqual([wallet.inFlight.size,wallet.account.owns(paid!.nullifier)],[0,false],'and that sync, which sees the spend, frees them');
   }finally{await wallet.dispose();}
  }
  const refused=await outcome(pool=>(async(path:string,body?:unknown)=>path==='/spends'?(()=>{throw Object.assign(new Error('stale-anchor'),{status:400,code:'stale-anchor'});})():pool.api(path,body as never)) as PoolApi);

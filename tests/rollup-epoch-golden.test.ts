@@ -50,7 +50,7 @@ test('the epoch /status carries these paths and these values',async()=>{
   'pool.root','pool.rsCount','pool.script','pool.token','proving.batch.wasm','proving.batch.zkey','proving.batchJoin.wasm','proving.batchJoin.zkey','proving.batchRecover.wasm','proving.batchRecover.zkey',
   'proving.join.wasm','proving.join.zkey','proving.spend.wasm','proving.spend.zkey','version',
  ],'pool.instance is new on purpose: the opening a wallet compares a 404 against');
- assert.match(String((status as {pool:{instance:unknown}}).pool.instance),/^[0-9a-f]{16}$/);
+ const instance=(status as {pool:{instance:unknown}}).pool.instance;assert.equal(typeof instance,'string');assert.match(instance as string,/^[0-9a-f]{16}$/);
  const {proving,pool,...top}=without(status,'network') as Record<string,any>,pair=(c:string)=>({wasm:sha(`${c}.wasm`),zkey:sha(`${c}.zkey`)});
  assert.deepEqual(top,{version:1,phase:'ready',message:'The rollup pool is open.',minimumFundingSats:2000,fundingAddress:'tark1operator'});
  assert.deepEqual(without(pool,'heapBytes','instance','lastBatch','pending','padding'),{
