@@ -13,7 +13,7 @@ Object.assign(globalThis,{matchMedia:narrow});
 const {COPIED,STATES}=await import('../app/gallery/states.tsx');
 
 // id, then a phrase the component itself renders for that state; a state with a play step names what is on screen before it.
-const EXPECTED:[string,string][]=[
+const EXPECTED:[string,...string[]][]=[
  ['onboarding-first','Your business.'],
  ['onboarding-first-passkeys','Use a passkey instead'],
  ['onboarding-passkey-step','Use a passkey instead'],
@@ -22,14 +22,14 @@ const EXPECTED:[string,string][]=[
  ['onboarding-opening-history','Reading private pool history · 25% · 120 of 480 updates'],
  ['onboarding-opening-retrying','Retrying private pool history in 8s'],
  ['onboarding-opening-verifying','Verifying private pool history'],
- ['onboarding-opening-pool-starting','The pool is starting. Your wallet opens when it is ready.'],
- ['onboarding-opening-pool-stopped','The pool is stopped. Your wallet opens when it is back.'],
+ ['onboarding-opening-pool-starting','The pool is starting. Your wallet opens when it is ready.','Show recovery phrase'],
+ ['onboarding-opening-pool-stopped','The pool is stopped. Your wallet opens when it is back.','Show recovery phrase'],
  ['onboarding-startup-error','Show recovery phrase'],
  ['onboarding-startup-error-phrase','Reveal recovery phrase'],
  ['onboarding-confirm-passkey','Use your passkey once more to finish.'],
  ['onboarding-unlock-browser','Unlock with passkey'],
  ['onboarding-unlock-replace','Use recovery phrase instead'],
- ['onboarding-native-tor-starting','Starting connection'],
+ ['onboarding-native-tor-starting','Starting your private connection'],
  ['onboarding-native-tor','Your wallet connects through Tor before any wallet traffic leaves this device.'],
  ['onboarding-native-direct','Your IP address and DNS lookups are exposed.'],
  ['onboarding-native-setup','Private Bitcoin payments on Arkade. Your keys stay with you.'],
@@ -106,12 +106,12 @@ test('the gallery\'s state ids are this list, unique and in this order',()=>{
 });
 
 test('every state renders from its fixture alone and shows its own words',()=>{
- const missing=EXPECTED.filter(([id,phrase])=>!text(renderToStaticMarkup(createElement(Fragment,null,STATES.find(candidate=>candidate.id===id)!.render()))).includes(phrase));
+ const missing=EXPECTED.filter(([id,...phrases])=>{const shown=text(renderToStaticMarkup(createElement(Fragment,null,STATES.find(candidate=>candidate.id===id)!.render())));return !phrases.every(phrase=>shown.includes(phrase));});
  assert.deepEqual(missing,[]);
 });
 
 test('every literal the gallery copies is still in the file it was copied from',()=>{
- for(const [file,literal] of COPIED)assert.ok(readFileSync(file,'utf8').includes(literal),`${file}: ${literal}`);
+ for(const [file,literal,pin] of COPIED)assert.ok(pin.includes(literal)&&readFileSync(file,'utf8').includes(pin),`${file}: ${pin}`);
 });
 
 const read=(path:string)=>readFileSync(path,'utf8');
