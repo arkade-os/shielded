@@ -235,6 +235,14 @@ test('the first screen fits 360x640 and Options shows that it opens',()=>{
  assert.match(css,/\.wallet-onboarding-options>summary::after \{content:'\+'/);
 });
 
+test('the lost, erase and replace views name themselves, and each shrinks the shield by what it measured to need',()=>{
+ const lost:Partial<WalletOnboardingProps>={transport:'tor',torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'},lost:{detail:'gone',onErase:()=>{}}},unlock={unlock:{label:'k',onUnlock:()=>{},onUsePhrase:()=>{}}};
+ const view=(html:string)=>/^<div class="wallet-onboarding[^"]*"(?: data-view="([^"]+)")?>/.exec(html)?.[1];
+ assert.deepEqual([view(render(lost)),view(flow(lost,['Erase this device’s wallet data'])),view(flow(lost,['Restore with recovery phrase'])),view(render(unlock)),view(flow(unlock,['Use recovery phrase instead'])),view(render())],['lost','erase','replace','unlock','replace',undefined]);
+ const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ for(const [selector,need] of [['[data-view=replace]',605],['[data-view=replace]:has(.native-tor-health)',643],['[data-view=lost]',649],['[data-view=erase]',667],[':has(.native-tor-health):has(.wallet-onboarding-passkey-entry)',575]] as const)for(const unit of ['vh','dvh'])assert.ok(css.includes(`.wallet-onboarding${selector} {--onboarding-hero:clamp(96px,calc(100${unit} - ${need}px),clamp(210px,34vh,290px))}`),`${selector} ${unit}`);
+});
+
 test('the phrase form reached from an unlock or a lost vault offers no passkey restore beside the wallet already here',()=>{
  const passkey={onCreate:()=>{},onRestore:()=>{}};
  const unlocked=flow({passkey,unlock:{label:'k',onUnlock:()=>{},onUsePhrase:()=>{}}},['Use recovery phrase instead','Enter recovery phrase']);

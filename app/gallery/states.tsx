@@ -175,6 +175,7 @@ export const STATES:GalleryState[]=[
  {id:'onboarding-native-pending-setup',group:'first-run',render:()=>native({passkey,pendingSetup:true})},
  {id:'onboarding-native-unlock',group:'first-run',render:()=>native({unlock:{label:deviceLockName('android'),onUnlock:noop,onUsePhrase:noop}})},
  {id:'onboarding-native-lost',group:'first-run',render:()=>native({lost:{detail:T.lost,onErase:noop}})},
+ {id:'onboarding-native-lost-replace',group:'first-run',render:()=>native({lost:{detail:T.lost,onErase:noop}}),play:[press('button','Restore with recovery phrase')]},
  {id:'onboarding-native-lost-erase',group:'first-run',render:()=>native({lost:{detail:T.lost,onErase:noop}}),play:[press('button','Erase this device’s wallet data')]},
 
  {id:'backup-card',group:'backup',render:()=><Wallet after={<WalletBackupCard words={12} onBackup={noop}/>}/>},

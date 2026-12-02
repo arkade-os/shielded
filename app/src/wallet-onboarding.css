@@ -159,12 +159,23 @@
  .wallet-onboarding:has(.wallet-onboarding-passkey) {--onboarding-hero:clamp(96px,calc(100vh - 742px),290px)}
  .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-description {margin-top:clamp(10px,1.4vh,16px)}
  .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-actions {margin-top:clamp(16px,2.2vh,27px)}
+ /* Each constant is what that view needs besides the shield (viewport minus the stage's height plus its content without the shield), measured at 430 px wide, where the title is largest. */
+ .wallet-onboarding[data-view=replace] {--onboarding-hero:clamp(96px,calc(100vh - 605px),clamp(210px,34vh,290px))}
+ .wallet-onboarding[data-view=replace]:has(.native-tor-health) {--onboarding-hero:clamp(96px,calc(100vh - 643px),clamp(210px,34vh,290px))}
+ .wallet-onboarding[data-view=lost] {--onboarding-hero:clamp(96px,calc(100vh - 649px),clamp(210px,34vh,290px))}
+ .wallet-onboarding[data-view=erase] {--onboarding-hero:clamp(96px,calc(100vh - 667px),clamp(210px,34vh,290px))}
+ .wallet-onboarding:has(.native-tor-health):has(.wallet-onboarding-passkey-entry) {--onboarding-hero:clamp(96px,calc(100vh - 575px),clamp(210px,34vh,290px))}
 }
 @supports (height:100dvh) {
  @media(max-width:799px) {
   .wallet-onboarding:has(.wallet-onboarding-passkey) {--onboarding-hero:clamp(96px,calc(100dvh - 742px),290px)}
   .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-description {margin-top:clamp(10px,1.4dvh,16px)}
   .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-actions {margin-top:clamp(16px,2.2dvh,27px)}
+  .wallet-onboarding[data-view=replace] {--onboarding-hero:clamp(96px,calc(100dvh - 605px),clamp(210px,34vh,290px))}
+  .wallet-onboarding[data-view=replace]:has(.native-tor-health) {--onboarding-hero:clamp(96px,calc(100dvh - 643px),clamp(210px,34vh,290px))}
+  .wallet-onboarding[data-view=lost] {--onboarding-hero:clamp(96px,calc(100dvh - 649px),clamp(210px,34vh,290px))}
+  .wallet-onboarding[data-view=erase] {--onboarding-hero:clamp(96px,calc(100dvh - 667px),clamp(210px,34vh,290px))}
+  .wallet-onboarding:has(.native-tor-health):has(.wallet-onboarding-passkey-entry) {--onboarding-hero:clamp(96px,calc(100dvh - 575px),clamp(210px,34vh,290px))}
  }
 }
 .wallet-onboarding-stage.has-more {-webkit-mask-image:linear-gradient(#000 calc(100% - 48px),transparent);mask-image:linear-gradient(#000 calc(100% - 48px),transparent)}

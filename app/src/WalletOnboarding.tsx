@@ -85,7 +85,7 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,pha
  const step=confirmView?'confirm':restore?'restore':choosing?'passkey':'start',from=useRef(step);
  useEffect(()=>{const was=from.current;from.current=step;if(step==='passkey'||step==='confirm')heading.current?.focus();else if(step==='start'&&was!=='start')(stage.current?.querySelector<HTMLElement>(`[data-opens="${was}"]`)??heading.current)?.focus();},[step]);
  useEffect(()=>{const el=stage.current;return el?bindScrollHint(el,[...el.children]):undefined;},[]);
- return <div className={`wallet-onboarding${restore||choosing||confirmView?' wallet-onboarding-restoring':''}${!setup?' wallet-onboarding-connecting':''}${opening?' wallet-onboarding-opening':''}`}>
+ return <div className={`wallet-onboarding${restore||choosing||confirmView?' wallet-onboarding-restoring':''}${!setup?' wallet-onboarding-connecting':''}${opening?' wallet-onboarding-opening':''}`} data-view={setup&&(unlock||lost)?(confirming?'replace':unlock?'unlock':erasing?'erase':'lost'):undefined}>
   <header className="wallet-onboarding-header">
    <div className="wallet-onboarding-brand"><ShieldMark/><span>Shielded</span></div>
    <span className="wallet-onboarding-network">Mutinynet</span>

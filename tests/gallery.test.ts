@@ -36,6 +36,7 @@ const EXPECTED:[string,...string[]][]=[
  ['onboarding-native-pending-setup','Finish passkey setup'],
  ['onboarding-native-unlock','Use this phone’s fingerprint or PIN to open this wallet.'],
  ['onboarding-native-lost','The native wallet secret is unavailable.'],
+ ['onboarding-native-lost-replace','Restore with recovery phrase'],
  ['onboarding-native-lost-erase','Erase this device’s wallet data'],
  ['backup-card','Save your recovery phrase'],
  ['backup-card-device-only','This passkey is saved only on this device.'],
