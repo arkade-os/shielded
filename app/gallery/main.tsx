@@ -1,10 +1,11 @@
-// app/src/main.tsx's imports in its order, without private-boot (no transport, no requests) and without its render.
+// app/src/main.tsx's stylesheets in its order, which is what the app's head carries; none of its boot, so no transport and no requests.
 import React from 'react';
 import {createRoot} from 'react-dom/client';
-import '../src/AppUpdates.tsx';
-import '../src/RouteBoundary.tsx';
-import '../src/ShieldedHome';
-import '../src/WalletOnboarding';
+import '../src/guilloche.css';
+import '../src/native-downloads.css';
+import '../src/shielded-home.css';
+import '../src/native-tor-health.css';
+import '../src/wallet-onboarding.css';
 import '../src/fonts.css';
 import '@fontsource/ibm-plex-mono/latin-400.css';
 import '@fontsource/ibm-plex-mono/latin-500.css';
