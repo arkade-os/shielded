@@ -10,7 +10,7 @@ export function soundbarItem(o:{sheet?:StepState;recovering:boolean;inFlight:boo
  const s=o.sheet;
  if(s)return {title:s.title,line:sheetLine(s)+(s.error&&s.error!==PAUSED_ERROR&&s.title.startsWith('Shielding')?' It tries again in a minute.':''),state:s.error?'failed':s.done?'done':'active',steps:s};
  if(o.recovering)return {title:'Recovering',line:o.recoveryLine,state:'active'};
- if(o.inFlight)return {title:'Notes in flight',line:'They come back as spendable notes once the batch lands.',state:'active'};
+ if(o.inFlight)return {title:'Notes in flight',line:'They update once the pool confirms the batch.',state:'active'};
  return undefined;
 }
 

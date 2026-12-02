@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync,statSync} from 'node:fs';
+import {registerHooks} from 'node:module';
+import {dirname,relative,resolve} from 'node:path';
+import {test} from 'node:test';
+import {createElement,Fragment} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {build} from 'vite';
+
+registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
+const narrow=(query:string)=>({matches:query==='(max-width:760px)',media:query,addEventListener(){},removeEventListener(){}});
+Object.assign(globalThis,{matchMedia:narrow});
+const {COPIED,MARKUP,STATES}=await import('../app/gallery/states.tsx');
+
+// id, then a phrase the component itself renders for that state; a state with a play step names what is on screen before it.
+const EXPECTED:[string,...string[]][]=[
+ ['onboarding-first','Your business.'],
+ ['onboarding-first-passkeys','Use a passkey instead'],
+ ['onboarding-passkey-step','Use a passkey instead'],
+ ['onboarding-restore-step','I already have a wallet'],
+ ['onboarding-opening-connection','Checking the private pool connection'],
+ ['onboarding-opening-history','Reading private pool history · 25% · 120 of 480 updates'],
+ ['onboarding-opening-retrying','Retrying private pool history in 8s'],
+ ['onboarding-opening-verifying','Verifying private pool history'],
+ ['onboarding-opening-pool-starting','The pool is starting. Your wallet opens when it is ready.','Show recovery phrase'],
+ ['onboarding-opening-pool-stopped','The pool is stopped. Your wallet opens when it is back.','Show recovery phrase'],
+ ['onboarding-startup-error','Show recovery phrase'],
+ ['onboarding-startup-error-phrase','Reveal recovery phrase'],
+ ['onboarding-confirm-passkey','Use your passkey once more to finish.'],
+ ['onboarding-unlock-browser','Unlock with passkey'],
+ ['onboarding-unlock-replace','Use recovery phrase instead'],
+ ['onboarding-native-tor-starting','Starting your private connection'],
+ ['onboarding-native-tor','Your wallet connects through Tor before any wallet traffic leaves this device.'],
+ ['onboarding-native-direct','Your IP address and DNS lookups are exposed.'],
+ ['onboarding-native-setup','Private Bitcoin payments on Arkade. Your keys stay with you.'],
+ ['onboarding-native-pending-setup','Finish passkey setup'],
+ ['onboarding-native-unlock','Use this phone’s fingerprint or PIN to open this wallet.'],
+ ['onboarding-native-lost','The native wallet secret is unavailable.'],
+ ['onboarding-native-lost-replace','Restore with recovery phrase'],
+ ['onboarding-native-lost-erase','Erase this device’s wallet data'],
+ ['backup-card','Save your recovery phrase'],
+ ['backup-card-device-only','This passkey is saved only on this device.'],
+ ['backup-phrase-covered-12','These 12 words restore your pool notes and Arkade keys.'],
+ ['backup-phrase-covered-24-backup','They restore it without the passkey.'],
+ ['backup-phrase-revealed-12','winner'],
+ ['backup-phrase-revealed-24','acoustic'],
+ ['backup-phrase-copy','Copy instead'],
+ ['backup-check-empty','I\'ve written it down'],
+ ['backup-check-wrong','I\'ve written it down'],
+ ['settings-menu','Back up or view your recovery phrase'],
+ ['settings-menu-saved','Your recovery phrase is backed up.'],
+ ['settings-menu-native','Remove this wallet from this device'],
+ ['settings-contacts','Remember recent payees'],
+ ['settings-contacts-delete-confirm','Delete'],
+ ['settings-contacts-empty','No contacts yet.'],
+ ['settings-viewing','Show full viewing key'],
+ ['settings-network','The proving keys come from a small testnet ceremony'],
+ ['send-review-private','Private payment'],
+ ['send-review-lightning','Coffee and a pastry at the corner shop'],
+ ['send-review-lightning-long-memo','including the long walk'],
+ ['send-review-expired','This quote expired. Review again for a new one.'],
+ ['send-review-asset-with-sats','1.5 USDT and 330 sats'],
+ ['send-review-asset-only','Send 1.5 USDT'],
+ ['send-review-withdraw-long-address','tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x'],
+ ['send-review-large-amount','2,099,999,997,690,000 sats'],
+ ['send-review-preparing','Preparing…'],
+ ['send-review-sending','Sending…'],
+ ['send-link-review','Whoever opens the link first'],
+ ['send-result-sent','To Alexandra Konstantinopoulou-Vanderbilt'],
+ ['send-result-not-sent','Not sent'],
+ ['send-result-unknown-own','The request went out and no answer came back, so it may have run.'],
+ ['send-result-unknown-other','The wallet could not confirm what happened to this payment.'],
+ ['send-compose-amount','Max','Amount (sats)','Combine notes'],
+ ['status-soundbar-active','Step 2 of 3'],
+ ['status-soundbar-done','Done'],
+ ['status-soundbar-failed','Can’t reach the wallet’s servers.'],
+ ['status-sync-syncing','Syncing your private balance…'],
+ ['status-sync-busy','Wallet services are busy.'],
+ ['status-sync-error','Retry connection'],
+ ['status-activity-reading','Reading your activity…'],
+ ['status-activity-empty','No activity yet.'],
+ ['status-activity-rows','Private payment · Alexandra Konstantinopoulou-Vanderbilt'],
+ ['status-activity-rows-long-amount','+1,234,567,890.12345678 LONGTICKER12 · Unverified','Arkade funding · Alexandra Konstantinopoulou-Vanderbilt'],
+ ['status-activity-error','Retry'],
+ ['status-balance-notice','and 2 more'],
+ ['status-balance-notice-masked','Received •••'],
+ ['status-update-link','Update available'],
+ ['status-native-connection-warning','Turn off Tor?'],
+ ['status-passkey-fallback-browser','locked by this passkey'],
+ ['status-passkey-fallback-windows','On Windows, any program running on this computer'],
+ ['status-passkey-fallback-android','this phone’s fingerprint or PIN'],
+ ['status-lightning-recovery','Check onchain recovery'],
+ ['status-lightning-recovery-quote','Check onchain recovery'],
+ ['status-notices','Release reserved shields','No shield was released.','Dismiss'],
+ ['status-claim-links','Your claim links','Take back'],
+ ['tx-sent-loading','Loading…'],
+ ['tx-received','Commitment transaction'],
+ ['tx-pending','Bitcoin transaction'],
+ ['tx-reveal','Reveal link'],
+ ['tx-native-explorer','Open in explorer ↗'],
+ ['tx-error','Arkade transaction'],
+ ['contacts-picker','Bo · tark1qqellv77udfmr20…'],
+ ['contacts-save-offer','as a contact?'],
+ ['receive-unified','Any Lightning wallet can pay this address.'],
+ ['receive-shielded','Share this for direct private payments inside the pool.'],
+ ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
+ ['receive-arkade-details','Renew expiring sats','Shield again'],
+ ['receive-loading','Preparing your shielded address…'],
+];
+const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
+
+test('the gallery\'s state ids are this list, unique and in this order',()=>{
+ const ids=STATES.map(state=>state.id);
+ assert.equal(new Set(ids).size,ids.length,'unique');
+ assert.deepEqual(ids,EXPECTED.map(([id])=>id));
+});
+
+test('every state renders from its fixture alone and shows its own words',()=>{
+ const missing=EXPECTED.filter(([id,...phrases])=>{const shown=text(renderToStaticMarkup(createElement(Fragment,null,STATES.find(candidate=>candidate.id===id)!.render())));return !phrases.every(phrase=>shown.includes(phrase));});
+ assert.deepEqual(missing,[]);
+});
+
+test('every opening tag the gallery\'s page wrapper copies still stands in RollupWallet.tsx, once',()=>{
+ const wallet=readFileSync('app/src/RollupWallet.tsx','utf8');
+ assert.ok(MARKUP.length>=20);
+ for(const pin of MARKUP)assert.equal(wallet.split(pin).length,2,pin);
+});
+
+test('the gallery drops exactly the app\'s entry-bound plugins, by names the app config really has',async()=>{
+ const [{default:app},{default:gallery,DROPPED,pluginNames}]=await Promise.all([import('../app/vite.config.ts'),import('../app/vite.gallery.config.ts')]);
+ const own=pluginNames(app.plugins),kept=pluginNames(gallery.plugins);
+ for(const name of DROPPED)assert.ok(own.includes(name),`app/vite.config.ts has no plugin named ${name}`);
+ assert.deepEqual(kept.filter(name=>DROPPED.includes(name)),[]);
+ assert.deepEqual(kept,own.filter(name=>!DROPPED.includes(name)),'everything else is the app\'s own config');
+});
+
+test('every literal the gallery copies is still in the file it was copied from',()=>{
+ for(const [file,literal,pin] of COPIED)assert.ok(pin.includes(literal)&&readFileSync(file,'utf8').includes(pin),`${file}: ${pin}`);
+});
+
+const read=(path:string)=>readFileSync(path,'utf8');
+test('a state is marked ready only once each of its play steps has finished',()=>{
+ assert.ok(read('app/gallery/main.tsx').includes('for(const step of state.play??[]){await new Promise(requestAnimationFrame);await step(root);}'));
+});
+
+/** Every file an HTML entry reaches through static imports, import() and new URL(…, import.meta.url). */
+function graph(html:string){
+ const files=new Set<string>(),missing:string[]=[],queue=[...read(html).matchAll(/<script[^>]*\ssrc="\/([^"]+)"/g)].map(m=>resolve(dirname(html),m[1]!));
+ for(const file of queue){
+  if(files.has(file))continue;files.add(file);
+  if(!/\.(ts|tsx|mjs|js)$/.test(file))continue;
+  const source=read(file),specs=[...source.matchAll(/^\s*(?:import|export)(?!\s+type\b)(?:[^'";]*?\sfrom)?\s*['"]([^'"]+)['"]/gm),...source.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g),...source.matchAll(/new URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/g)].map(m=>m[1]!.replace(/\?.*$/,''));
+  for(const spec of specs){
+   if(!spec.startsWith('.'))continue;
+   const base=resolve(dirname(file),spec),found=[base,base+'.ts',base+'.tsx',base+'/index.ts'].find(path=>existsSync(path)&&statSync(path).isFile());
+   if(found)queue.push(found);else missing.push(`${relative('.',file)} -> ${spec}`);
+  }
+ }
+ return {files:[...files].map(file=>relative('.',file).replaceAll('\\','/')),missing};
+}
+const GALLERY=/^app\/(gallery\/|gallery\.html$|vite\.gallery\.config\.ts$)/;
+
+test('the gallery imports the stylesheets app/src/main.tsx puts in the head, in the same order',()=>{
+ const sheets=(file:string,prefix:string)=>[...read(file).matchAll(/^import '([^']+\.css)';$/gm)].map(m=>m[1]!.replace(prefix,'./'));
+ const app=sheets('app/src/main.tsx','./');
+ assert.ok(app.includes('./stock-wallet.css')&&app.length>10);
+ assert.deepEqual(sheets('app/gallery/main.tsx','../src/'),app);
+});
+
+test('nothing app/index.html loads, statically or lazily, reaches a gallery file',()=>{
+ const app=graph('app/index.html'),gallery=graph('app/gallery.html');
+ assert.deepEqual(app.missing,[],'every relative import resolves, so the walk is complete');
+ assert.ok(app.files.includes('app/src/app.tsx')&&app.files.includes('app/src/RollupWallet.tsx')&&app.files.includes('app/src/SendReview.tsx'),'the walk follows main.tsx\'s import() into app.tsx and the wallet');
+ assert.ok(gallery.files.includes('app/gallery/states.tsx')&&gallery.files.includes('app/src/SendReview.tsx'),'the same walk does find the gallery from its own page');
+ assert.deepEqual(app.files.filter(file=>GALLERY.test(file)),[]);
+});
+
+test('the production build emits no gallery file and bundles no gallery module',async()=>{
+ const result=await build({configFile:'app/vite.config.ts',logLevel:'silent',build:{write:false,emptyOutDir:false}});
+ const outputs=(Array.isArray(result)?result:[result]).flatMap(bundle=>'output' in bundle?bundle.output:[]);
+ assert.ok(outputs.some(item=>item.fileName==='index.html')&&outputs.some(item=>item.fileName==='sw.js'),'this is the app build');
+ assert.deepEqual(outputs.filter(item=>/gallery/i.test(item.fileName)).map(item=>item.fileName),[]);
+ const modules=outputs.flatMap(item=>item.type==='chunk'?item.moduleIds:[]).map(id=>relative('.',id).replaceAll('\\','/'));
+ assert.ok(modules.includes('app/src/RollupWallet.tsx'));
+ assert.deepEqual(modules.filter(id=>GALLERY.test(id)||/gallery/i.test(id)),[]);
+});
+
+test('the gallery itself builds, with its page and its own stylesheet',async()=>{
+ const result=await build({configFile:'app/vite.gallery.config.ts',logLevel:'silent',build:{write:false,emptyOutDir:false}});
+ const names=(Array.isArray(result)?result:[result]).flatMap(bundle=>'output' in bundle?bundle.output:[]).map(item=>item.fileName);
+ assert.ok(names.includes('gallery.html')&&names.some(name=>/^assets\/gallery-.*\.css$/.test(name)),names.join(' '));
+});

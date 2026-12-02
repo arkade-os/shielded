@@ -28,12 +28,13 @@ import {ASSET_DETAILS_PENDING,KIND_TEXT,UNVERIFIED,assetAmountError,assetLinkFil
 import type {IncomingPayment} from './native-deeplink.ts';
 import type {NativeResumeSnapshot} from './native-resume-presentation.ts';
 import {browserProver,prefetchProvingKeys} from './shielded-prover.ts';
-import {BACKED_UP,BORN,CREATED,DEVICE_ONLY,EMPTY_RESTORE_DISMISSED,SECRET,activityReceived,createPageWallet,confirmPasskeyPageWallet,createPasskeyPageWallet,disposeAfterPageReads,historyDirection,errorText,importLegacySent,openPageWallet,pageActions,pageActivityHistory,pageActivityNotice,pageCache,pageClose,pageReadErrors,pageRefresh,pageQuoteFunds,pageQuoteRoute,pageQuotes,pageSheet,offersPasskeys,flaggingClient,earlyPhraseOffered,passkeyConfirmable,poolWaitLine,readUntilReady,passkeyFailureView,passkeyRecordOf,passkeyRestored,passkeyUserName,passkeyWords,renewPageCoins,restorePageWallet,restorePasskeyPageWallet,retryPageRead,startPageLightning,type ActivityNotice,type ActivitySeen,type PageLightning} from './shielded-page.ts';
+import {BACKED_UP,BORN,CREATED,DEVICE_ONLY,EMPTY_RESTORE_DISMISSED,SECRET,activityReceived,createPageWallet,confirmPasskeyPageWallet,createPasskeyPageWallet,disposeAfterPageReads,historyDirection,errorText,importLegacySent,openPageWallet,pageActions,pageActivityHistory,pageActivityNotice,pageCache,pageClose,pageReadErrors,pageRefresh,pageQuoteFunds,pageQuoteRoute,pageQuotes,pageSheet,offersPasskeys,flaggingClient,earlyPhraseOffered,passkeyConfirmable,poolWaitLine,readUntilReady,passkeyFailureView,passkeyRecordOf,passkeyRestored,passkeyUserName,passkeyWords,renewPageCoins,restorePageWallet,restorePasskeyPageWallet,retryPageRead,startPageLightning,failedSend,readErrorText,settledAfter,type ActivityNotice,type ActivitySeen,type PageLightning} from './shielded-page.ts';
 import {createLockedPageWallet,isWindowsBrowser,lockedRecordOf,revealSource,unlockPageWallet} from './locked-wallet.ts';
 import WalletOnboarding from './WalletOnboarding.tsx';
 import PasskeyFallbackSheet from './PasskeyFallbackSheet.tsx';
 import WalletEntrance from './WalletEntrance.tsx';
 import WalletSyncStatus,{ActivityEmpty} from './WalletSyncStatus.tsx';
+import {LINK_LINE,LinkReview,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,paymentReview,sendMax,type PaymentReview,type SendDraft} from './SendReview.tsx';
 import {createWalletOpeningProgress} from './wallet-opening-progress.ts';
 import {AppUpdateNotice} from './AppUpdates.tsx';
 import {CopyButton,Icon,WalletBalanceNotice,maskAmount} from './components.tsx';
@@ -137,7 +138,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const syncRef=useRef<(()=>Promise<void>)|undefined>(undefined),wasVisible=useRef(true),pendingForeground=useRef(false);
  const dismissNotice=useCallback(()=>setNotice(undefined),[]);
  const pageNode=useRef<HTMLDivElement>(null);
- const panelNode=useRef<HTMLElement>(null),panelBody=useRef<HTMLDivElement>(null),dockNode=useRef<HTMLElement>(null),mainTabsNode=useRef<HTMLElement>(null),recipientNode=useRef<HTMLInputElement>(null),handledPaymentRequest=useRef<number|undefined>(undefined);
+ const panelNode=useRef<HTMLElement>(null),panelBody=useRef<HTMLDivElement>(null),dockNode=useRef<HTMLElement>(null),mainTabsNode=useRef<HTMLElement>(null),recipientNode=useRef<HTMLInputElement>(null),amountNode=useRef<HTMLInputElement>(null),handledPaymentRequest=useRef<number|undefined>(undefined);
  const dockLens=useRef<HTMLSpanElement>(null),mainLens=useRef<HTMLSpanElement>(null);
  const [listed,setListed]=useState(''),[restoreError,setRestoreError]=useState(''),[clearError,setClearError]=useState(''),[pullSyncError,setPullSyncError]=useState(''),[showView,setShowView]=useState(false),[showFull,setShowFull]=useState(false),[securityView,setSecurityView]=useState<WalletSecurityView|null>(null),[restoreStarted,setRestoreStarted]=useState(false),[aboutOpen,setAboutOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[phraseChecked,setPhraseChecked]=useState(false);
  const [listingError,setListingError]=useState<{id:string;message:string}>();
@@ -149,7 +150,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const [claim,setClaim]=useState(()=>location.pathname.replace(/\/+$/,'')==='/claim'?location.hash.slice(1):''),[claimView,setClaimView]=useState<ClaimView>(),[claimRead,setClaimRead]=useState(0),[minted,setMinted]=useState('');
  const lnurlRef=useRef<ReturnType<typeof createLnurlReceive>|undefined>(undefined),unifiedAddressRef=useRef(''),payoutWatchRevision=useRef(0),lnLimits=useRef<unknown>(undefined),lnLimitsRead=useRef(0),startingRef=useRef<Promise<unknown>|undefined>(undefined);
  const invoiceTried=useRef<bigint|undefined>(undefined),[invoiceBusy,setInvoiceBusy]=useState(false),[invoiceError,setInvoiceError]=useState(''),[privateNotice,setPrivateNotice]=useState('');
- const [,setQuoteRevision]=useState(0);
+ const [,setQuoteRevision]=useState(0),[sent,setSent]=useState<{review:PaymentReview;started?:boolean;result?:{error?:string;unknown?:boolean;own?:boolean}}>(),[linkReview,setLinkReview]=useState<{at:number;amount:string;key:string}>(),sendShown=useRef(false),draft=useRef<SendDraft>({to:'',amount:'',assetId:'',withSats:''}),payment=useRef<PaymentReview|undefined>(undefined);
  const [assetRevision,setAssetRevision]=useState(0);
  const [contactsRevision,setContactsRevision]=useState(0),[offer,setOffer]=useState(''),[balanceHidden,setBalanceHidden]=useState(()=>storage.getItem(HIDE_BALANCE)==='1');
  const [restoredByPasskey]=useState(()=>!nativeHost&&passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(()=>storage.getItem(EMPTY_RESTORE_DISMISSED)==='1');
@@ -254,13 +255,13 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  // The wallet needs the pool phase, network and token before creation.
  useEffect(()=>{
   const controller=new AbortController();
-  void readUntilReady(()=>retryPageRead(()=>rollupApi<RollupPoolStatus>('/status',undefined,sessionFetch??fetch,1000,POOL_ORIGIN),controller.signal,{onError:error=>{if(!restoring.current)setStartupError(errorText(error));},onTerminal:error=>{if(!restoring.current)setStartupFailure(errorText(error));}}),controller.signal,
+  void readUntilReady(()=>retryPageRead(()=>rollupApi<RollupPoolStatus>('/status',undefined,sessionFetch??fetch,1000,POOL_ORIGIN),controller.signal,{onError:error=>{if(!restoring.current)setStartupError(readErrorText(error));},onTerminal:error=>{if(!restoring.current)setStartupFailure(readErrorText(error));}}),controller.signal,
    {stopped:()=>restoring.current,onAnswer:status=>{poolRef.current=status;setPool(status);if(status.phase==='ready')setInitialPool(status);setStartupError('');}}).catch(()=>{});
   return()=>controller.abort();
  },[]);
 
  /** Any handle, shielded or plain, rendered through one sheet. */
- const run=async(start:()=>Promise<PaymentHandle|undefined>,title:string)=>{
+ const run=async(start:()=>Promise<PaymentHandle|undefined>,title:string,failed?:(error:unknown)=>void,settled?:()=>boolean|void)=>{
   if(busyRef.current||restoring.current||!wallet)return false;
   busyRef.current=true;setBusy(true);
   let owner=sheetOwner.begin(title);
@@ -272,9 +273,10 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    if(!mounted.current||restoring.current){handleBusy.current=false;return false;}
    owner=sheetOwner.watch(handle,title);
    await handle.settled({timeoutMs:30*60_000}).finally(()=>{handleBusy.current=false;});
-   if(mounted.current&&!restoring.current)setAmount('');
+   const kept=settled?.()===false;
+   if(!kept&&mounted.current&&!restoring.current)setAmount('');
    return true;
-  }catch(error){owner.fail(error);return false;}
+  }catch(error){owner.fail(error);failed?.(error);return false;}
   finally{if(mounted.current&&!restoring.current){busyRef.current=false;setBusy(false);setTick(t=>t+1);}}
  };
 
@@ -661,7 +663,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const arkAssetRecipient=!!assetId&&isValidArkAddress(arkTarget(to.trim())??''),carrier=arkAssetRecipient?withSats.trim():'',carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:'';
  const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);
  const quoteContext={wallet:wallet??quotes,revision:wallet&&fundsRef.current?.wallet===wallet?fundsRef.current.watch.revision:0,key:requestKey};
- const {quote,error:quoteError,pending:quoting}=quotes.read(quoteContext);
+ const {quote,error:quoteError,pending:quoting,expired:expiredQuote}=quotes.read(quoteContext);
  useEffect(()=>{
   quotes.invalidate(quoteContext);
  },[wallet,requestKey,quoteContext.revision]);
@@ -712,17 +714,18 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    if((refreshRef.current?.waitingMs??0)>0)return;
    let syncError='';
    try{await wallet.syncIfMoved();}
-   catch(error){syncError=errorText(error);}
+   catch(error){syncError=readErrorText(error);}
    if(!active||!mounted.current)return;
    setPullSyncError(syncError);
-   void Promise.resolve().then(async()=>{if(active&&mounted.current)await refreshRef.current?.request(true);}).catch(error=>{if(active&&mounted.current)setPullSyncError(errorText(error));});
+   void Promise.resolve().then(async()=>{if(active&&mounted.current)await refreshRef.current?.request(true);}).catch(error=>{if(active&&mounted.current)setPullSyncError(readErrorText(error));});
   })().finally(()=>{running=undefined;});
   syncRef.current=sync;
   if(pendingForeground.current){pendingForeground.current=false;void sync().catch(()=>{});}
-  const dispose=bindPullToRefresh(page,sync,{onState:setPullRefresh,onError:error=>{if(active&&mounted.current)setPullSyncError(errorText(error));}});
+  const dispose=bindPullToRefresh(page,sync,{onState:setPullRefresh,onError:error=>{if(active&&mounted.current)setPullSyncError(readErrorText(error));}});
   return()=>{active=false;if(syncRef.current===sync)syncRef.current=undefined;dispose();};
  },[wallet,ready,viewActive,suspended]);
  useEffect(()=>{setPullSyncError('');},[wallet,ready,viewActive,suspended]);
+ useEffect(()=>{const online=()=>{void refreshRef.current?.request(true);};addEventListener('online',online);return()=>removeEventListener('online',online);},[]);
  // Android can freeze the WebView, leaving the watcher stream stale, so returning to the foreground runs the pull's own read-only sync.
  useEffect(()=>{
   const was=wasVisible.current;wasVisible.current=pageVisible;
@@ -762,17 +765,20 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    :<button type="button" className="stock-ghost stock-mini" onClick={()=>setRevealed(r=>({...r,[item.id]:link}))}>Create a reveal link</button>}</dd></>;
  };
 
- const submit=()=>{if(quote){if(!quotes.confirmable(quoteContext))return;const dest=to.trim();void run(async()=>{
+ const submit=()=>{if(quote){if(!quotes.confirmable(quoteContext))return;const from=draft.current;let started=false,owns=false;const dest=to.trim();void run(async()=>{setSent(review&&{review});payment.current=review;
   // The sheet and its spinning button stay until the payment exists; until then nothing else shows it started.
-  try{
-   const funds=fundsRef.current;if(!funds||funds.wallet!==wallet)throw new Error('The wallet changed. Review its route again.');
-   const currentCoins=await wallet!.coins();
-   if(!mounted.current||restoring.current||fundsRef.current!==funds)throw new Error('The wallet changed. Review its route again.');
-   return await quotes.send({...quoteContext,revision:funds.watch.update(currentCoins)},quote);
-  }finally{if(mounted.current)setSheetOpen(false);}
- },routeCopy(quote.railId).title).then(ok=>{if(!ok)return;recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);});}else getQuote();};
+  const funds=fundsRef.current;if(!funds||funds.wallet!==wallet)throw new Error('The wallet changed. Review its route again.');
+  const currentCoins=await wallet!.coins();
+  if(!mounted.current||restoring.current||fundsRef.current!==funds)throw new Error('The wallet changed. Review its route again.');
+  const handle=await quotes.send({...quoteContext,revision:funds.watch.update(currentCoins)},quote);started=true;if(mounted.current)setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;
+ },routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);});}};
+ const shownQuote=quote??expiredQuote,review=shownQuote&&paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),asset:assetId?assetText(units!,assetId,sendMeta):undefined}),maxText=sendMax({synced,maxSend,asset:sendAsset,decimals,to});
+ const editPayment=()=>{flushSync(()=>{quotes.clear();setQuoteRevision(v=>v+1);});amountNode.current?.focus();};
+ // sendShown is written during render, not in an effect: a payment's callbacks run later, outside React, and must see whether Send was on screen in the latest render even before its effects flush.
+ const sendVisible=tab==='send'&&(!docked||sheetOpen),shownReview=review??(busy?sent?.review:undefined),linkAmount=!to.trim()&&sendAsset?.shielded!==0n?assetId?units!==undefined?assetText(units,assetId,sendMeta):undefined:sendSats!==undefined?`${sats(sendSats)} sats`:undefined:undefined,linkNow=linkAmount===undefined?undefined:{amount:linkAmount,key:assetId?`${assetId}:${units}`:`btc:${sendSats}`},shownLink=keptLinkReview(linkReview,linkNow);sendShown.current=sendVisible;draft.current={to,amount,assetId,withSats};useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);useEffect(()=>{setLinkReview(undefined);},[wallet]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);useEffect(()=>{if(linkReview&&!keptLinkReview(linkReview,linkNow))setLinkReview(undefined);},[linkReview,linkNow?.key,linkNow?.amount]);
 
  const fill=(code:string,replace=false)=>{
+  payment.current=undefined;setSent(undefined);setLinkReview(undefined);
   let target:ReturnType<typeof payTarget>,linked:ReturnType<typeof assetLinkFill>;
   const stop=(message:string)=>{setCodeError(message);if(replace){setTo('');setAmount('');setAssetId('');setWithSats('');}};
   try{target=payTarget(code);linked=target.asset&&assetLinkFill(target.asset,holdingsKnown?held:undefined,metadata?.get(target.asset.assetId));}catch(error){setPendingLink(undefined);stop(errorText(error));return;}
@@ -962,27 +968,24 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
        :listingFull?<p className="stock-blocked">{listingFull}</p>
        :listed===a.assetId?<p className="stock-muted">Listing sent; the pool registers it within a minute.</p>
        :<><p className="stock-muted">Not in the pool yet. Listing it sends 1 unit and {DUST} sats to the pool, after which anyone can shield it.</p><button className="stock-ghost stock-mini" disabled={busy||restoring.current||!wallet} onClick={()=>void listAsset(a.assetId)}>List in the pool</button></>}{!a.payout&&listingError?.id===a.assetId&&<p className="stock-blocked" role="alert">{listingError.message}</p>}</div>;})}
-    </div>:<><form className="stock-send" onSubmit={e=>{e.preventDefault();submit();}}>
+    </div>:<>{sent?.result?<SendResult review={sent.review} {...sent.result} onDone={()=>{setSent(undefined);if(docked)setSheetOpen(false);else selectTab('home');}} onAnother={()=>{flushSync(()=>{setSent(undefined);setTo('');setAmount('');setAssetId('');setWithSats('');});recipientNode.current?.focus();}} onBack={()=>{flushSync(()=>setSent(undefined));amountNode.current?.focus();}} onActivity={()=>{setSent(undefined);if(docked)openPanel('activity');else selectTab('activity');}}/>:shownLink?<LinkReview amount={shownLink.amount} busy={busy} disabled={busy||restoring.current||!synced||!amount||sendBlocked} onCreate={()=>{if(!settledAfter(shownLink.at,performance.now()))return;setLinkReview(undefined);void mintLink();}} onEdit={()=>{flushSync(()=>setLinkReview(undefined));amountNode.current?.focus();}}/>:shownReview?<SendReview review={shownReview} started={!!sent?.started} expired={expiredQuote&&quoteError} busy={busy} sendDisabled={busy||restoring.current||!synced||quoting||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError} onSend={submit} onEdit={editPayment} onReviewAgain={getQuote}/>:<form className="stock-send" onSubmit={e=>{e.preventDefault();getQuote();}}>
      {held.length>0&&<label>Asset<select value={assetId} onChange={e=>{setAssetId(e.target.value);setAmount('');setPendingLink(undefined);setCodeError(c=>c===ASSET_DETAILS_PENDING?'':c);}}><option value="">Bitcoin</option>{held.map(h=>{const meta=metadata?.get(h.assetId);return <option key={h.assetId} value={h.assetId}>{assetTitle(h.assetId,meta)} · {UNVERIFIED}</option>;})}</select></label>}
      <div className={'stock-to'+(contacts.length||recents.length?' has-contacts':'')}><label>To<input ref={recipientNode} id="stock-to" value={to} onChange={e=>{setTo(e.target.value);setCodeError('');setPendingLink(undefined);}} placeholder={lightningOn?'Address or invoice':'Address'} autoComplete="off" spellCheck={false} aria-invalid={!!(codeError||recipientError)||undefined} aria-describedby={[codeError&&'stock-to-error',recipientError&&'stock-recipient-error'].filter(Boolean).join(' ')||undefined}/></label>
       <button type="button" className="icon-button" aria-label="Scan a payment code" disabled={suspended||!viewActive||!pageVisible||hidden} onClick={()=>{if(!suspended&&viewActive&&pageVisible&&!hidden){onScannerIntentChange?.(true);setScanning(true);}}}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label="Paste" onClick={()=>void paste()}><Icon name="paste"/></button><ContactPicker contacts={contacts} recents={recents} onPick={address=>{setTo(address);setCodeError('');setPendingLink(undefined);}}/></div>
      {codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}
      {recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}
-     <label>Amount ({unit})<input name="amount" inputMode={decimals>0?'decimal':'numeric'} value={amount} placeholder={invoiceCarriesAmount(to)?'From the invoice':undefined} aria-invalid={!!amountError||undefined} aria-describedby={amountError?'stock-amount-error':undefined} onChange={e=>setAmount(e.target.value)}/></label>
+     <div className="stock-amount">{maxText&&<button type="button" className="stock-textlink stock-max" onClick={()=>setAmount(maxText!)}>Max</button>}<label>Amount ({unit})<input ref={amountNode} name="amount" inputMode={decimals>0?'decimal':'numeric'} value={amount} placeholder={invoiceCarriesAmount(to)?'From the invoice':undefined} aria-invalid={!!amountError||undefined} aria-describedby={amountError?'stock-amount-error':undefined} onChange={e=>setAmount(e.target.value)}/></label></div>
      {amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">{amountError}</p>}
      {arkAssetRecipient&&<label>Sats with it<input name="with-sats" inputMode="numeric" value={withSats} placeholder={String(DUST)} aria-invalid={!!carrierError||undefined} aria-describedby={carrierError?'stock-with-sats-error':undefined} onChange={e=>setWithSats(e.target.value)}/></label>}
      {carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}
       <p className="stock-muted">{synced?<>{sendAsset?.shielded===0n?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):sendLimitLine(maxSend,unit,sendCapped,decimals)}{sendCapped&&<> <button type="button" className="stock-textlink" disabled={walletBusy} onClick={()=>void run(()=>wallet!.merge(sendField,3),'Merging two notes')}>Combine notes</button></>}</>:'Syncing your wallet…'}</p>
-     <details className="stock-more"><summary>Where each kind of payment goes</summary><p className="stock-muted">A shielded address pays privately inside the pool. An Arkade address leaves the pool, and the amount and destination become public.{batchStreams?' A Bitcoin address leaves the pool through a fresh key used only for that payment, so it is not linked to your deposit address.':' Private networking does not carry Bitcoin payments yet.'}{!lightningOn?' This server does not carry Lightning payments over private networking yet.':PRIVATE?` Lightning funds its swap directly from one pool note. With private networking on, it pays invoices and Lightning addresses at ${new URL(LNURL_BASE).host}, not addresses at other services yet.`:' Lightning funds its swap directly from one pool note.'} A claim link pays whoever opens it first.</p>{lightningOn&&to.trim()&&<p className="stock-muted">Get quote contacts the payment service for Lightning invoices and addresses. It shares the invoice or address and amount; payment happens after you confirm the quote.</p>}</details>
-     {quote&&<div className="stock-route"><b>{routeCopy(quote.railId).title}</b><span className="stock-muted">{routeCopy(quote.railId).detail}</span>
-      <small>Amount {assetId?assetText(units!,assetId,sendMeta):`${sats(quote.amount)} sats`}{assetId&&quote.amount>0&&<> · with {sats(quote.amount)} sats</>} · To {contactNameOf(names,to.trim())??(to.trim().length>13?short(to.trim()):to.trim())}</small>
-      {quote.fee>0&&<small>Fee {sats(quote.fee)} sats · total {sats(quote.total)} sats</small>}</div>}
+     <details className="stock-more"><summary>Where each kind of payment goes</summary><p className="stock-muted">A shielded address pays privately inside the pool. An Arkade address leaves the pool, and the amount and destination become public.{batchStreams?' A Bitcoin address leaves the pool through a fresh key used only for that payment, so it is not linked to your deposit address.':' Private networking does not carry Bitcoin payments yet.'}{!lightningOn?' This server does not carry Lightning payments over private networking yet.':PRIVATE?` Lightning funds its swap directly from one pool note. With private networking on, it pays invoices and Lightning addresses at ${new URL(LNURL_BASE).host}, not addresses at other services yet.`:' Lightning funds its swap directly from one pool note.'} A claim link pays whoever opens it first.</p>{lightningOn&&to.trim()&&<p className="stock-muted">Review contacts the payment service for Lightning invoices and addresses. It shares the invoice or address and amount; payment happens after you confirm the quote.</p>}</details>
      {quoteError&&<p className="stock-blocked">{quoteError}</p>}
-     <button className="stock-primary" disabled={busy||restoring.current||!synced||quoting||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError} aria-busy={busy||quoting}>{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Getting quote…'}</>:quote?routeCopy(quote.railId).title:'Get quote'}</button>
-     {!to.trim()&&sendAsset?.shielded!==0n&&<button type="button" className="stock-ghost" disabled={busy||restoring.current||!synced||!amount||sendBlocked} onClick={()=>void mintLink()}>Create a claim link</button>}
+     <button className="stock-primary" disabled={busy||restoring.current||!synced||quoting||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError} aria-busy={busy||quoting}>{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Checking…'}</>:'Review'}</button>
+     {!to.trim()&&sendAsset?.shielded!==0n&&<button type="button" className="stock-ghost" disabled={busy||restoring.current||!synced||!amount||sendBlocked} onClick={()=>setLinkReview(linkNow&&{...linkNow,at:performance.now()})}>Send as a link</button>}
      {mintedLink?.state==='unclaimed'&&<div className="stock-address"><small>CLAIM LINK</small><Copyable value={claimUrl(POOL_ORIGIN||location.origin,minted)} qr={claimUrl(POOL_ORIGIN||location.origin,minted)} label="QR code of the claim link"/>
-      <p className="stock-muted">Anyone with this link can claim it until it is claimed; you can take it back before then.</p></div>}
-     </form>{saveOffer}</>}</>}</div>
+      <p className="stock-muted">{LINK_LINE}</p></div>}
+     </form>}{saveOffer}</>}</>}</div>
      {docked&&sheetOpen&&(['previous','next'] as const).map(side=>{const name=DOCK[(DOCK as readonly string[]).indexOf(tab)+(side==='next'?1:-1)];return name&&<div key={side} className={'stock-panel-peek is-'+side} data-sheet-page={side} aria-hidden="true"><h2>{titled(name)}</h2><div className={'is-'+name}>{PEEK[name].map((shape,i)=><i key={i} className={'is-'+shape}/>)}</div></div>;})}
     </section></div>
     {(docked||tab==='home')&&links.length>0&&<div className="stock-col"><section className="stock-card"><h2>Your claim links</h2><div className="stock-notes">

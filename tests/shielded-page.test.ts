@@ -634,7 +634,7 @@ test('a shown quote expires on screen at its deadline, while a cleared or replac
  quotes.load(context,async()=>expiring);await flush();
  t.mock.timers.tick(4_999);assert.deepEqual([quotes.read(context).quote,quotes.confirmable(context)],[expiring,true]);
  const before=renders;t.mock.timers.tick(1);
- assert.deepEqual([quotes.read(context).quote,quotes.read(context).error,renders,quotes.confirmable(context)],[undefined,'This quote expired. Get a new one.',before+1,false]);
+ assert.deepEqual([quotes.read(context).quote,quotes.read(context).error,renders,quotes.confirmable(context)],[undefined,'This quote expired. Review again for a new one.',before+1,false]);
  quotes.load(context,async()=>({...expiring,meta:{expiresAt:1_000_010}}) as RouteQuote);await flush();quotes.clear();t.mock.timers.tick(10_000);assert.deepEqual(quotes.read(context),{});
  quotes.load(context,async()=>({...expiring,meta:{expiresAt:1_000_030}}) as RouteQuote);await flush();
  const plain=quoteOf('shielded');quotes.load(context,async()=>plain);await flush();t.mock.timers.tick(10_000);assert.equal(quotes.read(context).quote,plain);

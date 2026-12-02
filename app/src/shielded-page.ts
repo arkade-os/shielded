@@ -7,7 +7,7 @@ import type {ShieldedNoteRepository,SentRecord} from '../../src/shielded/reposit
 import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {rateLimitHolding,rateLimitHoldingMs} from '../../src/shielded/network-privacy.ts';
 import type {ShieldedWallet} from '../../src/shielded/wallet.ts';
-import type {ArkCoin} from '../../src/shielded/pool.ts';
+import {rejected,type ArkCoin} from '../../src/shielded/pool.ts';
 import {isShieldedHandle,watchHandle,type StepState} from '../../src/shielded/handle.ts';
 import {pausedErrorText,satsText} from './rollup-client.ts';
 import {restoreNativeStorage} from './native-storage.ts';
@@ -41,6 +41,15 @@ function fetchErrorText(error:unknown){
  return `${service} could not be reached${native?' through Tor':''}. Wallet data may be out of date.${reason?' '+reason:''}`;
 }
 export const errorText=(error:unknown)=>pausedErrorText(error)??fetchErrorText(error)??(error instanceof Error?error.message:typeof error==='string'?error:'The action failed.');
+// Bounded: an error's cause can point back up its own chain, and the walk must still end.
+const inChain=(error:unknown,found:(e:{release?:unknown})=>boolean)=>{for(let e=error,depth=0;typeof e==='object'&&e!==null&&depth<16;e=(e as {cause?:unknown}).cause,depth++)if(found(e as {release?:unknown}))return true;return false;};
+/** May still land unless proven otherwise once the payment exists (`started`): only the wallet's released verdict (ReservationFailure.release) proves nothing went in, and an unreleased one anywhere means it may have. */
+export const outcomeUnknown=(error:unknown,started:boolean)=>rejected(error,'outcome-unknown')||error instanceof FetchError&&!['GET','HEAD'].includes((error.method??'GET').toUpperCase())||inChain(error,e=>e.release===false)||started&&!inChain(error,e=>e.release===true);
+export const failedSend=(error:unknown,started:boolean)=>{const unknown=outcomeUnknown(error,started);return {unknown,error:errorText(error),...(unknown&&rejected(error,'outcome-unknown')?{own:true}:{})};};
+export const OFFLINE_TEXT='Can’t reach the wallet’s servers. Check your connection.';
+/** Reads only: a write that failed this way may still have landed, so it keeps errorText's words. */
+// The three strings are Chromium's, Safari's and Firefox's own messages for a fetch that got no response, so they are matched whole.
+export const readErrorText=(error:unknown)=>error instanceof Error&&!(error instanceof FetchError)&&(error as {status?:unknown}).status===undefined&&/^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/.test(error.message)?OFFLINE_TEXT:errorText(error);
 export const activityReceived=(item:Activity)=>item.amount!==0?item.amount>0:item.txs.at(-1)?.type===TxType.TxReceived;
 export const historyDirection=(item:Activity):'in'|'out'|'own'=>item.intent?.kind==='shield'||item.intent?.kind==='merge'||item.intent?.kind==='self-send'?'own':activityReceived(item)?'in':'out';
 export function pageActivityHistory(history:Activity[],lightning:Activity[]){
@@ -231,7 +240,7 @@ export function pageRefresh<T extends Record<string,unknown>>(readers:{[K in key
  const values:Partial<T>={},errors:Partial<Record<keyof T,string>>={};
  const reads=(Object.keys(readers) as (keyof T)[]).map(key=>{
   let queued=false,running:Promise<void>|undefined,live=true;
-  const report=(error:unknown)=>{if(closed)return;errors[key]=errorText(error);publish({...values},{...errors});};
+  const report=(error:unknown)=>{if(closed)return;errors[key]=readErrorText(error);publish({...values},{...errors});};
   const busy=(ms:number)=>{if(closed)return;errors[key]=pageBusyText(ms);publish({...values},{...errors});};
   const request=(network=false)=>{
    if(closed)return;queued=true;live||=network;
@@ -449,22 +458,23 @@ export function pageQuoteFunds(read:()=>QuoteFunds,invalidate:()=>void){
 }
 
 type QuoteContext={wallet:object;revision:number;key:string};
-// ponytail: a timing guard until Send gets a separate review step
+// Kept with the review step: a double activation of Review must not land on its Send in the quote's first moment.
 export const QUOTE_SETTLE_MS=500;
+export const settledAfter=(at:number,now:number)=>now-at>=QUOTE_SETTLE_MS;
 export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now()){
- let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number}|undefined;
+ let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number;expired?:RouteQuote}|undefined;
  const matches=(a:QuoteContext,b:QuoteContext)=>a.wallet===b.wallet&&a.revision===b.revision&&a.key===b.key;
  let expiry:ReturnType<typeof setTimeout>|undefined;const clear=()=>{generation++;selected=undefined;clearTimeout(expiry);};
  return {
   clear,
   invalidate(context:QuoteContext){if(selected&&!matches(selected.context,context))clear();},
-  read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean}{return selected&&matches(selected.context,context)?selected:{};},
+  read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean;expired?:RouteQuote}{return selected&&matches(selected.context,context)?selected:{};},
   confirmable(context:QuoteContext){return !!selected?.quote&&matches(selected.context,context)&&now()-selected.at!>=QUOTE_SETTLE_MS;},
   load(context:QuoteContext,route:()=>Promise<RouteQuote>){
    const mine=++generation;clearTimeout(expiry);selected={context,pending:true};render();
    void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote,at:now()};render();
     const expires=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,wait=expires===undefined?NaN:expires*1000-Date.now();
-    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'This quote expired. Get a new one.'};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
+    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'This quote expired. Review again for a new one.',expired:quote};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
    return()=>{if(mine===generation)clear();};
   },
   async send(context:QuoteContext,quote:RouteQuote){

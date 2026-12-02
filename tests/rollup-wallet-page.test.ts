@@ -298,7 +298,7 @@ test('while a payment link waits, neither a quote nor a claim link can start',()
  assert.ok(wallet.includes('sendBlocked=!!pendingLink||(!!assetId&&(!sendAsset||units===undefined))'));
  assert.match(wallet,/if\(!wallet\|\|tab!=='send'[^\n]*\|\|sendBlocked\|\|!!recipientError\|\|/);
  assert.match(form,/<button className="stock-primary" disabled=\{[^}]*\|\|sendBlocked\|\|!!recipientError\|\|!!carrierError\}/);
- assert.match(form,/<button type="button" className="stock-ghost" disabled=\{[^}]*\|\|!amount\|\|sendBlocked\} onClick=\{\(\)=>void mintLink\(\)\}>Create a claim link/);
+ assert.match(form,/<button type="button" className="stock-ghost" disabled=\{[^}]*\|\|!amount\|\|sendBlocked\} onClick=\{\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)\}>Send as a link/);
 });
 
 test('a receive request names only an asset whose details are read, and asks in its units',()=>{
@@ -687,7 +687,7 @@ test('a contact changed in another tab refreshes this one, from above the onboar
 });
 
 test('the save offer shows under Send, and on Home once a docked send has closed its sheet',()=>{
- const page=walletPage(),form=page.slice(page.indexOf(':<><form className="stock-send"'),page.indexOf('</form>{saveOffer}</>}'));
+ const page=walletPage(),form=page.slice(page.indexOf('<form className="stock-send"'),page.indexOf('</form>}{saveOffer}</>}'));
  assert.ok(form.length>0,'right after the send form, inside the Send branch');
  assert.doesNotMatch(form,/saveOffer|<SaveContactOffer/,'never inside the form');
  assert.match(page,/\{docked&&<>\{!sheetOpen&&saveOffer&&<section className="stock-card">\{saveOffer\}<\/section>\}\{balanceCard\(\)\}\{recentPreview\}<\/>\}/);
