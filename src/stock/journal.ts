@@ -81,6 +81,7 @@ export async function openStockJournal<A,P,R extends StockJournalReceipt>(direct
  };
  return {
   status:()=>({pin:structuredClone(saved.pin),archive:structuredClone(saved.archive),pending:saved.pending?{id:saved.pending.id,stage:saved.pending.stage}:undefined,blocked:!!saved.pending}),
+  pendingPlan:():P|undefined=>saved.pending&&structuredClone(saved.pending.plan),
   /** Drops an unaccepted plan the caller proved can never land, because another transaction spent what it spends. */
   discard:()=>{ensure();if(saved.pending?.stage!=='submitted')throw new Error('Only an unaccepted plan can be discarded.');const next={...saved};delete next.pending;persist(next);},
   updateArchive:async(transform:(archive:A)=>Promise<A>|A)=>{

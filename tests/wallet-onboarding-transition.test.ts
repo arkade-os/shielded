@@ -42,7 +42,7 @@ test('opening a wallet keeps the onboarding scene and removes competing actions 
  assert.match(html,/Opening your.*private wallet/);
  assert.match(html,/Catching up with the private pool/);
  assert.match(html,/wallet-onboarding-opening-phase/);
- assert.doesNotMatch(html,/Create wallet|Restore a wallet/);
+ assert.doesNotMatch(html,/Create wallet|I already have a wallet/);
 });
 
 test('the mobile onboarding footer gives connection and privacy copy separate rows',()=>{

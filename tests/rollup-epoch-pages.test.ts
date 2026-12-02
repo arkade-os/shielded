@@ -11,7 +11,7 @@ import {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {akOf} from '../packages/protocol/src/rollup/notes.ts';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
-import {Results,checkDisclosure,fullViewOf,noteStateOf,type Checked} from '../app/src/Disclose.tsx';
+import Disclose,{Results,checkDisclosure,fullViewOf,noteStateOf,type Checked} from '../app/src/Disclose.tsx';
 import {epochIncomingNotes,epochRevealLinkOf} from '../src/shielded/epoch-disclosure.ts';
 import type {EpochBatchPage} from '../src/shielded/epoch-sync.ts';
 import {markPrivateFetch,markPrivatePoolPage,markSealedFetch} from '../src/shielded/network-privacy.ts';
@@ -19,7 +19,7 @@ import type {PoolApi} from '../src/shielded/pool.ts';
 import {epochPool,posted} from './fixtures/epoch-pool.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
-const {default:ShieldedHome}=await import('../app/src/ShieldedHome.tsx');
+const {default:ShieldedHome,statusLine,landingStatus}=await import('../app/src/ShieldedHome.tsx');
 
 const poseidon=await buildPoseidon(),hash=(values:bigint[])=>BigInt(poseidon.F.toObject(poseidon(values)));
 const [aliceKeys,bobKeys]=['11','22'].map(byte=>deriveRollupKeys2(byte.repeat(32),'mutinynet')) as [ReturnType<typeof deriveRollupKeys2>,ReturnType<typeof deriveRollupKeys2>];
@@ -51,6 +51,60 @@ test('the landing page explains epochs, and the numbers in it are the code\'s',(
  assert.deepEqual(cells('Constraints'),[count(pin('epoch-spend')),`${count(pin('epoch-batch-spend'))} (spend)`],'the proof sizes the CI budget job pins, not genesis 3\'s');
  assert.doesNotMatch(text,/genesis 3|\bASP\b|\bround\b/i);
  for(const doc of ['README.md','SECURITY.md'])assert.doesNotMatch(readFileSync(doc,'utf8'),/\bASP\b|\bround\b/i,doc);
+});
+
+test('the landing keeps private only what SECURITY.md says stays private, and says what it is',()=>{
+ const html=renderToStaticMarkup(createElement(ShieldedHome)),text=plain(html),security=readFileSync('SECURITY.md','utf8');
+ assert.match(html,/>Your balance<\/li>/);assert.match(html,/>That notes spent together in one payment belong to one owner<\/li>/);
+ for(const phrase of ['Fund your wallet. It moves new bitcoin into the pool for you, where it becomes a private note that only your keys can spend.','notes from that epoch and the epoch before it could no longer be recovered','The pool forgets in epochs, so a note is spent normally for two of them. While your wallet is open it refreshes its own notes in the background, at a random moment, long before the deadline, and nobody can tell a refresh from a payment.','Unaudited research software. Test funds only.','your recovery phrase. Keep that phrase safe'])assert.ok(text.includes(phrase),phrase);
+ assert.doesNotMatch(text,/which notes are yours|shield an amount|You do nothing|recovery secret/);
+ for(const claim of [/co-spending multiple notes publicly groups them as belonging to one owner/,/notes from that epoch and the previous epoch cannot be recovered/,/unaudited research software for Mutinynet test coins/])assert.match(security,claim);
+});
+
+test('an unknown address shows Page not found in the landing\'s dress, with a way home and to the wallet',()=>{
+ const html=renderToStaticMarkup(createElement(ShieldedHome,{missing:true})),main=html.match(/<main>[\s\S]*<\/main>/)![0];
+ assert.match(main,/<h1 id="sh-missing-title">Page not found<\/h1><p class="sh-lead">There is no page at this address\.<\/p>/);
+ assert.deepEqual([...main.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map(m=>m[1]),['/','/wallet']);
+ assert.doesNotMatch(html,/class="sh-hero"|id="download"|href="#privacy"/);
+ assert.match(html,/<footer class="sh-footer">/);
+ assert.match(html,/^<div class="shielded-home sh-missing-page">/);
+ assert.doesNotMatch(html,/sh-motion|Pause motion/,'nothing moves here, so there is nothing to pause');
+ assert.match(renderToStaticMarkup(createElement(ShieldedHome,{downloadOnly:true})),/^<div class="shielded-home sh-download-page">[\s\S]*class="sh-motion">Pause motion</,'/download keeps it: its footer ribbon loops');
+ const css=readFileSync('app/src/shielded-home.css','utf8');
+ assert.ok(css.includes('.sh-missing-page{display:flex;flex-direction:column;min-height:100dvh}.sh-missing-page>.sh-footer{margin-top:auto}'),'the footer sits at the bottom of a short page');
+ assert.ok(css.includes('.sh-missing-page .sh-ribbon svg{animation:none}'),'the footer ribbon, the one loop left on this page, holds still');
+});
+
+test('the landing status line always says something',()=>{
+ const line=(pool:object|undefined,error=false)=>statusLine(pool as never,error);
+ assert.deepEqual([line(undefined),line(undefined,true),line({phase:'ready',message:''}),line({phase:'genesis',message:'Proving genesis'})],['Checking the pool…','Pool status is unavailable right now.','The test pool is open on Mutinynet.','Proving genesis']);
+ for(const pool of [{phase:'starting',message:''},{phase:'blocked',message:' '},{phase:'keys'}])assert.equal(line(pool),'The pool is not open right now.',JSON.stringify(pool));
+});
+
+test('the landing reads the pool status itself, uncached, up to three times 2 s apart, each within 10 s',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const flush=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const ready={phase:'ready',message:''},busy=()=>new Response('busy',{status:503}),down=()=>Promise.reject(new TypeError('offline'));
+ const stalled=(init:RequestInit)=>new Promise<Response>((_resolve,reject)=>init.signal!.addEventListener('abort',()=>reject(init.signal!.reason)));
+ const pool=(answers:((init:RequestInit)=>Response|Promise<Response>)[])=>{const calls:[string,RequestInit][]=[];return {calls,fetcher:(async(url:string,init:RequestInit)=>{calls.push([url,init]);return answers[calls.length-1]!(init);}) as unknown as typeof fetch};};
+ const settle=(promise:Promise<unknown>)=>{const out={value:undefined as unknown,error:undefined as unknown,done:false};promise.then(value=>Object.assign(out,{value,done:true}),error=>Object.assign(out,{error,done:true}));return out;};
+
+ const blip=pool([busy,down,()=>Response.json(ready)]),first=settle(landingStatus(blip.fetcher));
+ await flush();assert.equal(blip.calls.length,1);
+ t.mock.timers.tick(1_999);await flush();assert.equal(blip.calls.length,1,'no second try before 2 s');
+ t.mock.timers.tick(1);await flush();assert.equal(blip.calls.length,2);
+ t.mock.timers.tick(2_000);await flush();
+ assert.deepEqual([first.done,first.value,blip.calls.length],[true,ready,3],'fail, fail, succeed shows the status');
+ assert.ok(blip.calls.every(([url,init])=>url==='/api/rollup/status'&&init.cache==='no-store'&&init.signal instanceof AbortSignal));
+
+ const dead=pool([stalled,busy,down]),third=settle(landingStatus(dead.fetcher));
+ await flush();t.mock.timers.tick(9_999);await flush();assert.equal(dead.calls.length,1,'the first try still within its deadline');
+ t.mock.timers.tick(1);await flush();t.mock.timers.tick(2_000);await flush();t.mock.timers.tick(2_000);await flush();
+ assert.deepEqual([third.done,dead.calls.length,third.error instanceof Error],[true,3,true],'only the third failure gives up');
+
+ const leaving=new AbortController(),gone=pool([busy,busy,busy]),unmounted=settle(landingStatus(gone.fetcher,{signal:leaving.signal}));
+ await flush();leaving.abort();t.mock.timers.tick(10_000);await flush();
+ assert.deepEqual([unmounted.done,gone.calls.length],[true,1],'unmounting between tries makes no further request');
 });
 
 test('the verify page names the pool it checked against, on a verified link and on a refused one',async()=>{
@@ -140,6 +194,19 @@ async function readsOneBatchAtATime(transport?:(raw:typeof fetch)=>typeof fetch)
 }
 test('a direct verify still reads one batch at a time',()=>readsOneBatchAtATime());
 test('a native verify, private but not sealed, still reads one batch at a time',()=>readsOneBatchAtATime(markPrivateFetch));
+
+test('a malformed link on /verify or /watch opens the empty form and says the link is not valid',t=>{
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'location');
+ t.after(()=>{if(previous)Object.defineProperty(globalThis,'location',previous);else Reflect.deleteProperty(globalThis,'location');});
+ for(const [pathname,hash] of [['/verify','#%'],['/watch','#%E0'],['/verify','#ab%2']]){
+  Object.defineProperty(globalThis,'location',{configurable:true,value:{pathname,hash}});
+  const html=renderToStaticMarkup(createElement(Disclose));
+  assert.match(html,/<p class="stock-blocked">This link is not valid\. Check that all of it was copied\.<\/p>/,pathname+hash);
+  assert.match(html,/<form class="stock-send"><label>[^<]*<input [^>]*value=""\/>/,pathname+hash);
+ }
+ Object.defineProperty(globalThis,'location',{configurable:true,value:{pathname:'/verify',hash:'#a%20b'}});
+ assert.doesNotMatch(renderToStaticMarkup(createElement(Disclose)),/not valid/,'a well-formed link is not refused');
+});
 
 test('/watch refuses a pool that is not an open epoch pool in words, not with a TypeError',async()=>{
  const key=parseFullViewKey(hash,fullViewKeyOf(akOf(hash,aliceKeys.ask),aliceKeys.nk,aliceKeys.viewSecret));

@@ -3,7 +3,7 @@ import './private-boot';
 import React,{lazy,Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {AppUpdatesProvider} from './AppUpdates.tsx';
-import {RouteBoundary,routeTitle} from './RouteBoundary.tsx';
+import {RouteBoundary,knownPath,routeTitle} from './RouteBoundary.tsx';
 import ShieldedHome from './ShieldedHome';
 import WalletOnboarding from './WalletOnboarding';
 const RollupWallet=lazy(()=>import('./RollupWallet'));
@@ -25,4 +25,4 @@ const loading=<div className="stock-page"><main className="stock-shell"><section
 const walletLoading=<WalletOnboarding transport="browser" setup={false} busy phase="Opening your wallet" error="" phrase="" onPhraseChange={()=>{}} onCreate={()=>{}} onRestore={()=>{}} onReconnect={()=>{}}/>;
 const nativeLoading=<WalletOnboarding transport="tor" setup={false} busy phase="Opening your wallet" error="" phrase="" onPhraseChange={()=>{}} onCreate={()=>{}} onRestore={()=>{}} onReconnect={()=>{}}/>;
 if(!__NATIVE_BUILD__)document.title=routeTitle(path,document.title);
-createRoot(document.getElementById('root')!).render(<AppUpdatesProvider>{__NATIVE_BUILD__?<RouteBoundary><Suspense fallback={nativeLoading}><NativeWallet/></Suspense></RouteBoundary>:<React.StrictMode><RouteBoundary>{path==='/wallet'||path==='/rollup'||path==='/claim'?<Suspense fallback={walletLoading}><RollupWallet/></Suspense>:path==='/verify'||path==='/watch'?<Suspense fallback={loading}><Disclose/></Suspense>:<ShieldedHome downloadOnly={path==='/download'}/>}</RouteBoundary></React.StrictMode>}</AppUpdatesProvider>);
+createRoot(document.getElementById('root')!).render(<AppUpdatesProvider>{__NATIVE_BUILD__?<RouteBoundary><Suspense fallback={nativeLoading}><NativeWallet/></Suspense></RouteBoundary>:<React.StrictMode><RouteBoundary>{path==='/wallet'||path==='/rollup'||path==='/claim'?<Suspense fallback={walletLoading}><RollupWallet/></Suspense>:path==='/verify'||path==='/watch'?<Suspense fallback={loading}><Disclose/></Suspense>:<ShieldedHome downloadOnly={path==='/download'} missing={!knownPath(path)}/>}</RouteBoundary></React.StrictMode>}</AppUpdatesProvider>);

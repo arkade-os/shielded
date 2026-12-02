@@ -11,7 +11,7 @@ import {PASSKEY_SEED_SALT,type PasskeyFallback,type PasskeyWordCount} from '../p
 import {parseMasterSecret} from '../packages/protocol/src/wallet-keys.ts';
 import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {LOCKED,createLockedPageWallet,lockedRecordOf,unlockPageWallet} from '../app/src/locked-wallet.ts';
-import {BORN,CREATED,PASSKEY,SECRET,createPageWallet,createPasskeyPageWallet,pageCache,passkeyFailureView,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
+import {BACKED_UP,BORN,CREATED,DEVICE_ONLY,EMPTY_RESTORE_DISMISSED,PASSKEY,SECRET,confirmPasskeyPageWallet,createPageWallet,createPasskeyPageWallet,backupEligible,flaggingClient,passkeyConfirmable,pageCache,passkeyFailureView,passkeyRestored,passkeyNextStep,passkeyRecordOf,passkeyUserName,passkeyWords,restorePageWallet,restorePasskeyPageWallet} from '../app/src/shielded-page.ts';
 import {WalletBackupCard,WalletPhrase} from '../app/src/WalletSecurityMenu.tsx';
 
 const RP='shielded.mutinynet.arkade.sh';
@@ -64,7 +64,7 @@ test('a passkey wallet stores today’s secret beside its passkey record, and sh
    if(wordCount===12)assert.ok(!value.includes(hex(prf.subarray(0,16))),'no PRF output or entropy at rest');
   }
   if(wordCount===24)assert.equal(made.secret,hex(prf),'a 24-word secret is its PRF output, as every 24-word secret is its words');
-  const card=renderToStaticMarkup(createElement(WalletBackupCard,{words:passkeyRecordOf(storage)!.words,onReveal:()=>{},onSaved:()=>{}}));
+  const card=renderToStaticMarkup(createElement(WalletBackupCard,{words:passkeyRecordOf(storage)!.words,onBackup:()=>{}}));
   assert.match(card,new RegExp(`These ${wordCount} words restore your pool notes`));
   assert.equal([...renderToStaticMarkup(createElement(WalletPhrase,{phrase:made.words})).matchAll(/<li>/g)].length,wordCount);
  }
@@ -159,7 +159,7 @@ test('a wallet another tab saves during the passkey dialog is kept, and the erro
 test('after a reload a 12-word wallet reveals its words through its passkey, since none are kept',async()=>{
  const {readFileSync}=await import('node:fs');
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.match(wallet,/const phrase=phraseWords===12\?passkeyPhrase:/);
+ assert.match(wallet,/const phrase=wordBackup&&secret\?recoveryPhraseOf\(secret\):phraseWords===12\?passkeyPhrase:/);
  assert.match(wallet,/useLayoutEffect\(\(\)=>\{phraseCurrent\.current=!suspended&&viewActive&&!hidden;\},\[suspended,viewActive,hidden\]\);/,'the reveal gate follows the committed view, not a render that may be discarded');
  assert.match(wallet,/const showPhrase=\(\)=>\{\s*if\(!mounted\.current\|\|!phraseCurrent\.current\|\|document\.hidden[\s\S]*?sessionGuard\?\.\(\)[\s\S]*?if\(phrase\)\{setReveal\(true\);return;\}[\s\S]*?passkeyWords\(storage,/);
 });
@@ -329,4 +329,132 @@ test('the restore call sites pass the restore mode',()=>{
  const src=(f:string)=>readFileSync(new URL(`../app/src/${f}`,import.meta.url),'utf8');
  assert.match(src('RollupWallet.tsx'),/catch\(error\)\{if\(mounted\.current\)setupFailed\(error,'restore'\);\}/);
  assert.match(src('NativeWallet.tsx'),/passkeyFailureView\(cause,restore\?'restore':'create'\)/);
+});
+
+test('a cancelled confirming prompt leaves the passkey it made to finish with, and finishing makes no second one (G-03)',async()=>{
+ for(const wordCount of [12,24] as PasskeyWordCount[]){
+  const synced=syncedPasskeys(),storage=storageOf();
+  const error=await createPasskeyPageWallet(storage,{rpId:RP,wordCount,client:synced.client({get:dismissed})}).then(()=>assert.fail('created'),e=>e);
+  const credentialId=passkeyConfirmable(error);
+  assert.ok(credentialId,'a cancel of the second prompt is confirmable');
+  assert.equal(hex(credentialId),hex(synced.made[0]!.id));
+  assert.equal(storage.length,0,'nothing stored before the confirmation');
+  const made=await confirmPasskeyPageWallet(storage,{rpId:RP,credentialId,wordCount,client:synced.client()});
+  assert.equal(synced.made.length,1,'one passkey in all');
+  assert.deepEqual(synced.asked.at(-1),[hex(credentialId)],'asked of that credential only');
+  assert.equal(made.words.split(' ').length,wordCount);
+  assert.equal(hex(parseMasterSecret(made.words)),made.secret);
+  assert.equal(storage.getItem(SECRET),made.secret);assert.equal(storage.getItem(BORN),'new');assert.ok(Number(storage.getItem(CREATED))>0);
+  assert.equal(passkeyRecordOf(storage)?.credentialId,base64urlnopad.encode(credentialId));
+  assert.equal(passkeyRecordOf(storage)?.words,wordCount);
+ }
+});
+
+test('only a cancel of the confirming prompt is confirmable; other failures keep today\'s path',async()=>{
+ const synced=syncedPasskeys(),first=await createPasskeyPageWallet(storageOf(),{rpId:RP,wordCount:12,client:synced.client({create:dismissed})}).catch(e=>e);
+ assert.equal(passkeyConfirmable(first),undefined,'a cancel of the first prompt made nothing');
+ const broken=syncedPasskeys(()=>{throw Object.assign(new Error('boom'),{name:'UnknownError'});});
+ const other=await createPasskeyPageWallet(storageOf(),{rpId:RP,wordCount:12,client:broken.client()}).catch(e=>e);
+ assert.equal(other.name,'PasskeyUnconfirmed');assert.equal(passkeyConfirmable(other),undefined);
+ assert.equal(passkeyFailureView(other,'create').disablePasskeys,true);
+ const storage=storageOf();createPageWallet(storage);
+ await assert.rejects(confirmPasskeyPageWallet(storage,{rpId:RP,credentialId:new Uint8Array(16),wordCount:12,client:syncedPasskeys().client()}),/A wallet already exists/);
+});
+
+test('the browser keeps passkeys on and offers Confirm passkey after that cancel; native keeps its old path',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("if(offer){fallback.current=offer;setFallbackName(offer.userName);}else if(unconfirmed)setPasskeyConfirm({credentialId:unconfirmed,wordCount});else setupFailed(error,'create');"),'no setupFailed, so no setPasskeyOff');
+ assert.ok(wallet.includes('confirm={passkeyConfirm&&!secret?{onConfirm:()=>void confirmPasskey(),onStartOver:()=>setPasskeyConfirm(undefined)}:undefined}'));
+ assert.ok(wallet.includes("try{const made=await confirmPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,...pending,eligible:()=>passkeyEligible.current});"));
+ assert.doesNotMatch(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),/passkeyConfirmable/);
+});
+
+test('only a wallet restored with a passkey can carry the empty-restore notice (G-08)',async()=>{
+ const synced=syncedPasskeys(),made=storageOf(),restored=storageOf(),phrase=storageOf();
+ await createPasskeyPageWallet(made,{rpId:RP,wordCount:12,client:synced.client()});
+ await restorePasskeyPageWallet({...restoreInto(restored,[]),rpId:RP,client:synced.client()});
+ await restorePageWallet('abandon '.repeat(11)+'about',restoreInto(phrase,[]));
+ assert.deepEqual([made,restored,phrase].map(passkeyRestored),[false,true,false]);
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("{restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className=\"stock-warning\" role=\"status\"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>{try{storage.setItem(EMPTY_RESTORE_DISMISSED,'1');}catch{}setEmptyDismissed(true);}}>Dismiss</button></p></section>}"));
+ assert.ok(wallet.includes('[restoredByPasskey]=useState(()=>!nativeHost&&passkeyRestored(storage)),[emptyDismissed,setEmptyDismissed]=useState(()=>storage.getItem(EMPTY_RESTORE_DISMISSED)===\'1\')'),'browser only: a native Finish passkey setup of a fresh create also writes no creation date');
+ assert.match(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),/metadata=\{passkey:passkeyRecord\(seed\),\.\.\.restore\?\{\}:\{created:Date\.now\(\)\}\}/,'why: the native finish runs as a restore');
+});
+
+const authData=(flags:number,length=37)=>{const data=new Uint8Array(length);if(length>32)data[32]=flags;return data;};
+test('the backup-eligible flag is bit 3 of the authenticator data flags; short data is unknown (G-02)',()=>{
+ assert.equal(backupEligible(authData(0x05)),false,'UP|UV only: this device');
+ assert.equal(backupEligible(authData(0x1d)),true,'UP|UV|BE|BS: syncs');
+ assert.equal(backupEligible(authData(0x0d)),true,'eligible though not yet backed up');
+ assert.equal(backupEligible(authData(0x1d,32)),undefined);
+});
+
+test('the browser create goes through a client that reads the flag and changes nothing it passes on (G-02)',async t=>{
+ const calls:string[]=[],made={response:{getAuthenticatorData:()=>authData(0x45).buffer}},got={rawId:new Uint8Array(1)};
+ const credentials={create:async function(this:unknown,o:unknown):Promise<unknown>{assert.equal(this,credentials,'called as a method');calls.push('create');assert.equal(o,options);return made;},get:async function(this:unknown,o:unknown){assert.equal(this,credentials);calls.push('get');assert.equal(o,options);return got;}};
+ const options={publicKey:{}} as CredentialCreationOptions;
+ Object.defineProperty(globalThis.navigator,'credentials',{value:credentials,configurable:true});
+ t.after(()=>{Reflect.deleteProperty(globalThis.navigator,'credentials');});
+ const seen:(boolean|undefined)[]=[],client=flaggingClient(flag=>seen.push(flag));
+ assert.equal(await client.create(options),made);assert.equal(await client.get(options),got);
+ assert.deepEqual(calls,['create','get']);assert.deepEqual(seen,[false]);
+ credentials.create=async()=>({response:{}});await client.create(options);
+ assert.deepEqual(seen,[false,undefined],'no getAuthenticatorData: unknown, so no notice');
+});
+
+test('a passkey kept on one device asks for the backup on Home (G-02)',()=>{
+ const html=renderToStaticMarkup(createElement(WalletBackupCard,{words:12,deviceOnly:true,onBackup:()=>{}}));
+ assert.ok(html.includes('This passkey is saved only on this device. It cannot restore your wallet anywhere else, so back up the recovery phrase now.'));
+ assert.match(html,/<button>Back up now<\/button>/);
+ assert.doesNotMatch(renderToStaticMarkup(createElement(WalletBackupCard,{words:12,onBackup:()=>{}})),/saved only on this device/);
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('createPasskeyPageWallet(storage,{rpId:PASSKEY_RP_ID,wordCount,client:flaggingClient(eligible=>{passkeyEligible.current=eligible;}),eligible:()=>passkeyEligible.current})'));
+ assert.ok(wallet.includes('<WalletBackupCard words={phraseWords} deviceOnly={deviceOnly} onBackup={()=>openSettings(\'phrase\')}/>'));
+});
+
+test('a wallet restored from a typed phrase counts as backed up; a passkey restore or a create does not',async()=>{
+ const phrase=storageOf(),passkey=storageOf(),made=storageOf(),synced=syncedPasskeys();
+ await createPasskeyPageWallet(made,{rpId:RP,wordCount:12,client:synced.client()});
+ await restorePageWallet('abandon '.repeat(11)+'about',{...restoreInto(phrase,[]),typed:true});
+ passkey.setItem(BACKED_UP,'1');
+ await restorePasskeyPageWallet({...restoreInto(passkey,[]),rpId:RP,client:synced.client()});
+ assert.deepEqual([phrase,passkey,made].map(s=>s.getItem(BACKED_UP)),['1',null,null],'an earlier wallet\'s flag does not carry over to a passkey restore');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('restorePageWallet(restore,{...options,typed:true})'));
+ assert.ok(wallet.includes("[backedUp,setBackedUp]=useState(()=>storage.getItem(BACKED_UP)==='1')"),'read after the restore reloads, so no backup card');
+ assert.equal(BACKED_UP,'shielded-rollup-wallet-backed-up-v1');
+});
+
+test('dismissing the empty-restore notice lasts across launches, and a new restore asks again (G-08)',async()=>{
+ assert.equal(EMPTY_RESTORE_DISMISSED,'shielded-empty-restore-dismissed-v1');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("[emptyDismissed,setEmptyDismissed]=useState(()=>storage.getItem(EMPTY_RESTORE_DISMISSED)==='1')"));
+ assert.ok(wallet.includes("onClick={()=>{try{storage.setItem(EMPTY_RESTORE_DISMISSED,'1');}catch{}setEmptyDismissed(true);}}>Dismiss</button>"));
+ assert.ok(wallet.includes('{restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&'),'any history still ends it on its own');
+ const again=storageOf(),synced=syncedPasskeys();await createPasskeyPageWallet(storageOf(),{rpId:RP,wordCount:12,client:synced.client()});
+ again.setItem(EMPTY_RESTORE_DISMISSED,'1');await restorePasskeyPageWallet({...restoreInto(again,[]),rpId:RP,client:synced.client()});
+ assert.equal(again.getItem(EMPTY_RESTORE_DISMISSED),null,'a dismissal belongs to the wallet it was made for');
+ assert.match(readFileSync(new URL('../app/src/native-reset.ts',import.meta.url),'utf8'),/storage\.clear\(\);/,'clearing a wallet removes it with the rest, as it does the hide-balance key');
+});
+
+test('whether the passkey lives on one device is kept with the wallet: device-only, synced, or unknown (G-02)',async()=>{
+ const make=async(eligible?:boolean,stale?:string)=>{const storage=storageOf(),synced=syncedPasskeys();if(stale)storage.setItem(DEVICE_ONLY,stale);await createPasskeyPageWallet(storage,{rpId:RP,wordCount:12,client:synced.client(),...eligible===undefined?{}:{eligible:()=>eligible}});return storage.getItem(DEVICE_ONLY);};
+ assert.equal(await make(false),'1','not backup eligible: device-only');
+ assert.equal(await make(true),'0','backup eligible: synced');
+ assert.equal(await make(undefined,'1'),null,'unknown leaves no marker, and an earlier one goes');
+ const confirm=storageOf(),synced=syncedPasskeys();
+ const error=await createPasskeyPageWallet(storageOf(),{rpId:RP,wordCount:12,client:synced.client({get:dismissed})}).catch(e=>e);
+ await confirmPasskeyPageWallet(confirm,{rpId:RP,credentialId:passkeyConfirmable(error)!,wordCount:12,client:synced.client(),eligible:()=>false});
+ assert.equal(confirm.getItem(DEVICE_ONLY),'1','a confirmed create keeps it too');
+ const phrase=storageOf();phrase.setItem(DEVICE_ONLY,'1');createPageWallet(phrase);assert.equal(phrase.getItem(DEVICE_ONLY),null,'a phrase wallet has no passkey to describe');
+ const restored=storageOf();restored.setItem(DEVICE_ONLY,'1');await restorePageWallet('abandon '.repeat(11)+'about',{...restoreInto(restored,[]),typed:true});
+ assert.equal(restored.getItem(DEVICE_ONLY),null,'a restore does not inherit it');
+ const locked=storageOf();locked.setItem(DEVICE_ONLY,'1');
+ await createLockedPageWallet(locked,{rpId:'localhost',client:{create:async()=>null,get:async()=>({rawId:new Uint8Array(16).fill(1),response:{userHandle:new Uint8Array(32).fill(2)}}) as unknown as Credential},credentialId:new Uint8Array(16).fill(1),userHandle:new Uint8Array(32).fill(2),wordCount:12});
+ assert.equal(locked.getItem(DEVICE_ONLY),null,'nor does a handle-locked wallet');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes("[deviceOnly,setDeviceOnly]=useState(()=>storage.getItem(DEVICE_ONLY)==='1')"),'read when the page starts, so a reload keeps the warning; synced and unknown read as not device-only');
+ assert.ok(wallet.includes('eligible:()=>passkeyEligible.current'));
+ assert.equal(wallet.match(/setDeviceOnly\(storage\.getItem\(DEVICE_ONLY\)==='1'\)/g)?.length,2,'after a create and after a confirm');
+ assert.ok(renderToStaticMarkup(createElement(WalletBackupCard,{words:12,deviceOnly:true,onBackup:()=>{}})).includes('saved only on this device'));
 });
