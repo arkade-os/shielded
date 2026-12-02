@@ -1319,6 +1319,7 @@ test('every pre-admission refusal releases its notes, and a double-spend refusal
 });
 
 let directOrigins=0;
+const realNow=performance.now.bind(performance),monoOf=new WeakMap<TestContext,{seen:{monoBehind:number}}>();
 /** A funded wallet on a real default-mode poolApiOf: `post` answers each attempt at POST /spends (undefined: its answer is lost), `read` each GET of that id. */
 async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response|Promise<Response>,mode?:'native'|'sealed'){
  const wallet=await open();clearTimeout((wallet as any).timer);
@@ -1337,7 +1338,8 @@ async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|
  wallet.api=poolApiOf(`https://direct-${++directOrigins}.test`,mode?markPrivateFetch(mode==='sealed'?markSealedFetch(raw):raw):raw);if(mode==='sealed')(wallet as any).sealedTransport=true;
  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
  // The monotonic clock follows the mocked one, `monoBehind` behind it, so a test can step the two apart.
- const realNow=performance.now.bind(performance);t.mock.method(performance,'now',()=>Date.now()-seen.monoBehind);
+ // One mock per test: a second t.mock.method on the same method outlives the test and carries the first into every later one.
+ let clock=monoOf.get(t);if(clock)clock.seen=seen;else{const own={seen};clock=own;monoOf.set(t,own);t.mock.method(performance,'now',()=>Date.now()-own.seen.monoBehind);}
  // Note encryption runs on the threadpool, so a busy machine can spend ticks before the work it waits for exists: only real time bounds the wait.
  const until=async(done:()=>boolean,ms=60_000)=>{const began=realNow();for(let at=0;;at+=1000){for(let i=0;i<8;i++)await setImmediate();if(done())return;if(at>=ms&&realNow()-began>30_000)throw new Error('never happened');t.mock.timers.tick(1000);}};
  return {wallet,seen,until};
@@ -1445,7 +1447,7 @@ test('a landed claim whose id a restarted pool no longer knows reads pending, as
    if(path.startsWith('/spends/'))throw Object.assign(new Error('Unknown spend; it may have expired or the server restarted.'),{status:404,instance:RESTARTED});
    return pool.api(path,body);
   }) as PoolApi;
-  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});t.mock.method(performance,'now',()=>Date.now());
   const handle=await bob.claimLink(link!.token),done=settledOf(handle),began=Date.now();
   for(let i=0;handle.status==='pending'&&Date.now()-began<NATIVE_GRACE_MS+60_000;i++){for(let j=0;j<8;j++)await setImmediate();t.mock.timers.tick(1000);}
   await flush();void done;
