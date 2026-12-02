@@ -159,7 +159,7 @@
  .wallet-onboarding:has(.wallet-onboarding-passkey) {--onboarding-hero:clamp(96px,calc(100vh - 742px),290px)}
  .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-description {margin-top:clamp(10px,1.4vh,16px)}
  .wallet-onboarding:has(.wallet-onboarding-passkey) .wallet-onboarding-actions {margin-top:clamp(16px,2.2vh,27px)}
- /* Each constant is what that view needs besides the shield (viewport minus the stage's height plus its content without the shield), measured at 430 px wide, where the title is largest. The ceiling repeats the default rule as it is, vh included in the dvh block too, so no view gets a larger shield than it has without these rules. */
+ /* Each constant is what that view needs besides the shield (viewport minus the stage's height plus its content without the shield), measured at 430 px wide, where the title is largest. The ceiling repeats the default rule as it is, here and in the support block below, so no view gets a larger shield than it has without these rules. */
  .wallet-onboarding[data-view=replace] {--onboarding-hero:clamp(96px,calc(100vh - 605px),clamp(210px,34vh,290px))}
  .wallet-onboarding[data-view=replace]:has(.native-tor-health) {--onboarding-hero:clamp(96px,calc(100vh - 643px),clamp(210px,34vh,290px))}
  .wallet-onboarding[data-view=lost] {--onboarding-hero:clamp(96px,calc(100vh - 649px),clamp(210px,34vh,290px))}
