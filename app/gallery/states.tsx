@@ -28,6 +28,29 @@ export interface GalleryState {id:string;group:string;render:()=>ReactElement;pl
 export const COPIED:[file:string,text:string,pin:string][]=[];
 const copied=(file:string,text:string,pin=text)=>{COPIED.push([file,text,pin]);return text;};
 const RW='app/src/RollupWallet.tsx';
+/** The opening tags `Wallet` and its cards copy, as they stand in RollupWallet.tsx, so a renamed or reordered class there fails the gallery test. */
+export const MARKUP:string[]=[
+ "className={'stock-page'+(docked?' has-dock':'')+(docked&&sheetOpen?' has-sheet':'')+(docked&&sheetOpen&&tab==='activity'?' has-activity':'')}>",
+ "{notice&&<WalletBalanceNotice notice={notice} masked={balanceHidden} onDismiss={dismissNotice}/>}<div className=\"wallet-glass-field\" aria-hidden=\"true\">",
+ "<main className=\"stock-shell\"><header className=\"stock-header\"><h1 className=\"visually-hidden\">Shielded wallet</h1>",
+ "<div className=\"app-header-status\">{headerControls}<AppUpdateNotice/><button type=\"button\" className=\"stock-settings-open\"",
+ "<details className=\"stock-warning stock-network\">",
+ "<section className=\"stock-card stock-balance\">",
+ "<div className=\"stock-balance-main\"><div className=\"stock-balance-head\"><small>Your private balance</small><button type=\"button\" className=\"stock-balance-eye\"",
+ "<section className=\"stock-card stock-history stock-history-preview\"><div className=\"stock-recent-head\">",
+ "<nav ref={mainTabsNode} className=\"stock-tabs stock-main-tabs wallet-glass-track\"",
+ "<div className=\"stock-grid\"><div className=\"stock-col\">",
+ "id=\"stock-panel\" className={'stock-card stock-panel'+(docked&&sheetOpen?' is-open':'')+(docked&&tab==='activity'?' is-activity':'')+(docked&&tab==='receive'?' is-receive':'')+(docked&&tab==='send'?' is-send':'')}",
+ "<div className=\"stock-panel-head\"><h2 id=\"stock-panel-title\" data-sheet-page=\"\">",
+ "<span className=\"stock-grabber\" aria-hidden=\"true\"/><button type=\"button\" aria-label=\"Close\"",
+ "className=\"stock-panel-body\" data-sheet-page=\"\">",
+ "<section className=\"stock-card stock-history stock-history-full\">{!docked&&<h2>Activity</h2>}",
+ "{tab==='receive'?<div className=\"stock-receive\">",
+ "className={'stock-panel-peek is-'+side} data-sheet-page={side} aria-hidden=\"true\"",
+ "<div className=\"stock-backdrop\" aria-hidden=\"true\"",
+ "className={'stock-dock wallet-glass-track'+(sheetOpen?'':' is-home')}",
+ "<div className=\"stock-col\"><section className=\"stock-card\"><h2>Your claim links</h2><div className=\"stock-notes\">",
+];
 const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">Shielded wallet</h1>"),settings:copied(RW,'Settings',"aria-label=\"Settings\""),network:copied(RW,'Mutinynet',"<strong>Mutinynet</strong>"),test:copied(RW,'Test funds only.',"<span>Test funds only.</span>"),networkNote:copied(RW,'The proving keys come from a small testnet ceremony: one contribution per circuit, sealed by a Bitcoin beacon. Payments inside the pool hide their amount, sender and recipient; deposits and withdrawals show their amounts.'),sections:copied(RW,'Wallet sections',"aria-label=\"Wallet sections\""),navigation:copied(RW,'Wallet navigation',"aria-label=\"Wallet navigation\""),close:copied(RW,'Close',"<button type=\"button\" aria-label=\"Close\" onClick={()=>setSheetOpen(false)}>"),
  balance:copied(RW,'Your private balance'),hide:copied(RW,'Hide balance',"aria-label=\"Hide balance\""),recent:copied(RW,'Recent activity',"<h2>Recent activity</h2>"),seeAll:copied(RW,'See all',">See all</button>"),noPayments:copied(RW,'No payments yet.'),receive:copied(RW,'Receive',">Receive</button>"),activity:copied(RW,'Activity',"{!docked&&<h2>Activity</h2>}"),firstPayment:copied(RW,'Receive your first payment'),
  couldNotOpen:copied(RW,'Wallet could not open'),phrase:copied(RW,'Recovery phrase',"title=\"Recovery phrase\""),where:copied(RW,'Where',"<dt>Where</dt>"),status:copied(RW,'Status',"<dt>Status</dt>"),payoutPublic:copied(RW,'The payout is public until it enters the pool.'),waitingToShield:copied(RW,'Received; waiting to shield'),
@@ -90,9 +113,14 @@ const direct:NativeTorHealthState={status:{phase:'ready',generation:1,mode:'dire
 
 const until=async(find:()=>HTMLElement|undefined)=>{for(let i=0;i<240;i++){const found=find();if(found)return found;await new Promise(requestAnimationFrame);}throw new Error('the control to press never appeared');};
 /** Presses the component's own control: the states behind it live in the component's useState, not in its props. */
-const press=(selector:string,label?:string)=>async(root:HTMLElement)=>{(await until(()=>[...root.ownerDocument.querySelectorAll<HTMLElement>(selector)].find(el=>label===undefined||el.textContent===label))).click();};
+const press=(selector:string,label?:string,fixedRandom=false)=>async(root:HTMLElement)=>{
+ const control=await until(()=>[...root.ownerDocument.querySelectorAll<HTMLElement>(selector)].find(el=>label===undefined||el.textContent===label));
+ if(!fixedRandom)return control.click();
+ // Patched only for the synchronous click, so nothing else that runs while waiting for the control sees the stub.
+ const real=crypto.getRandomValues;crypto.getRandomValues=(array=>array) as typeof real;
+ try{control.click();}finally{crypto.getRandomValues=real;}
+};
 const fill=(selector:string,value:string)=>async(root:HTMLElement)=>{await until(()=>root.ownerDocument.querySelector<HTMLElement>(selector)??undefined);for(const input of root.ownerDocument.querySelectorAll<HTMLInputElement>(selector))input.value=value;};
-const fixedRandom=(step:(root:HTMLElement)=>Promise<void>)=>async(root:HTMLElement)=>{const real=crypto.getRandomValues;crypto.getRandomValues=(array=>array) as typeof real;try{await step(root);}finally{crypto.getRandomValues=real;}};
 
 const onboarding=(props:Partial<Parameters<typeof WalletOnboarding>[0]>={})=><div><WalletOnboarding transport="browser" setup busy={false} phase="" error="" phrase="" onPhraseChange={noop} onCreate={noop} onRestore={noop} onReconnect={noop} {...props}/></div>;
 const native=(props:Partial<Parameters<typeof WalletOnboarding>[0]>={})=>onboarding({transport:'tor',torHealth:torReady,onToggleTor:noop,...props});
@@ -156,8 +184,8 @@ export const STATES:GalleryState[]=[
  {id:'backup-phrase-revealed-12',group:'backup',render:()=>settings('phrase',panel({reveal:true}))},
  {id:'backup-phrase-revealed-24',group:'backup',render:()=>settings('phrase',panel({words:24,phrase:PHRASE_24,reveal:true}))},
  {id:'backup-phrase-copy',group:'backup',render:()=>settings('phrase',panel({reveal:true})),play:[press('.stock-textlink','Copy instead')]},
- {id:'backup-check-empty',group:'backup',render:()=>settings('phrase',panel({reveal:true})),play:[fixedRandom(press('button','I\'ve written it down'))]},
- {id:'backup-check-wrong',group:'backup',render:()=>settings('phrase',panel({reveal:true})),play:[fixedRandom(press('button','I\'ve written it down')),fill('.stock-phrase-check input','wallet'),press('.stock-phrase-check button[type="submit"]')]},
+ {id:'backup-check-empty',group:'backup',render:()=>settings('phrase',panel({reveal:true})),play:[press('button','I\'ve written it down',true)]},
+ {id:'backup-check-wrong',group:'backup',render:()=>settings('phrase',panel({reveal:true})),play:[press('button','I\'ve written it down',true),fill('.stock-phrase-check input','wallet'),press('.stock-phrase-check button[type="submit"]')]},
 
  {id:'settings-menu',group:'settings',render:()=>settings(null)},
  {id:'settings-menu-saved',group:'settings',render:()=>settings(null,undefined,{unsaved:false,saved:true})},

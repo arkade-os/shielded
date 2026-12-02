@@ -10,7 +10,7 @@ import {build} from 'vite';
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const narrow=(query:string)=>({matches:query==='(max-width:760px)',media:query,addEventListener(){},removeEventListener(){}});
 Object.assign(globalThis,{matchMedia:narrow});
-const {COPIED,STATES}=await import('../app/gallery/states.tsx');
+const {COPIED,MARKUP,STATES}=await import('../app/gallery/states.tsx');
 
 // id, then a phrase the component itself renders for that state; a state with a play step names what is on screen before it.
 const EXPECTED:[string,...string[]][]=[
@@ -116,6 +116,20 @@ test('the gallery\'s state ids are this list, unique and in this order',()=>{
 test('every state renders from its fixture alone and shows its own words',()=>{
  const missing=EXPECTED.filter(([id,...phrases])=>{const shown=text(renderToStaticMarkup(createElement(Fragment,null,STATES.find(candidate=>candidate.id===id)!.render())));return !phrases.every(phrase=>shown.includes(phrase));});
  assert.deepEqual(missing,[]);
+});
+
+test('every opening tag the gallery\'s page wrapper copies still stands in RollupWallet.tsx, once',()=>{
+ const wallet=readFileSync('app/src/RollupWallet.tsx','utf8');
+ assert.ok(MARKUP.length>=20);
+ for(const pin of MARKUP)assert.equal(wallet.split(pin).length,2,pin);
+});
+
+test('the gallery drops exactly the app\'s entry-bound plugins, by names the app config really has',async()=>{
+ const [{default:app},{default:gallery,DROPPED,pluginNames}]=await Promise.all([import('../app/vite.config.ts'),import('../app/vite.gallery.config.ts')]);
+ const own=pluginNames(app.plugins),kept=pluginNames(gallery.plugins);
+ for(const name of DROPPED)assert.ok(own.includes(name),`app/vite.config.ts has no plugin named ${name}`);
+ assert.deepEqual(kept.filter(name=>DROPPED.includes(name)),[]);
+ assert.deepEqual(kept,own.filter(name=>!DROPPED.includes(name)),'everything else is the app\'s own config');
 });
 
 test('every literal the gallery copies is still in the file it was copied from',()=>{
