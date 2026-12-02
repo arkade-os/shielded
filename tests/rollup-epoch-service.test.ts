@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {cpSync,existsSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,cpSync,existsSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {after,test,type TestContext} from 'node:test';
 import {CSVMultisigTapscript,MultisigTapscript,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
@@ -218,6 +218,46 @@ const reopen=(net:ReturnType<typeof offline>,directory:string)=>ready(net,direct
 const freezeTicks=async(t:TestContext,apis:('setTimeout'|'Date')[]=['setTimeout'])=>{const wait=setTimeout;t.mock.timers.enable({apis,now:Date.now()});await new Promise(resolve=>wait(resolve,1500));};
 const anchors=(service:RollupService)=>{const p=service.status().pool!;
  return {epoch:p.epoch,latestRoot:()=>BigInt(p.root),nextAnchorRoot:()=>BigInt(rotatesAt(p.batches,p.epochLen!)?p.root:p.prevNoteRoot!)} as unknown as EpochState;};
+
+const onlyWarned=(net:ReturnType<typeof offline>,id:string)=>{const lines=net.logs.filter(line=>line.includes(id));return lines.length>0&&lines.every(line=>line.startsWith('warning: '));};
+const unwritable=(directory:string,id:string)=>{const path=join(directory,'spends',`${id}.json`);rmSync(path,{force:true});mkdirSync(path,{recursive:true});};
+test('a spend admitted when its record cannot be written is still admitted, and lands with the rest of its batch',async()=>{
+ const net=offline(),directory=scratch('rollup-epoch-unsaved-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
+ await service.submit(epochSpend(deposit(anchors(service),0n)));await until('a first batch lands',()=>pool().batches===1,net);
+ const [unsaved,saved]=[epochSpend(deposit(anchors(service),0n)),epochSpend(deposit(anchors(service),0n))].map(s=>s as Stored);
+ unwritable(directory,unsaved.id);
+ await service.submit(unsaved as never);await service.submit(saved as never);
+ assert.deepEqual([service.spend(unsaved.id)?.status,service.spend(saved.id)?.status],['pending','pending']);
+ await until('their batch lands',()=>pool().batches===2,net);
+ assert.deepEqual([service.spend(unsaved.id),service.spend(saved.id)].map(s=>[s?.status,s?.batch]),[['included',1],['included',1]],'one batch carried both');
+ assert.ok(onlyWarned(net,unsaved.id),'the lost record is logged as a warning, and the landing does not fail');
+});
+
+test('a dropped deposit whose record cannot be written reads dropped, and the pool goes on landing',async()=>{
+ const net=offline(),directory=scratch('rollup-epoch-unsaved-drop-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
+ await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
+ const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
+ const spend={...epochSpend(deposit(anchors(service),BigInt(sats))) as object,coin:await service.depositCoin(ref)} as never,{id}=spend as Stored,sent=net.transport.submit;
+ net.transport.submit=async()=>{throw Object.assign(new Error('the Arkade Service refused the batch'),{refused:true});};
+ await service.submit(spend,ref);
+ await until('the batch asks the depositor to sign',()=>service.spend(id)?.status==='signing',net);
+ service.sign(id,await signDeposit(depositor,service.spend(id)!));unwritable(directory,id);
+ await until('the refused batch is abandoned and its deposit reported dropped',()=>service.spend(id)?.status==='dropped',net);
+ net.transport.submit=sent;const after=epochSpend(deposit(anchors(service),0n)) as Stored,landed=pool().batches;
+ await service.submit(after as never);
+ await until('a later spend lands',()=>service.spend(after.id)?.status==='included',net);
+ assert.ok(pool().batches>landed&&onlyWarned(net,id));
+});
+
+test('a restart whose re-admission fails on a record it cannot rewrite still opens and reads it dropped',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-unsaved-restart-');
+ (await ready(net,directory,keySet('epoch'),'64')).close();
+ openSpendStore(join(directory,'spends')).save({id:'broken',status:'pending',nullifier:'7',from:0,at:Date.now(),spend:{publics:['1']} as never});
+ const record=join(directory,'spends','broken.json');chmodSync(record,0o444);t.after(()=>chmodSync(record,0o644));
+ const service=await reopen(net,directory);
+ assert.deepEqual([service.status().phase,service.spend('broken')?.status],['ready','dropped']);
+ assert.ok(onlyWarned(net,'broken'));
+});
 
 test('a deposit the abandon path reported dropped reads included once its batch is adopted, on disk too',async()=>{
  const {net,id,nullifier,publish,answering,copy}=await abandonedThatLanded(),receipt=await publish(),directory=copy('rollup-epoch-adopted-');
