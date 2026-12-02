@@ -1342,7 +1342,7 @@ async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|
  let clock=monoOf.get(t);if(clock)clock.seen=seen;else{const own={seen};clock=own;monoOf.set(t,own);t.mock.method(performance,'now',()=>Date.now()-own.seen.monoBehind);}
  // Note encryption runs on the threadpool, so a busy machine can spend ticks before the work it waits for exists: only real time bounds the wait.
  const until=async(done:()=>boolean,ms=60_000)=>{const began=realNow();for(let at=0;;at+=1000){for(let i=0;i<8;i++)await setImmediate();if(done())return;if(at>=ms&&realNow()-began>30_000)throw new Error('never happened');t.mock.timers.tick(1000);}};
- return {wallet,seen,until};
+ return {wallet,seen,until,pool};
 }
 const settledOf=(handle:ShieldedPaymentHandle)=>handle.settled().then(()=>undefined,(error:Error)=>error);
 const unknownSpend=()=>Response.json({error:'Unknown spend; it may have expired or the server restarted.'},{status:404});
@@ -1437,7 +1437,7 @@ test('a 404 from another opening than the one before the POST reads pending, the
  }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
-test('a landed claim whose id a restarted pool no longer knows reads pending, as the account cannot see a claim it made',async t=>{
+test('a landed claim whose id a restarted pool no longer knows reads included once the account shows its statement',async t=>{
  const pool=sharedPool(),alice=await open(),bob=await open({secret:'33'.repeat(32)});alice.api=pool.api;
  try{
   await pool.fund(alice,[{amount:500n}]);await (await alice.mintLink(100n)).settled();const [link]=alice.links();
@@ -1450,8 +1450,8 @@ test('a landed claim whose id a restarted pool no longer knows reads pending, as
   t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});t.mock.method(performance,'now',()=>Date.now());
   const handle=await bob.claimLink(link!.token),done=settledOf(handle),began=Date.now();
   for(let i=0;handle.status==='pending'&&Date.now()-began<NATIVE_GRACE_MS+60_000;i++){for(let j=0;j<8;j++)await setImmediate();t.mock.timers.tick(1000);}
-  await flush();void done;
-  assert.deepEqual([handle.status,bob.shieldedBalance()],['pending',100n],'the claim landed, so it must not read as nothing sent');
+  await flush();
+  assert.deepEqual([handle.status==='pending'?'pending':await done,bob.shieldedBalance()],[undefined,100n],'the claim landed, and the account shows its own statement');
  }finally{t.mock.timers.reset();await alice.dispose();await bob.dispose();}
 });
 
@@ -1499,6 +1499,53 @@ test('a backward step of the wallet wall clock does not stretch the window',asyn
 });
 test('a wallet that slept through its POST does not stretch the window on the monotonic clock',async t=>{
  assert.deepEqual(await splitClocks(t,seen=>{t.mock.timers.setTime(Date.now()+31*MIN);seen.monoBehind+=31*MIN;},wall=>wall>48*MIN,true),['pending',1],'the grace passes only once 45 minutes have passed on the wall clock');
+});
+
+test('a 404 the pool cannot vouch for never reads included for another spend of the same note',async t=>{
+ const twin=await open(),{wallet,seen,until,pool}=await directPool(t,()=>undefined,unknownTo(RESTARTED));opened(wallet,OPENING);
+ try{
+  await twin.account.apply(pool.records[0]!);const [note]=twin.account.notes();
+  const other=await twin.account.spend({input:note!,withdraw:400n,program:new Uint8Array(32).fill(7)},twin.self);
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
+  await until(()=>seen.posts===5);pool.land('spend',[posted(other)]);
+  await until(()=>seen.posts>0&&Date.now()-seen.postedAt>NATIVE_GRACE_MS+60_000||handle.status!=='pending',NATIVE_GRACE_MS+70_000);await flush();
+  assert.deepEqual([handle.status,wallet.inFlight.size,wallet.shieldedHistory().at(-1)?.kind],['pending',1,'withdraw'],'the account shows the same note spent by another spend, not by this one');
+ }finally{t.mock.timers.reset();await wallet.dispose();await twin.dispose();}
+});
+
+test('a history entry without statements, as one loaded from a snapshot, never vouches for a spend',async t=>{
+ let landed=false;const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),(_,land)=>{if(!landed){land();landed=true;}return unknownTo(RESTARTED)();});opened(wallet,OPENING);
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
+  await until(()=>landed);await wallet.sync();for(const entry of wallet.account.history)delete (entry as {statements?:unknown}).statements;
+  await until(()=>seen.posts>0&&Date.now()-seen.postedAt>NATIVE_GRACE_MS+60_000||handle.status!=='pending',NATIVE_GRACE_MS+70_000);await flush();
+  assert.deepEqual([handle.status,wallet.inFlight.size],['pending',1]);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+test('a 404 reads included as soon as the account shows this spend, before the grace',async t=>{
+ let answer=()=>{};const held=new Promise<void>(r=>{answer=r;});
+ const {wallet,seen,until,pool}=await directPool(t,async attempt=>{if(attempt===1)await held;return undefined;},unknownTo(RESTARTED));opened(wallet,OPENING);
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>seen.posts>0);pool.land('spend',[fromBody(seen.body!)]);await wallet.sync();answer();
+  await until(()=>handle.status!=='pending'||seen.posts>4&&Date.now()-seen.postedAt>2*60_000,NATIVE_GRACE_MS);await flush();
+  assert.deepEqual([handle.status==='pending'?'pending':await done,wallet.inFlight.size],[undefined,0],'no grace to wait out once the account shows it');
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
+test('a signed deposit whose id reads 404 reads included once the account shows its statement',async t=>{
+ let statement=0n,sign!:ReturnType<typeof depositSigning>;
+ const {wallet,seen,until,pool}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),round=>round===1?Response.json(sign.signing()):unknownTo(RESTARTED)());
+ opened(wallet,OPENING);const real=EpochAccount.prototype.spend.bind(wallet.account);sign=depositSigning(wallet,()=>statement);
+ wallet.account.spend=(async(request:Parameters<typeof real>[0],self:Parameters<typeof real>[1])=>{const built=await real(request,self);statement=built.witness.publicSignals[0]!;return built;}) as typeof real;
+ try{
+  const handle=(await wallet.shield([sign.input]))!,done=settledOf(handle);
+  await until(()=>seen.signs===1&&seen.reads>1||handle.status!=='pending');
+  pool.land('spend',[fromBody(seen.body!)]);await wallet.sync();
+  await until(()=>handle.status!=='pending'||Date.now()-seen.postedAt>2*60_000,NATIVE_GRACE_MS);await flush();
+  assert.deepEqual([handle.status==='pending'?'pending':await done,seen.signs],[undefined,1]);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
 test('a 404 from a pool that names no opening reads pending while the account does not show the spend',async t=>{
@@ -1579,11 +1626,11 @@ test('the account shows a landed merge by the nullifiers it spent',async()=>{
 });
 
 /** A deposit wallet whose signing requests spend `input` at vin 1; `rebuilt` adds an output, so the batch is another transaction. */
-function depositSigning(wallet:ShieldedWallet,statement=1n){
+function depositSigning(wallet:ShieldedWallet,statement:bigint|(()=>bigint)=1n){
  const input=coin(),script=hex.decode(POOL_SCRIPT),user=hex.decode('0014'+'bb'.repeat(20));
  const tx=(inputs:{txid:string;script:Uint8Array}[])=>{const x=new Transaction({allowUnknownOutputs:true});for(const i of inputs)x.addInput({txid:i.txid,index:0,witnessUtxo:{script:i.script,amount:1000n}});x.addOutput({script:user,amount:1000n});return x;};
  const head=tx([{txid:'dd'.repeat(32),script}]),mine=tx([{txid:input.txid,script:user}]);
- const signing=(rebuilt=false)=>{const ark=tx([{txid:head.id,script},{txid:mine.id,script:user}]);ark.addOutput(batchWitnessOutput([statement]));if(rebuilt)ark.addOutput({script:user,amount:1n});return {status:'signing',arkTx:base64.encode(ark.toPSBT()),checkpoints:[base64.encode(head.toPSBT()),base64.encode(mine.toPSBT())],checkpoint:base64.encode(mine.toPSBT()),vin:1};};
+ const signing=(rebuilt=false)=>{const ark=tx([{txid:head.id,script},{txid:mine.id,script:user}]);ark.addOutput(batchWitnessOutput([typeof statement==='function'?statement():statement]));if(rebuilt)ark.addOutput({script:user,amount:1n});return {status:'signing',arkTx:base64.encode(ark.toPSBT()),checkpoints:[base64.encode(head.toPSBT()),base64.encode(mine.toPSBT())],checkpoint:base64.encode(mine.toPSBT()),vin:1};};
  readyDeposit(wallet);wallet.account.spend=async()=>{const s=fakeSpend();return {...s,witness:{...s.witness,publicSignals:[1n]}} as never;};
  (wallet as any).identity={sign:async(x:Transaction)=>x};
  return {input,signing};
