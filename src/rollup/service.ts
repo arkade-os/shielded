@@ -226,8 +226,9 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  const sessions=new Map<string,Session>(),tracked=new Map<string,RollupSpendStatus&{nullifier:string;statement?:string;from?:number;at:number}>(),store=openSpendStore(join(o.directory,'spends'));
  // The spend is tracked in memory by now, so a failed write must neither refuse it nor stop a landing, a drop or a restart that settles it.
  // A record stuck on a failing volume is retried every tick, so each warning is logged once per spend.
- const warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
- const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){warn(record.id,'save',`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
+ // When an id entered this opening's table, on the monotonic clock: a stepped wall clock must not make the table forget early.
+ const entered=new Map<string,number>(),warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
+ const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){warn(record.id,'save-'+record.status,`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
  const removeRecord=(id:string)=>{try{store.remove(id);return true;}catch(error){warn(id,'remove',`warning: the record of spend ${id} could not be removed (${(error as Error).message}).`);return false;}};
  /** Moves a tracked spend to a new status, on disk too, so a restart neither forgets nor re-runs it. The slot and the batch count it was admitted at ride along: a settled record keeps no spend body to read them back from. */
  const settle=(id:string,patch:Partial<RollupSpendStatus>)=>{
@@ -265,15 +266,18 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    // A pool closed while it restores leaves the rest to the next opening, which owns the directory now.
    if(stopped)return;
    if(Date.now()-record.at>3600_000){removeRecord(record.id);continue;}
+   try{
+   BigInt(record.nullifier);
    const statement=record.statement??record.spend?.publics[0];
    const entry={status:record.status,nullifier:record.nullifier,...(statement?{statement}:{}),...(record.from!==undefined?{from:record.from}:{}),at:record.at,...(record.batch!==undefined?{batch:record.batch}:{}),...(record.txid?{txid:record.txid}:{}),...(record.reason?{reason:record.reason}:{})};
-   tracked.set(record.id,entry);
+   tracked.set(record.id,entry);entered.set(record.id,performance.now());
    // A landing whose correction to included could not be written is read back from the batches, as included() does.
    if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){const carried=carriedBy(entry.statement,entry.from);if(carried&&carried!=='unproven'){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
    if(record.status!=='pending'||!record.spend)continue;
    if(landed(operator.state,BigInt(record.nullifier))){settleLanded(record.id,entry);continue;}
    try{const {spend}=record,coin=spend.coin?await resolveCoin(spend.coin):undefined;await operator.submit({...decodeEpochSpend(spend as EncodedEpochSpend),...(coin?{coin}:{})});}
    catch(error){if(!stopped)settle(record.id,{status:'dropped',reason:'It could not be re-admitted after the pool restarted: '+(error as Error).message});}
+   }catch(error){tracked.delete(record.id);entered.delete(record.id);warn(record.id,'restore',`warning: the record of spend ${record.id} could not be restored (${(error as Error).message}); it is skipped and left on disk.`);}
   }
  }
 
@@ -372,7 +376,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
      if(landed(operator.state,BigInt(t.nullifier)))settleLanded(id,t);
      else settle(id,{status:'dropped',reason:'The operator dropped this spend before it reached a batch; build it again.'});
     }
-    if(Date.now()-t.at>3600_000){tracked.delete(id);removeRecord(id);warned.delete(id);}
+    const since=entered.get(id);if(since!==undefined&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
@@ -569,7 +573,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const from=live.operator.status().archive.batches;
    await live.operator.submit(spend);kick();
    const record={status:'pending' as const,nullifier:String(spend.slot.nullifiers[0]),statement:String(spend.publics[0]),from,at:Date.now()};
-   tracked.set(spend.id,record);saveRecord({id:spend.id,...record,spend:encodeEpochSpend(spend,coin)});
+   tracked.set(spend.id,record);entered.set(spend.id,performance.now());saveRecord({id:spend.id,...record,spend:encodeEpochSpend(spend,coin)});
   },
   spend:(id:string):RollupSpendStatus|undefined=>{
    const s=sessions.get(id),t=tracked.get(id);

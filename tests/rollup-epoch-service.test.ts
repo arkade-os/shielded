@@ -336,9 +336,9 @@ test('the hour sweep of a spend whose record cannot be removed does not reject t
  const spend=epochSpend(deposit(anchors(service),0n)) as Stored;
  unwritable(directory,spend.id);
  await service.submit(spend as never);await until('it lands',()=>service.spend(spend.id)?.status==='included',net);
- const wait=setTimeout;await freezeTicks(t,['setTimeout','Date']);
- t.mock.timers.setTime(Date.now()+3_700_000);t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,1000));
- assert.deepEqual(rejections.map(error=>(error as Error).message),[]);
+ const wait=setTimeout;await freezeTicks(t,['setTimeout','Date']);ageMonotonic(t,3_700_000);
+ t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,1000));
+ assert.deepEqual([rejections.map(error=>(error as Error).message),service.spend(spend.id)],[[],undefined],'the sweep reached the removal and the id left the table');
 });
 
 test('a restart over an hour-old record it cannot remove still opens',async t=>{
@@ -384,6 +384,63 @@ test('a pool closed while restore() runs writes nothing more, names no opening a
  const records=[slow,resent].map(s=>JSON.parse(readFileSync(join(directory,'spends',`${s.id}.json`),'utf8')).status);
  const admitted=await again.submit(resent as never).then(()=>true,()=>false);
  assert.deepEqual([again.instance(),again.status().pool?.instance,again.status().phase==='ready',again.ready(),admitted,records],[undefined,undefined,false,false,false,['pending','pending']]);
+});
+
+/** Every later read of performance.now() is `ms` ahead: an hour of elapsed time without touching the wall clock. */
+const ageMonotonic=(t:TestContext,ms:number)=>{const now=performance.now.bind(performance);t.mock.method(performance,'now',()=>now()+ms);};
+test('a pool closed while restore() runs never draws a marker, reports ready, or runs its loops',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-close-restore-'),first=await ready(net,directory,keySet('epoch'),'64'),at=anchors(first);
+ const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
+ const slow=epochSpend(deposit(at,BigInt(sats))) as Stored,probe=epochSpend(deposit(at,0n)) as Stored;
+ first.close();
+ openSpendStore(join(directory,'spends')).save({id:slow.id,status:'pending',nullifier:String(slow.slot.nullifiers[0]),statement:String(slow.publics[0]),from:0,at:Date.now(),spend:encodeEpochSpend(slow as never,ref)});
+ // A renewal intent for a head the pool no longer has: any run() that starts settles it and deletes the file.
+ const renewal=join(directory,'renewal.json');writeFileSync(renewal,JSON.stringify({intentId:'intent-old',head:{txid:'ab'.repeat(32),vout:0}}));
+ const read=net.indexer.getVirtualTxs;let release=()=>{},reached=false;const gate=new Promise<void>(r=>{release=r;});
+ net.indexer.getVirtualTxs=async(ids:string[])=>{reached=true;await gate;return read(ids);};
+ t.after(()=>{net.indexer.getVirtualTxs=read;release();});
+ const again=await net.open(directory,join(directory,'keys'),'64'),opening=again.step();
+ await until('restore() is waiting on the first record',()=>reached,net);
+ again.close();release();await opening;net.indexer.getVirtualTxs=read;
+ await new Promise(resolve=>setTimeout(resolve,2000));
+ const request=await listen(again),status=await (await request('/api/rollup/status')).json(),missing=await request('/api/rollup/spends/'+'ab'.repeat(16));
+ const admitted=await again.submit(probe as never).then(()=>true,()=>false);
+ assert.deepEqual([again.instance(),status.phase==='ready',status.pool?.instance,existsSync(renewal),missing.status,admitted],[undefined,false,undefined,true,503,false],'a closed pool names no opening, never reports ready, and starts no loop');
+});
+
+test('a record restore() cannot read is skipped and left on disk, and the good one beside it is restored',async()=>{
+ const net=offline(),directory=scratch('rollup-epoch-restore-throw-'),first=await ready(net,directory,keySet('epoch'),'64'),at=anchors(first),good=epochSpend(deposit(at,0n)) as Stored;
+ first.close();
+ const store=openSpendStore(join(directory,'spends')),now=Date.now();
+ store.save({id:'garbled',status:'pending',nullifier:'not-a-number',from:0,at:now-2,spend:encodeEpochSpend(epochSpend(deposit(at,0n)) as never)});
+ store.save({id:good.id,status:'pending',nullifier:String(good.slot.nullifiers[0]),statement:String(good.publics[0]),from:0,at:now-1,spend:encodeEpochSpend(good as never)});
+ const again=await reopen(net,directory);
+ assert.deepEqual([again.status().phase,!!again.instance(),again.spend('garbled'),again.spend(good.id)?.status,existsSync(join(directory,'spends','garbled.json'))],['ready',true,undefined,'pending',true]);
+ assert.equal(net.logs.filter(line=>line.includes('garbled')).length,1,'logged once');
+ await until('the good one lands',()=>again.spend(good.id)?.status==='included',net);
+});
+
+test('within one opening an admitted id stays known for an hour of elapsed time, whatever the wall clock does',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-clock-'),service=await ready(net,directory,keySet('epoch'),'64');
+ const wait=setTimeout;await freezeTicks(t,['setTimeout','Date']);
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored,opening=service.instance();
+ await service.submit(spend as never);
+ assert.deepEqual(service.spend(spend.id),{status:'pending'});
+ // The host clock is stepped 31 minutes forward (a resumed VM, an NTP step); 30 minutes of mocked time pass.
+ t.mock.timers.setTime(Date.now()+31*60_000);
+ for(let s=0;s<30*60;s+=10){t.mock.timers.tick(10_000);await new Promise(resolve=>wait(resolve,5));}
+ assert.ok(service.instance()===opening&&service.spend(spend.id)!==undefined,'still known to the opening that admitted it');
+});
+
+test('an id leaves the table after an hour of elapsed time in this opening',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-forget-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored;
+ await service.submit(spend as never);await until('it lands',()=>service.spend(spend.id)?.status==='included',net);
+ const wait=setTimeout;await freezeTicks(t,['setTimeout','Date']);
+ t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,500));
+ assert.equal(service.spend(spend.id)?.status,'included','not before the hour');
+ ageMonotonic(t,3_700_000);t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,500));
+ assert.equal(service.spend(spend.id),undefined);void pool;
 });
 
 test('a status read during restore() names no opening, and a spend read is answered not open yet',async t=>{
