@@ -89,10 +89,10 @@ test('a locked browser wallet opens on the unlock screen with a way out',async()
  assert.match(html,/<span>Unlock your<\/span><span>wallet\.<\/span>/);
  assert.ok(html.includes(`Use the passkey “${name}” to open this wallet.`),'the screen names the passkey');
  assert.match(html,/>Unlock with passkey<\/button><button[^>]*>Use recovery phrase instead<\/button>/);
- assert.doesNotMatch(html,/Create wallet|Restore a wallet|Create with a passkey|Restore with a passkey/);
+ assert.doesNotMatch(html,/Create wallet|I already have a wallet|Use a passkey instead|Create with a passkey|Restore with a passkey/);
  let unlocked=0,chosen=0;const unlock={label:name,onUnlock:()=>{unlocked++;},onUsePhrase:()=>{chosen++;}};
  onboarding({unlock},['Unlock with passkey']);assert.equal(unlocked,1);
- assert.doesNotMatch(onboarding({unlock,passkey:{onCreate:()=>{},onRestore:()=>{}}}),/Create with a passkey|Restore with a passkey/,'no second wallet beside a locked one');
+ assert.doesNotMatch(onboarding({unlock,passkey:{onCreate:()=>{},onRestore:()=>{}}}),/Use a passkey instead|Create with a passkey|Restore with a passkey/,'no second wallet beside a locked one');
  const confirm=onboarding({unlock},['Use recovery phrase instead']);
  assert.ok(confirm.includes('This replaces the locked wallet on this device. Your funds are safe if this is its recovery phrase.'));
  assert.doesNotMatch(confirm,/<textarea/);assert.equal(chosen,0);
@@ -115,7 +115,7 @@ test('the passkey group shows when the PRF probe says yes or unknown, and stays 
  const probe=(prf?:boolean)=>{Object.assign(globalThis,{PublicKeyCredential:{getClientCapabilities:async()=>prf===undefined?{}:{'extension:prf':prf}}});return prfSupport();};
  assert.deepEqual([await probe(false),await probe(true),await probe()],['no','yes','unknown']);
  assert.deepEqual((['no','yes','unknown',undefined] as const).map(offersPasskeys),[false,true,true,false]);
- assert.doesNotMatch(wallet(memory()),/Create with a passkey/,'nothing shows before the probe answers');
+ assert.doesNotMatch(wallet(memory()),/Use a passkey instead/,'nothing shows before the probe answers');
  const source=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.match(source,/useEffect\(\(\)=>\{if\(!nativeHost\)void prfSupport\(\)\.then\(setPrf\);\},\[nativeHost\]\);/);
  assert.match(source,/passkey=\{offersPasskeys\(prf\)&&!passkeyOff\?/);

@@ -11,12 +11,14 @@ import type {ArkCoin} from '../../src/shielded/pool.ts';
 import {isShieldedHandle,watchHandle,type StepState} from '../../src/shielded/handle.ts';
 import {pausedErrorText,satsText} from './rollup-client.ts';
 import {restoreNativeStorage} from './native-storage.ts';
+import {BACKED_UP} from './native-setup-journal.ts';
 import {passkeyRecord,savePasskey,passkeyRecordOf,type PasskeyRecord} from './passkey-record.ts';
 export {PASSKEY,passkeyRecord,passkeyRecordOf,type PasskeyRecord} from './passkey-record.ts';
 import {ASSET_METADATA_KEY,assetText} from './wallet-assets.ts';
 import {LOCKED,lockedRecordOf} from './locked-wallet.ts';
 
-export const SECRET='shielded-rollup-wallet-secret-v1',SENT='shielded-rollup-sent-v1',BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1';
+export {BACKED_UP};
+export const DEVICE_ONLY='shielded-passkey-device-only-v1',EMPTY_RESTORE_DISMISSED='shielded-empty-restore-dismissed-v1',SECRET='shielded-rollup-wallet-secret-v1',SENT='shielded-rollup-sent-v1',BORN='shielded-rollup-wallet-born-v1',CREATED='shielded-rollup-wallet-created-v1';
 export type PageStorage=Pick<Storage,'getItem'|'setItem'|'removeItem'|'key'|'length'>;
 function fetchErrorText(error:unknown){
  if(!(error instanceof FetchError))return;
@@ -271,23 +273,55 @@ export async function importLegacySent(wallet:Pick<ShieldedWallet,'account'|'rec
 }
 
 export const WALLET_EXISTS='A wallet already exists in this browser. Reload to open it.';
+export const POOL_WAIT_MS=5000;
+/** The pool restarts on every deploy, so a page opened meanwhile asks again until it is ready instead of waiting for a reload. */
+export async function readUntilReady<T extends {phase?:string}>(read:()=>Promise<T|undefined>,signal:AbortSignal,o:{onAnswer:(status:T)=>void;stopped?:()=>boolean}):Promise<T|undefined>{
+ for(;;){
+  const status=await read();
+  if(!status||signal.aborted||o.stopped?.())return;
+  o.onAnswer(status);
+  if(status.phase==='ready')return status;
+  if(signal.aborted||o.stopped?.())return;
+  await new Promise<void>(resolve=>{const timer=setTimeout(done,POOL_WAIT_MS);function done(){clearTimeout(timer);signal.removeEventListener('abort',done);resolve();}signal.addEventListener('abort',done);});
+  if(signal.aborted||o.stopped?.())return;
+ }
+}
+export const poolWaitLine=(phase?:string)=>phase===undefined||phase==='ready'?undefined:phase==='blocked'?'The pool is stopped. Your wallet opens when it is back.':'The pool is starting. Your wallet opens when it is ready.';
+/** A stored wallet that cannot open yet: a startup error, or a pool that answers but is not ready while readUntilReady waits for it. */
+export const earlyPhraseOffered=(o:{secret:string;restoring:boolean;error:string;phase?:string})=>!!o.secret&&!o.restoring&&(!!o.error||(o.phase!==undefined&&o.phase!=='ready'));
 export const passkeyUserName=(at:number)=>`Shielded wallet · ${new Date(at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}`;
 /** A browser that reports no PRF returns no PRF result at create, which the SDK calls 'unknown', not 'unsupported': no fallback, only an orphan passkey. */
 export const offersPasskeys=(prf:'yes'|'no'|'unknown'|undefined)=>prf!==undefined&&prf!=='no';
-export function createPageWallet(storage:PageStorage,seed?:PasskeySeed){
+/** `deviceOnly` is what the authenticator said of the passkey: '1' device-only, '0' may sync, absent unknown. */
+export function createPageWallet(storage:PageStorage,seed?:PasskeySeed,deviceOnly?:boolean){
  if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
  const secret=bytesToHex(seed?.master??crypto.getRandomValues(new Uint8Array(32)));
- storage.setItem(BORN,'new');storage.setItem(CREATED,String(Date.now()));savePasskey(storage,seed&&passkeyRecord(seed));storage.setItem(SECRET,secret);
+ storage.setItem(BORN,'new');storage.setItem(CREATED,String(Date.now()));savePasskey(storage,seed&&passkeyRecord(seed));if(deviceOnly===undefined)storage.removeItem(DEVICE_ONLY);else storage.setItem(DEVICE_ONLY,deviceOnly?'1':'0');storage.setItem(SECRET,secret);
  return secret;
 }
-export async function createPasskeyPageWallet(storage:PageStorage,o:{rpId:string;wordCount:PasskeyWordCount;client?:WebAuthnClient}){
+export async function createPasskeyPageWallet(storage:PageStorage,o:{rpId:string;wordCount:PasskeyWordCount;client?:WebAuthnClient;eligible?:()=>boolean|undefined}){
  // Checked before the prompt as well, so a wallet another tab made never costs an orphan passkey.
  if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
- const at=Date.now(),seed=await createPasskeySeed({rpId:o.rpId,userName:passkeyUserName(at),createdAt:at,wordCount:o.wordCount,client:o.client});
+ const at=Date.now();
+ return passkeyWallet(storage,await createPasskeySeed({rpId:o.rpId,userName:passkeyUserName(at),createdAt:at,wordCount:o.wordCount,client:o.client}),o.eligible);
+}
+function passkeyWallet(storage:PageStorage,seed:PasskeySeed,eligible?:()=>boolean|undefined){
  try{
   if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(`${WALLET_EXISTS} You can delete the passkey it made in your passkey settings.`);
-  return {secret:createPageWallet(storage,seed),words:seed.words};
+  const known=eligible?.();
+  return {secret:createPageWallet(storage,seed,known===undefined?undefined:!known),words:seed.words};
  }finally{seed.master.fill(0);}
+}
+/** The credential a create left behind when only its confirming prompt was cancelled; that passkey works, so the wallet can finish with it. */
+export function passkeyConfirmable(error:unknown):Uint8Array|undefined {
+ const e=error as {name?:unknown;cause?:{name?:unknown};credentialId?:unknown}|undefined;
+ return e?.name==='PasskeyUnconfirmed'&&e.cause?.name==='PasskeyCancelled'&&e.credentialId instanceof Uint8Array?e.credentialId:undefined;
+}
+/** Finishes that create with one prompt bound to its credential, so it cannot compare this output with the create-time one: PasskeyUnconfirmed does not carry it.
+ * The wallet is keyed to this prompt's output; if a later prompt answers differently, the recovery phrase the wallet shows is the way back. */
+export async function confirmPasskeyPageWallet(storage:PageStorage,o:{rpId:string;credentialId:Uint8Array;wordCount:PasskeyWordCount;client?:WebAuthnClient;eligible?:()=>boolean|undefined}){
+ if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
+ return passkeyWallet(storage,await restorePasskeySeed({rpId:o.rpId,credentialId:o.credentialId,wordCount:o.wordCount,client:o.client}),o.eligible);
 }
 export async function restorePasskeyPageWallet(o:Parameters<typeof restorePageWallet>[1]&{rpId:string;client?:WebAuthnClient}){
  const seed=await restorePasskeySeed({rpId:o.rpId,client:o.client});
@@ -296,6 +330,17 @@ export async function restorePasskeyPageWallet(o:Parameters<typeof restorePageWa
   await restorePageWallet(bytesToHex(seed.master),{...o,passkey:passkeyRecord(seed),refuseExisting:true});
  }finally{seed.master.fill(0);}
 }
+/** WebAuthn authenticator data: flags at byte 32, BE (may sync) is bit 3. Undefined when the data is too short to say. */
+export const backupEligible=(data:Uint8Array)=>data.length<37?undefined:(data[32]!&0x08)!==0;
+/** The browser's own credentials, reporting each created passkey's BE flag; what passes through is untouched. */
+export function flaggingClient(seen:(eligible:boolean|undefined)=>void):WebAuthnClient {
+ return {
+  create:async options=>{const made=await navigator.credentials.create(options),data=(made as {response?:{getAuthenticatorData?:()=>ArrayBuffer}}|null)?.response?.getAuthenticatorData?.();seen(data?backupEligible(new Uint8Array(data)):undefined);return made;},
+  get:options=>navigator.credentials.get(options),
+ };
+}
+/** A passkey restore keeps the passkey record and, having no birthday, no creation date; a create writes both. */
+export const passkeyRestored=(storage:Pick<Storage,'getItem'>)=>!!passkeyRecordOf(storage)&&!storage.getItem(CREATED);
 /** Twelve words cannot be read back from their stretched secret, so they come from the wallet's own passkey again, checked against that secret. */
 export async function passkeyWords(storage:Pick<Storage,'getItem'>,o:{rpId:string;client?:WebAuthnClient}){
  const record=passkeyRecordOf(storage),secret=storage.getItem(SECRET);
@@ -325,17 +370,19 @@ export function passkeyFailureView(error:unknown,mode:'create'|'restore'){
  return {message:step?.message,disablePasskeys:mode==='create'&&!!step&&!step.retry};
 }
 
-export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof pageCache>;storage:PageStorage;stop:()=>Promise<void>;reload:()=>void;born?:{token:string;batches:number;at:number};passkey?:PasskeyRecord;refuseExisting?:boolean}){
+export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof pageCache>;storage:PageStorage;stop:()=>Promise<void>;reload:()=>void;born?:{token:string;batches:number;at:number};passkey?:PasskeyRecord;refuseExisting?:boolean;typed?:boolean}){
  const parsed=bytesToHex(parseMasterSecret(phrase));
  const guard=()=>{if(o.refuseExisting&&(o.storage.getItem(SECRET)||lockedRecordOf(o.storage)))throw new Error(WALLET_EXISTS);};
  o.cache.close();await o.stop();await o.cache.drain();guard();
+ // Someone who just typed the phrase holds it; any other restore must not inherit an earlier wallet's flag.
+ const reload=()=>{if(o.typed)o.storage.setItem(BACKED_UP,'1');else o.storage.removeItem(BACKED_UP);o.storage.removeItem(EMPTY_RESTORE_DISMISSED);o.storage.removeItem(DEVICE_ONLY);o.reload();};
  const nativeRestore=restoreNativeStorage(o.storage,parsed,o.born,o.passkey);
- if(nativeRestore){await nativeRestore;await o.cache.repository.clear();o.reload();return;}
+ if(nativeRestore){await nativeRestore;await o.cache.repository.clear();reload();return;}
  await o.cache.repository.clear();guard();
  savePasskey(o.storage,o.passkey);o.storage.setItem(SECRET,parsed);o.storage.removeItem(LOCKED);
  for(let i=o.storage.length-1;i>=0;i--){const key=o.storage.key(i);if(key?.startsWith(BORN)||key?.startsWith(ASSET_METADATA_KEY))o.storage.removeItem(key);}
  if(o.born){o.storage.setItem(`${BORN}:${o.born.token}`,String(o.born.batches));o.storage.setItem(CREATED,String(o.born.at));}else o.storage.removeItem(CREATED);
- o.storage.removeItem(SENT);o.reload();
+ o.storage.removeItem(SENT);reload();
 }
 
 export function pageSheet(render:(state:StepState|undefined)=>void){

@@ -3,7 +3,7 @@ import {bytesToHex} from '@noble/hashes/utils.js';
 import {base64urlnopad} from '@scure/base';
 import {lockWithHandle,passkeyUserHandle,unlockWithHandle} from '../../packages/protocol/src/passkey.ts';
 import {parseMasterSecret,randomRecoveryPhrase} from '../../packages/protocol/src/wallet-keys.ts';
-import {BORN,CREATED,PASSKEY_STEPS,SECRET,WALLET_EXISTS,type PageStorage} from './shielded-page.ts';
+import {BORN,CREATED,DEVICE_ONLY,PASSKEY_STEPS,SECRET,WALLET_EXISTS,type PageStorage} from './shielded-page.ts';
 import {passkeyRecordOf,savePasskey} from './passkey-record.ts';
 
 export const LOCKED='shielded-rollup-wallet-locked-v1';
@@ -36,7 +36,7 @@ export async function createLockedPageWallet(storage:PageStorage,o:{rpId:string;
   const blob=await lockWithHandle({credentialId:o.credentialId,userHandle:o.userHandle,words});
   if(storage.getItem(SECRET)||lockedRecordOf(storage))throw new Error(WALLET_EXISTS);
   const record:LockedRecord={version:1,lock:'handle',credentialId:base64urlnopad.encode(o.credentialId),words:o.wordCount,blob:base64urlnopad.encode(blob)};
-  storage.setItem(BORN,'new');storage.setItem(CREATED,String(o.created??Date.now()));savePasskey(storage);storage.setItem(LOCKED,JSON.stringify(record));
+  storage.setItem(BORN,'new');storage.setItem(CREATED,String(o.created??Date.now()));savePasskey(storage);storage.removeItem(DEVICE_ONLY);storage.setItem(LOCKED,JSON.stringify(record));
   return {secret,words};
  }finally{o.userHandle.fill(0);}
 }

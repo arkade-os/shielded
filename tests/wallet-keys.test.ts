@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {schnorr} from '@noble/curves/secp256k1.js';
-import {bearerSecretOf,deriveRollupKeyMaterial,deriveRollupKeys2,deriveWalletKeyMaterial,parseMasterSecret,recoveryPhraseOf} from '../packages/protocol/src/wallet-keys.ts';
+import {bearerSecretOf,deriveRollupKeyMaterial,deriveRollupKeys2,deriveWalletKeyMaterial,parseMasterSecret,randomRecoveryPhrase,recoveryPhraseOf} from '../packages/protocol/src/wallet-keys.ts';
 
 test('genesis-2 rollup keys are independent of the genesis-1 key from the same secret, and stable',()=>{
  const secret='ab'.repeat(32),v1=deriveRollupKeyMaterial(secret,'mutinynet'),v2=deriveRollupKeys2(secret,'mutinynet');
@@ -62,4 +62,13 @@ test('a claim link seed is stable, distinct per nullifier and network, and unlik
  assert.notEqual(hexOf(bearerSecretOf(secret,'signet',7n)),seed);
  assert.notEqual(hexOf(deriveRollupKeys2(secret,'mutinynet').viewSecret),seed);
  assert.throws(()=>bearerSecretOf(secret,'../x',7n),/network label/);
+});
+
+test('the 24-word backup of a 12-word wallet restores that same wallet',()=>{
+ for(let run=0;run<64;run++){
+  const twelve=randomRecoveryPhrase(12),master=parseMasterSecret(twelve),backup=recoveryPhraseOf(master);
+  assert.equal(backup.split(' ').length,24);
+  assert.deepEqual(parseMasterSecret(backup),master);
+  assert.deepEqual(deriveWalletKeyMaterial(backup,'mutinynet'),deriveWalletKeyMaterial(twelve,'mutinynet'));
+ }
 });

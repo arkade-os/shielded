@@ -88,13 +88,13 @@ test('the sheet reuses the transaction sheet layer and the readable sheet materi
  assert.match(style,/prefers-reduced-transparency:reduce\)\{\r?\n [^\n]*\.stock-page \.stock-card\.stock-settings[,{]/);
 });
 
-test('the backup card on Home never shows the words; Show phrase opens Settings at the phrase',()=>{
- const html=renderToStaticMarkup(createElement(WalletBackupCard,{words:12,onReveal:()=>{},onSaved:()=>{}}));
+test('the backup card on Home never shows the words; Back up now opens Settings at the phrase',()=>{
+ const html=renderToStaticMarkup(createElement(WalletBackupCard,{words:12,onBackup:()=>{}}));
  assert.match(html,/These 12 words restore your pool notes/);
- assert.match(html,/<button>Show phrase<\/button><button class="stock-ghost">I saved it<\/button>/);
+ assert.match(html,/<button>Back up now<\/button>/);
  assert.doesNotMatch(html,/<ol|<li/);
  const wallet=page();
- assert.match(wallet,/<WalletBackupCard words=\{phraseWords\} onReveal=\{\(\)=>openSettings\('phrase'\)\} onSaved=\{/);
+ assert.match(wallet,/<WalletBackupCard words=\{phraseWords\} deviceOnly=\{deviceOnly\} onBackup=\{\(\)=>openSettings\('phrase'\)\}\/>/);
  assert.ok(wallet.includes('menu={<WalletSecurityMenu canReveal={true} unsaved={!backedUp&&!!secret} '),'the phrase row stays reachable before the backup, carrying its badge');
 });
 
@@ -165,7 +165,7 @@ test('an empty Home says so and offers Receive; the Activity sheet keeps its own
 
 test('closing Settings returns focus to the gear when the opener never took focus',()=>{
  const sheet=readFileSync(new URL('../app/src/WalletSettings.tsx',import.meta.url),'utf8');
- assert.ok(sheet.includes("gear=node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open')"));
+ assert.ok(sheet.includes(":node?.closest('.stock-page')?.querySelector<HTMLElement>('.stock-settings-open')"));
  assert.ok(sheet.includes('(previous&&previous!==document.body&&previous.isConnected?previous:gear)?.focus();'));
 });
 
