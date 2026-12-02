@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync,statSync} from 'node:fs';
+import {dirname,relative,resolve} from 'node:path';
 import {test} from 'node:test';
 
 const read=(path:string)=>readFileSync(path,'utf8');
@@ -37,6 +38,30 @@ test('in private mode the Lightning address details say what this site\'s server
  const wallet=read('app/src/RollupWallet.tsx'),line=/\{PRIVATE&&' With private networking on, this site\\'s server makes the requests to that service for you:([^\n]*?)'\}<\/p><\/details>/.exec(wallet)?.[1]??'';
  assert.match(line,/the server sees this Lightning address, its access token and your shielded address\./);
  assert.match(line,/to recover those, turn private networking off and open the wallet again\.$/);
+});
+
+// Static imports only: `import type` and import() add nothing to what a page must load before it paints.
+function staticGraph(entry:string,skip:string[]=[]){
+ const files=new Set<string>(),packages=new Set<string>(),queue=[resolve(entry)];
+ for(const file of queue){
+  if(files.has(file))continue;files.add(file);
+  for(const [,spec] of read(file).matchAll(/^\s*(?:import|export)(?!\s+type\b)(?:[^'";]*?\sfrom)?\s*['"]([^'"]+)['"]/gm)){
+   if(skip.includes(spec!))continue;
+   if(!spec!.startsWith('.')){packages.add(spec!);continue;}
+   const base=resolve(dirname(file),spec!);queue.push([base,base+'.ts',base+'.tsx'].find(path=>existsSync(path)&&statSync(path).isFile())!);
+  }
+ }
+ return {files:[...files].map(file=>relative('.',file).replaceAll('\\','/')),packages:[...packages]};
+}
+const ENGINE=/^(@arkade-os\/|snarkjs$|circomlibjs$)/;
+test('the landing paints without the wallet\'s engine: nothing it imports statically reaches the Arkade SDK, snarkjs, circomlibjs or pool.ts',()=>{
+ for(const [entry,skip] of [['app/src/ShieldedHome.tsx',[]],['app/src/main.tsx',['./private-boot']]] as const){
+  const {files,packages}=staticGraph(entry,[...skip]);
+  assert.ok(files.includes('app/src/NativeDownloads.tsx')&&packages.includes('react'),`${entry}: the walk reaches the landing`);
+  assert.deepEqual(packages.filter(name=>ENGINE.test(name)),[],entry);
+  assert.ok(!files.includes('src/shielded/pool.ts'),entry);
+ }
+ assert.ok(staticGraph('app/src/main.tsx').packages.includes('@arkade-os/sdk'),'private-boot is the one static path, through private-transport.ts; a pinned build ships it to every route');
 });
 
 test('the private boot never loads the swap package, whose Nostr module captures WebSocket as it evaluates',()=>{

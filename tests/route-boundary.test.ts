@@ -25,10 +25,11 @@ test('a healthy route renders its children unchanged',()=>{
  assert.equal(renderToStaticMarkup(createElement(RouteBoundary,null,createElement('p',null,'wallet'))),'<p>wallet</p>');
 });
 
-test('each route names itself in the document title, and the landing keeps its own',()=>{
+test('each route names itself in the document title, the landing keeps its own, and an unknown address says it was not found',()=>{
  const landing='Shielded · Bitcoin notes on Arkade';
- for(const [path,title] of [['/wallet','Shielded · Wallet'],['/rollup','Shielded · Wallet'],['/claim','Shielded · Wallet'],['/download','Shielded · Download'],['/verify','Shielded · Verify a payment'],['/watch','Shielded · Viewing access'],['/',landing],['/elsewhere',landing]] as const)assert.equal(routeTitle(path,landing),title,path);
+ for(const [path,title] of [['/wallet','Shielded · Wallet'],['/rollup','Shielded · Wallet'],['/claim','Shielded · Wallet'],['/download','Shielded · Download'],['/verify','Shielded · Verify a payment'],['/watch','Shielded · Viewing access'],['/',landing],['/index.html',landing],['/elsewhere','Not found · Shielded'],['/wallet/extra','Not found · Shielded']] as const)assert.equal(routeTitle(path,landing),title,path);
  const main=readFileSync(new URL('../app/src/main.tsx',import.meta.url),'utf8');
- assert.match(main,/import \{RouteBoundary,routeTitle\} from '\.\/RouteBoundary\.tsx';/);assert.match(main,/if\(!__NATIVE_BUILD__\)document\.title=routeTitle\(path,document\.title\);/);
+ assert.match(main,/import \{RouteBoundary,knownPath,routeTitle\} from '\.\/RouteBoundary\.tsx';/);assert.match(main,/if\(!__NATIVE_BUILD__\)document\.title=routeTitle\(path,document\.title\);/);
+ assert.ok(main.includes(':<ShieldedHome downloadOnly={path===\'/download\'} missing={!knownPath(path)}/>}'),'every path no route claims renders the not-found view');
  assert.doesNotMatch(main,/class RouteBoundary|NativeUpdateLink/);
 });

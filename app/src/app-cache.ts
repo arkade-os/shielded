@@ -1,11 +1,16 @@
-type Env={prod:boolean;off?:boolean;navigator?:Navigator;reload?:()=>void};
+type Env={prod:boolean;off?:boolean;navigator?:Navigator;reload?:()=>void;path?:string};
+const WALLET_ROUTES=['/wallet','/rollup','/claim'];
 
 // A waiting version is offered through onUpdate; an open tab switches only when the tap runs `apply` (closing every tab also activates it), and every tab then reloads once, because activation drops the old shell cache.
-export function registerAppCache(onUpdate:(apply:()=>void)=>void,{prod,off,navigator:nav=globalThis.navigator,reload=()=>location.reload()}:Env={prod:import.meta.env.PROD,off:__APP_CACHE_OFF__}):void{
+export function registerAppCache(onUpdate:(apply:()=>void)=>void,{prod,off,navigator:nav=globalThis.navigator,reload=()=>location.reload(),path=globalThis.location?.pathname}:Env={prod:import.meta.env.PROD,off:__APP_CACHE_OFF__}):void{
  // The getter throws a SecurityError where service workers are denied, and an effect that throws unmounts the whole app.
  let container:ServiceWorkerContainer|undefined;
  try{container=nav.serviceWorker;}catch{}
  if(!prod||off||!container)return;
+ // A first visit to a public page would precache the whole wallet; a browser that already has the worker keeps its update checks there.
+ if(path!==undefined&&!WALLET_ROUTES.includes(path.replace(/\/+$/,''))){const found=container;void Promise.resolve().then(()=>found.getRegistration()).then(registration=>{if(registration)start(found);},()=>{});return;}
+ start(container);
+ function start(container:ServiceWorkerContainer){
  let reloaded=false;
  const reloadOnce=()=>{if(!reloaded){reloaded=true;reload();}};
  container.addEventListener('controllerchange',reloadOnce);
@@ -20,4 +25,5 @@ export function registerAppCache(onUpdate:(apply:()=>void)=>void,{prod,off,navig
   watch();
   registration.addEventListener('updatefound',watch);
  }).catch(()=>{});
+ }
 }
