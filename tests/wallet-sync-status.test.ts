@@ -37,9 +37,13 @@ test('the dot is green in neither state: neutral ink that pulses while working, 
 test('a failed read is one notice: the wallet\'s sentence, one action in its own row, the raw text under Details',async()=>{
  const {ReadFailure}=await import('../app/src/WalletSyncStatus.tsx');
  const view=(o:{native:boolean;retrying:boolean;onRetry?:()=>void})=>renderToStaticMarkup(createElement(ReadFailure,{detail:'Failed to fetch UTXOs',...o}));
- assert.equal(view({native:false,retrying:false,onRetry(){}}),'<section class="stock-warning" role="status"><strong>Can’t reach the wallet’s servers</strong><span>Your balance and activity may be out of date. The wallet tries again when your connection comes back.</span><p><button type="button" class="stock-ghost stock-mini">Try again</button></p><details><summary>Details</summary>Failed to fetch UTXOs</details></section>');
+ assert.equal(view({native:false,retrying:false,onRetry(){}}),'<section class="stock-warning" role="alert"><strong>Can’t reach the wallet’s servers</strong><span>Your balance and activity may be out of date. The wallet tries again when your connection comes back.</span><p><button type="button" class="stock-ghost stock-mini">Try again</button></p><details><summary>Details</summary>Failed to fetch UTXOs</details></section>');
  assert.match(view({native:true,retrying:false,onRetry(){}}),/<span>Your balance and activity may be out of date\. Shielded is retrying automatically\.<\/span>/);
- assert.match(view({native:false,retrying:true,onRetry(){}}),/<button type="button" class="stock-ghost stock-mini" disabled="">Trying…<\/button>/);
+ assert.match(view({native:false,retrying:true,onRetry(){}}),/<button type="button" class="stock-ghost stock-mini" aria-disabled="true">Trying…<\/button>/,'not disabled, which would drop focus to the page');
+ let pressed=0;const button=(node:any):any=>!node||typeof node!=='object'?undefined:node.type==='button'?node:[node.props?.children].flat(Infinity).map(button).find(Boolean);
+ const press=(retrying:boolean)=>button(ReadFailure({native:false,detail:'x',retrying,onRetry:()=>{pressed++;}})).props.onClick();
+ press(true);assert.equal(pressed,0,'a press while trying does nothing');press(false);assert.equal(pressed,1);
+ assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes("{const refresh=refreshRef.current;if(!refresh){setPullSyncError('');return;}setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current){setRetrying(false);setPullSyncError('');}});}"),'the notice stays mounted under the focused button until the read answers');
  assert.doesNotMatch(view({native:false,retrying:false}),/<button/,'no action while a payment holds the wallet open');
 });
 
@@ -49,15 +53,15 @@ test('Home prints one notice for a failed read, wired to the one retry, and no s
  assert.ok(wallet.includes('{readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}'));
  assert.ok(wallet.includes("const readProblem=ready?[...new Set([startupError,refreshError,pullSyncError].filter(Boolean))].join(' '):'';"));
  assert.ok(wallet.includes('<WalletSyncStatus privateReady={synced} error={startupError||refreshError||pullSyncError||refreshBusy} retrying={retrying}/>'));
- assert.ok(wallet.includes("const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;setPullSyncError('');if(!refresh)return;setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current)setRetrying(false);});};"),'both hosts re-read where the browser did; where it reloads, native has no button and the header panel keeps the one Reconnect');
+ assert.ok(wallet.includes("const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;if(!refresh){setPullSyncError('');return;}setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current){setRetrying(false);setPullSyncError('');}});};"),'both hosts re-read where the browser did; where it reloads, native has no button and the header panel keeps the one Reconnect');
 });
 
 test('"Trying…" cannot stick: a reload never sets it, and a re-read sets it only when there is a read to await',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),retry=/const readRetry=([^\n]*)/.exec(wallet)?.[1]??'';
  const [reloadBranch,reread]=retry.split('):()=>');
  assert.doesNotMatch(reloadBranch??'',/setRetrying/,'a native host can reconnect without remounting this view, so nothing would clear it');
- assert.match(reread??'',/^\{const refresh=refreshRef\.current;setPullSyncError\(''\);if\(!refresh\)return;setRetrying\(true\);/);
- assert.match(reread??'',/\.finally\(\(\)=>\{if\(mounted\.current\)setRetrying\(false\);\}\)/);
+ assert.match(reread??'',/^\{const refresh=refreshRef\.current;if\(!refresh\)\{setPullSyncError\(''\);return;\}setRetrying\(true\);/);
+ assert.match(reread??'',/\.finally\(\(\)=>\{if\(mounted\.current\)\{setRetrying\(false\);/);
 });
 
 test('Activity says it is reading until history arrives, says quietly when a read failed or is paused, and only then is empty',async()=>{

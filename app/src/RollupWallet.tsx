@@ -688,7 +688,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  // Reconnect shuts the wallet down, so like the old balance-card retry it waits out a payment or exit in flight.
  useEffect(()=>{if(!viewActive)return;onConnection?.({problem:connectionProblem,busy:walletBusy,reconnect:()=>{if(!busyRef.current&&!handleBusy.current&&!actions.current?.busy)reload();}});return()=>onConnection?.(undefined);},[connectionProblem,walletBusy,viewActive,onConnection,reload]);
  const readProblem=ready?[...new Set([startupError,refreshError,pullSyncError].filter(Boolean))].join(' '):'';
- const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;setPullSyncError('');if(!refresh)return;setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current)setRetrying(false);});};
+ const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;if(!refresh){setPullSyncError('');return;}setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current){setRetrying(false);setPullSyncError('');}});};
  useEffect(()=>{invoiceTried.current=undefined;setInvoiceError('');setInvoice(keptInvoice);},[lnAmount]);
  // Typing settles before an invoice is made; a failed amount is not retried until it changes.
  useEffect(()=>{

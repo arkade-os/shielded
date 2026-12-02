@@ -11,8 +11,8 @@ export default function WalletSyncStatus({privateReady,error,retrying=false}:{pr
 export const READ_FAILED='Can’t reach the wallet’s servers',READ_BROWSER='Your balance and activity may be out of date. The wallet tries again when your connection comes back.',READ_NATIVE='Your balance and activity may be out of date. Shielded is retrying automatically.';
 /** Home's one notice for a failed read; without `onRetry` it has no action, as while a payment holds the wallet open. */
 export function ReadFailure({native,detail,retrying,onRetry}:{native:boolean;detail:string;retrying:boolean;onRetry?:()=>void}){
- return <section className="stock-warning" role="status"><strong>{READ_FAILED}</strong><span>{native?READ_NATIVE:READ_BROWSER}</span>
-  {onRetry&&<p><button type="button" className="stock-ghost stock-mini" disabled={retrying} onClick={onRetry}>{retrying?'Trying…':'Try again'}</button></p>}
+ return <section className="stock-warning" role="alert"><strong>{READ_FAILED}</strong><span>{native?READ_NATIVE:READ_BROWSER}</span>
+  {onRetry&&<p><button type="button" className="stock-ghost stock-mini" aria-disabled={retrying||undefined} onClick={()=>{if(!retrying)onRetry();}}>{retrying?'Trying…':'Try again'}</button></p>}
   <details><summary>Details</summary>{detail}</details></section>;
 }
 
