@@ -168,7 +168,7 @@ test('every tick hands the journal the wallet itself, on the native path as much
 });
 
 test('the pending banner offers to stop waiting only when a shielding past its grace waits, behind a confirm of its own, on either private path',()=>{
- const wallet=read('app/src/RollupWallet.tsx'),banner=/:nativePending&&<section className="stock-warning" role="status">([\s\S]*?)<\/section>\}/.exec(wallet)?.[1]??'';
+ const wallet=read('app/src/RollupWallet.tsx'),banner=/\{nativePending&&<section className="stock-warning" role="status">([\s\S]*?)<\/section>\}/.exec(wallet)?.[1]??'';
  assert.ok(banner.startsWith('<strong>Some payments aren’t confirmed yet</strong><span>The money they used stays set aside until the wallet can tell whether they went through. It checks about every minute.</span>'),banner.slice(0,200));
  assert.match(banner,/\{releasable>0&&\(confirmRelease\s*\?/,'no button that could do nothing, and the action asks before it releases');
  assert.ok(banner.includes('<p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button type="button" className="stock-ghost stock-mini" onClick={()=>setConfirmRelease(false)}>Keep waiting</button></p>'),'the confirm is its own block, its buttons in a row of their own');
@@ -195,10 +195,18 @@ test('a release says what changed for the money, in the wallet\'s words',()=>{
 
 test('a failed check says only that it failed, never the send path\'s "no payment was sent"',()=>{
  const wallet=read('app/src/RollupWallet.tsx');
- assert.ok(wallet.includes('{journalError?<section className="stock-warning" role="status"><span>The wallet can’t check its unconfirmed payments right now.</span>{!SEND_PATH_ONLY.test(journalError)&&<details><summary>Details</summary>{journalError}</details>}</section>\n   :nativePending&&<section className="stock-warning" role="status">'));
+ assert.ok(wallet.includes('{journalError&&<section className="stock-warning" role="status"><span>The wallet can’t check its unconfirmed payments.</span>{!SEND_PATH_ONLY.test(journalError)&&<details><summary>Details</summary>{journalError}</details>}</section>}\n   {nativePending&&<section className="stock-warning" role="status">'),'side by side: a failed check does not hide money the last good check found set aside');
+ assert.doesNotMatch(wallet,/right now/,'a damaged journal fails every time');
  assert.ok(wallet.includes('const SEND_PATH_ONLY=/no payment was sent/;'));
  for(const thrown of [read('src/native/mutations.ts').match(/'The native payment journal is unavailable; no payment was sent\.'/)?.[0],read('src/native/mutations.ts').match(/'The native payment journal is full; no payment was sent\.'/)?.[0]])assert.ok(thrown&&/no payment was sent/.test(thrown),'the journal still throws the send path\'s sentence these Details hide');
- assert.match(read('app/src/RollupWallet.tsx'),/\}catch\(error\)\{setJournalError\(errorText\(error\)\);\}\n \};/,'a release that throws lands in the same state');
+});
+
+test('a release that throws is not a failed check: it says so in the release note\'s place and leaves the check alone',()=>{
+ const wallet=read('app/src/RollupWallet.tsx'),handler=/const releaseReserved=\(\)=>\{([\s\S]*?)\n \};/.exec(wallet)?.[1]??'';
+ assert.match(handler,/\}catch\(error\)\{setReleaseError\(errorText\(error\)\);\}$/);
+ assert.doesNotMatch(handler,/setJournalError/);
+ assert.ok(wallet.includes('{releaseNote&&<section className="stock-warning" role="status"><span>{releaseNote}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseNote(\'\')}>Dismiss</button></p></section>}\n   {releaseError&&<section className="stock-warning" role="status"><span>Couldn’t stop waiting. Nothing changed.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseError(\'\')}>Dismiss</button></p>{!SEND_PATH_ONLY.test(releaseError)&&<details><summary>Details</summary>{releaseError}</details>}</section>}'));
+ assert.ok(wallet.includes("onClick={()=>{setReleaseNote('');setReleaseError('');setConfirmRelease(true);}}"),'a new attempt starts without the last one\'s line');
 });
 
 const PREFETCH_EFFECT=/useEffect\(\(\)=>\{\s*if\(!pool\)return;([\s\S]*?)\},\[([^\]]*)\]\);/;
