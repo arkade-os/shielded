@@ -80,6 +80,7 @@ const EXPECTED:[string,...string[]][]=[
  ['status-activity-reading','Reading your activity…'],
  ['status-activity-empty','No activity yet.'],
  ['status-activity-rows','Private payment · Alexandra Konstantinopoulou-Vanderbilt'],
+ ['status-activity-rows-long-amount','+1,234,567,890.12345678 LONGTICKER12 · Unverified','Arkade funding · Alexandra Konstantinopoulou-Vanderbilt'],
  ['status-activity-error','Retry'],
  ['status-balance-notice','and 2 more'],
  ['status-balance-notice-masked','Received •••'],

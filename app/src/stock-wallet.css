@@ -13,7 +13,7 @@
 @media(max-width:600px){.stock-shell{width:min(100% - 22px,880px);padding-top:18px}.stock-card{padding:18px}.stock-row,.stock-balance-side{grid-template-columns:1fr}.stock-actions{display:grid;grid-template-columns:1fr}.stock-actions button{width:100%}.stock-seal{width:96px}.stock-brand{font-size:26px}}
 .stock-history ul{display:grid;margin:0;padding:0;list-style:none}
 .stock-history li+li{border-top:1px solid var(--rule)}
-.stock-history summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);align-items:baseline;gap:2px 14px;padding:13px 2px;cursor:pointer;list-style:none}
+.stock-history summary{display:grid;grid-template-columns:minmax(0,1fr) fit-content(60%);align-items:baseline;gap:2px 14px;padding:13px 2px;cursor:pointer;list-style:none}
 .stock-history summary::-webkit-details-marker{display:none}
 .stock-history summary:focus-visible{outline:2px solid var(--or);outline-offset:2px}
 .stock-history summary b{font-family:'Geist Mono',ui-monospace,monospace;font-size:14px;font-weight:600;text-align:right;overflow-wrap:anywhere}

@@ -224,10 +224,10 @@ test('on phones every mini button, both Back controls and a text link offer a 44
  assert.ok(glass.includes('@media(max-width:600px){.stock-page button.stock-mini{min-height:44px}.stock-page .stock-card button.stock-textlink:not(.stock-max){padding-block:12.5px;margin-block:-12.5px}.stock-page .stock-security-subview button.stock-security-back{min-height:44px;margin-block:-6px}}')); assert.match(onboarding,/@media\(max-width:600px\) \{\r?\n \.wallet-onboarding-back \{padding-block:12\.5px;margin-top:-8\.5px;margin-bottom:25\.5px\}\r?\n\}\r?\n@media\(max-width:600px\) and \(max-height:720px\) \{\r?\n \.wallet-onboarding-back \{margin-bottom:11\.5px\}\r?\n\}/,'4 + 8.5 px each side makes 44; the margins give the 8.5 px back, below as well, against both bottom margins');
 });
 
-test('an activity row keeps its amount on one line beside a label of any length, and a recovery quote inside it stacks on phones',async()=>{
+test('an activity row gives its amount up to 60% of the row and its label the rest, and a recovery quote inside it stacks on phones',async()=>{
  const {readFileSync}=await import('node:fs');
  const stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
- assert.ok(stock.includes('.stock-history summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);'));
+ assert.ok(stock.includes('.stock-history summary{display:grid;grid-template-columns:minmax(0,1fr) fit-content(60%);'));
  assert.ok(stock.includes('.stock-kind{display:inline-flex;align-items:flex-start;')&&stock.includes('margin-top:5px;margin-top:calc(.5lh - 4px);'),'the dot stays on a wrapped label\'s first line, and on the 18 px line where lh is unknown');
  assert.ok(stock.includes('@media(max-width:600px){.stock-history dd:has(>.stock-copy),.stock-history dd:has(>.stock-address){grid-column:1/-1}.stock-history dl dl{grid-template-columns:minmax(0,1fr);gap:2px 0}'));
  assert.ok(glass.includes('.stock-page .stock-history .stock-address>dl{margin:0;padding:0;border:0;border-radius:0;background:none}'));
