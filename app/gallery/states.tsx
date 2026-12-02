@@ -18,7 +18,7 @@ import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
 import {NO_SWAP_LINE,lightningAddressQr,releaseLine,sendLimitLine} from '../src/rollup-client.ts';
-import {OFFLINE_TEXT,OPEN_RETRY_LINE,PAGE_BUSY_NOTICE,WALLET_EXISTS,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
+import {OFFLINE_TEXT,OPEN_RETRY_LINE,pageBusyText,WALLET_EXISTS,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
 import type {SheetState} from '../src/shielded-page.ts';
@@ -230,7 +230,7 @@ export const STATES:GalleryState[]=[
  {id:'status-soundbar-unknown-steps',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:3,error:T.deadline,unknown:true})} onDismiss={noop}/>}/>,play:[press('.stock-soundbar-toggle')]},
  {id:'status-soundbar-in-flight',group:'status',render:()=><Wallet overlay={<Soundbar item={soundbarItem({recovering:false,inFlight:true,recoveryLine:''})} onDismiss={noop}/>}/>},
  {id:'status-sync-syncing',group:'status',render:()=><Wallet home={<><Balance privateReady={false}/><Recent read={false}/></>}/>},
- {id:'status-sync-busy',group:'status',render:()=><Wallet home={<><Balance error={PAGE_BUSY_NOTICE}/><Recent error={PAGE_BUSY_NOTICE}/></>}/>},
+ {id:'status-sync-busy',group:'status',render:()=><Wallet home={<><Balance error={pageBusyText(30_000)}/><Recent error={pageBusyText(30_000)}/></>}/>},
  {id:'status-sync-error',group:'status',render:()=><Wallet below={<ReadFailure native={false} detail={OFFLINE_TEXT} retrying={false} onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT}/><Recent error={OFFLINE_TEXT}/></>}/>},
  {id:'status-sync-retrying',group:'status',render:()=><Wallet below={<ReadFailure native={false} detail={OFFLINE_TEXT} retrying onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT} retrying/><Recent error={OFFLINE_TEXT}/></>}/>},
  {id:'status-sync-error-native',group:'status',render:()=><Wallet header={<NativeTorHealth health={torReady} compact onToggleTor={noop} onReconnect={noop} problem={OFFLINE_TEXT}/>} below={<ReadFailure native detail={OFFLINE_TEXT} retrying={false} onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT}/><Recent error={OFFLINE_TEXT}/></>}/>},

@@ -135,7 +135,7 @@ test('a rate limit on one page reader pauses them all and resumes once after the
  },(_values,errors)=>seen.push({...errors}),{retry:true,delayMs:1});
  refresh.request();await flush();
  assert.deepEqual([balances,histories],[1,1],'each reader asked once');
- assert.equal(seen.at(-1)!.balance,page.PAGE_BUSY_NOTICE);assert.equal(refresh.waitingMs,page.PAGE_BUSY_MS);
+ assert.equal(seen.at(-1)!.balance,'Showing your saved balance. The wallet’s servers are busy; trying again within a minute.');assert.equal(refresh.waitingMs,page.PAGE_BUSY_MS);
  refresh.request();await flush();
  assert.deepEqual([balances,histories],[1,1],'the sibling read that succeeded did not lift the pause, and nothing fired inside it');
  t.mock.timers.tick(page.PAGE_BUSY_MS-1);await flush();
@@ -167,7 +167,7 @@ test('a refusal the native transport already recorded as a rate limit pauses the
  const refresh=page.pageRefresh({balance:async()=>{reads++;throw new Error('Failed to fetch UTXOs: ');}},(_values,errors)=>seen.push({...errors}),{retry:true,delayMs:1});
  refresh.request();await flush();
  assert.equal(reads,1);
- assert.equal(seen.at(-1)!.balance,page.PAGE_BUSY_NOTICE);assert.equal(refresh.waitingMs,45_000,'it waits out the Retry-After the transport recorded, not its own shorter floor');
+ assert.equal(seen.at(-1)!.balance,page.pageBusyText(45_000));assert.equal(refresh.waitingMs,45_000,'it waits out the Retry-After the transport recorded, not its own shorter floor');
  t.mock.timers.tick(45_000);await flush();assert.equal(reads,2);
  await refresh.close();
 });
@@ -179,7 +179,7 @@ test('a paced page read gives up inside one round rather than retrying a refusal
  refresh.request();await flush();
  for(let i=0;i<12;i++){t.mock.timers.tick(page.PAGE_BUSY_MAX_MS);await flush();}
  assert.equal(reads,page.PAGE_READ_ATTEMPTS);
- assert.equal(seen.at(-1)!.balance,page.PAGE_BUSY_NOTICE);
+ assert.equal(seen.at(-1)!.balance,'Showing your saved balance. The wallet’s servers are busy; trying again within 5 minutes.','the longest pause, named once');
  await refresh.close();
 });
 
@@ -230,8 +230,15 @@ test('a stored read cannot reset the pause a network refusal set',async t=>{
  await refresh.close();
 });
 
+test('the busy line names its bound once: within a minute, or the minutes rounded up',()=>{
+ const line=(ms:number)=>page.pageBusyText(ms).slice('Showing your saved balance. The wallet’s servers are busy; trying again '.length);
+ assert.deepEqual([30_000,60_000,60_001,150_000,300_000].map(line),['within a minute.','within a minute.','within 2 minutes.','within 3 minutes.','within 5 minutes.']);
+ for(const ms of [30_000,300_000])assert.ok(page.isPageBusy(page.pageBusyText(ms)));
+ assert.equal(page.isPageBusy('Showing your saved balance.'),false);
+});
+
 test('a busy wait and a real failure are reported apart, never as one classified string',()=>{
- const busy=page.PAGE_BUSY_NOTICE;
+ const busy=page.pageBusyText(40_000);
  assert.deepEqual(page.pageReadErrors({balance:busy,history:'History unavailable'}),{busy,error:'History unavailable'});
  assert.deepEqual(page.pageReadErrors({history:'History unavailable',balance:busy}),{busy,error:'History unavailable'});
  assert.deepEqual(page.pageReadErrors({balance:busy}),{busy,error:''});

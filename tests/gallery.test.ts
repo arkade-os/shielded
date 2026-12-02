@@ -81,7 +81,7 @@ const EXPECTED:[string,...string[]][]=[
  ['status-soundbar-unknown-steps','Submit to the pool','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'],
  ['status-soundbar-in-flight','Payments in progress','Your balance updates when they’re confirmed.'],
  ['status-sync-syncing','Syncing your private balance…'],
- ['status-sync-busy','Showing your saved balance. The wallet’s servers are busy; trying again shortly.','Activity loads when the wallet’s servers are free.'],
+ ['status-sync-busy','Showing your saved balance. The wallet’s servers are busy; trying again within a minute.','Activity loads when the wallet’s servers are free.'],
  ['status-sync-error','Can’t reach the wallet’s servers','Try again','Your balance may be out of date.','Activity couldn’t be loaded.'],
  ['status-sync-retrying','Trying…','Syncing your private balance…'],
  ['status-sync-error-native','Shielded is retrying automatically.','Tor connected · wallet data delayed'],

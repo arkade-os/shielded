@@ -4,7 +4,8 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import WalletSyncStatus from '../app/src/WalletSyncStatus.tsx';
-import {PAGE_BUSY_NOTICE} from '../app/src/shielded-page.ts';
+import {pageBusyText} from '../app/src/shielded-page.ts';
+const PAGE_BUSY_NOTICE=pageBusyText(30_000);
 
 test('the wallet does not stay in a sync state after its private account is ready',()=>{
  assert.equal(renderToStaticMarkup(createElement(WalletSyncStatus,{privateReady:true,arkReady:false,error:''})),'');
@@ -20,9 +21,9 @@ test('the card says syncing beside a working dot, and a failed read beside a sta
 });
 
 test('a rate limit reads as the saved balance and a busy service, beside the stale dot',()=>{
- assert.equal(PAGE_BUSY_NOTICE,'Showing your saved balance. The wallet’s servers are busy; trying again shortly.','the card does not count the wait down, so it names no number');
+ assert.equal(PAGE_BUSY_NOTICE,'Showing your saved balance. The wallet’s servers are busy; trying again within a minute.','a bound written once, not a countdown');
  const markup=renderToStaticMarkup(createElement(WalletSyncStatus,{privateReady:true,error:PAGE_BUSY_NOTICE}));
- assert.match(markup,/<span class="stock-balance-state is-stale">Showing your saved balance\. The wallet’s servers are busy; trying again shortly\.<\/span>/);
+ assert.match(markup,/<span class="stock-balance-state is-stale">Showing your saved balance\. The wallet’s servers are busy; trying again within a minute\.<\/span>/);
  assert.doesNotMatch(markup,/<button/);
 });
 
