@@ -1322,14 +1322,14 @@ let directOrigins=0;
 /** A funded wallet on a real default-mode poolApiOf: `post` answers each attempt at POST /spends (undefined: its answer is lost), `read` each GET of that id. */
 async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response|Promise<Response>,mode?:'native'|'sealed'){
  const wallet=await open();clearTimeout((wallet as any).timer);
- const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,ids:new Set<string>(),read:new Set<string>(),down:false,ahead:false,signWith:(()=>Response.json({})) as (sign:number)=>Response|undefined,body:undefined as EpochSpendBody|undefined};
+ const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,ids:new Set<string>(),read:new Set<string>(),down:false,ahead:false,statusDown:false,signWith:(()=>Response.json({})) as (sign:number)=>Response|undefined,body:undefined as EpochSpendBody|undefined};
  const land=()=>{pool.land('spend',[fromBody(seen.body!)]);return pool.records.at(-1)!.txid!;};
  const raw=(async(url:string,init?:RequestInit)=>{
   const {pathname,search}=new URL(url),path=pathname.replace('/api/rollup','');
   if(path==='/spends'){seen.body=JSON.parse(String(init!.body));seen.ids.add(seen.body!.id);const answer=await post(++seen.posts);seen.postedAt=Date.now();if(!answer)throw new TypeError('Failed to fetch');return answer;}
   if(path.endsWith('/sign')){const answer=seen.signWith(++seen.signs);if(!answer)throw new TypeError('Failed to fetch');return answer;}
   if(path===`/spends/${seen.body?.id}`){seen.read.add(seen.body!.id);return read(++seen.reads,land);}
-  if(seen.down&&path.startsWith('/batches'))throw new TypeError('Failed to fetch');
+  if(seen.down&&path.startsWith('/batches')||seen.statusDown&&path==='/status')throw new TypeError('Failed to fetch');
   if(seen.ahead&&path==='/status'){const status=await (await up(path)).json();status.pool.batches+=5;return Response.json(status);}
   return up(path+search);
  }) as typeof fetch;
@@ -1421,6 +1421,17 @@ test('a 404 past the grace stays pending while the account cannot settle the spe
    assert.deepEqual([handle.status,wallet.inFlight.size],['pending',1],cause);
   }finally{t.mock.timers.reset();await wallet.dispose();}
  }
+});
+
+test('a 404 past the grace whose status refresh fails reads pending, though the last status read is recent and at the count of the account',async t=>{
+ const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),unknownSpend);
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
+  await until(()=>seen.posts>0&&Date.now()-seen.postedAt>=NATIVE_GRACE_MS-10_000,NATIVE_GRACE_MS);
+  await (wallet as any).refreshPoolStatus();assert.equal(wallet.pool.status.pool?.batches,wallet.account.batchCount);seen.statusDown=true;
+  await until(()=>Date.now()-seen.postedAt>NATIVE_GRACE_MS+30_000||handle.status!=='pending',NATIVE_GRACE_MS);
+  assert.deepEqual([handle.status,wallet.inFlight.size],['pending',1]);
+ }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
 test('a 404 past the grace for a deposit whose signature was offered stays pending, and its coin stays reserved',async t=>{
