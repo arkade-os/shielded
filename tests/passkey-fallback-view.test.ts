@@ -94,7 +94,7 @@ test('a locked browser wallet opens on the unlock screen with a way out',async()
  onboarding({unlock},['Unlock with passkey']);assert.equal(unlocked,1);
  assert.doesNotMatch(onboarding({unlock,passkey:{onCreate:()=>{},onRestore:()=>{}}}),/Use a passkey instead|Create with a passkey|Restore with a passkey/,'no second wallet beside a locked one');
  const confirm=onboarding({unlock},['Use recovery phrase instead']);
- assert.ok(confirm.includes('This replaces the locked wallet on this device. Your funds are safe if this is its recovery phrase.'));
+ assert.ok(confirm.includes('This replaces the locked wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning payments still in progress on this device may need the old data.'));
  assert.doesNotMatch(confirm,/<textarea/);assert.equal(chosen,0);
  const restore=onboarding({unlock},['Use recovery phrase instead','Enter recovery phrase']);
  assert.match(restore,/<textarea[^>]*placeholder="Enter your recovery phrase"/);assert.match(restore,/>Restore wallet<\/button>/);assert.equal(chosen,1);

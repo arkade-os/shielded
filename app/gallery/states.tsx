@@ -18,7 +18,7 @@ import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
 import {NO_SWAP_LINE,lightningAddressQr,releaseLine,sendLimitLine} from '../src/rollup-client.ts';
-import {OFFLINE_TEXT,PAGE_BUSY_NOTICE,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
+import {OFFLINE_TEXT,OPEN_RETRY_LINE,PAGE_BUSY_NOTICE,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
 import type {StepState} from '../../src/shielded/handle.ts';
@@ -129,7 +129,7 @@ const onboarding=(props:Partial<Parameters<typeof WalletOnboarding>[0]>={})=><di
 const native=(props:Partial<Parameters<typeof WalletOnboarding>[0]>={})=>onboarding({transport:'tor',torHealth:torReady,onToggleTor:noop,...props});
 const passkey={onCreate:noop,onRestore:noop};
 const showPhrase=(o:{error?:string;phase?:string})=>earlyPhraseOffered({secret:'held',restoring:false,error:'',phase:'ready',...o})?noop:undefined;
-const opening=(phase:string,pool='ready')=>onboarding({setup:false,opening:true,busy:true,phase,onShowPhrase:showPhrase({phase:pool})});
+const opening=(phase:string,pool='ready',o:Partial<Parameters<typeof WalletOnboarding>[0]>={})=>onboarding({setup:false,opening:true,busy:true,phase,onShowPhrase:showPhrase({phase:pool,error:o.error}),...o});
 
 const menu=(o:Partial<Parameters<typeof WalletSecurityMenu>[0]>={})=><WalletSecurityMenu canReveal unsaved settled ready contacts={2} native={false} canClear onOpen={noop} onAbout={noop} {...o}/>;
 const settings=(view:Parameters<typeof WalletSettings>[0]['view'],children?:ReactNode,o:Partial<Parameters<typeof WalletSecurityMenu>[0]>={})=><Wallet overlay={<WalletSettings view={view} onBack={noop} onClose={noop} menu={menu(o)}>{children}</WalletSettings>}/>;
@@ -167,7 +167,8 @@ export const STATES:GalleryState[]=[
  {id:'onboarding-opening-retrying',group:'first-run',render:()=>opening(walletSyncProgressLabel({stage:'waiting',request:'history',attempt:2,retryInMs:8000}))},
  {id:'onboarding-opening-verifying',group:'first-run',render:()=>opening(walletSyncProgressLabel({stage:'verifying',through:480}))},
  {id:'onboarding-opening-pool-starting',group:'first-run',render:()=>opening(poolWaitLine('starting')!,'starting')},
- {id:'onboarding-opening-pool-stopped',group:'first-run',render:()=>opening(poolWaitLine('blocked')!,'blocked')},
+ {id:'onboarding-opening-pool-stopped',group:'first-run',render:()=>opening(poolWaitLine('blocked')!,'blocked',{stalled:true})},
+ {id:'onboarding-opening-retry-failed',group:'first-run',render:()=>opening(OPEN_RETRY_LINE,'ready',{stalled:true,error:T.noAnswer})},
  {id:'onboarding-startup-error',group:'first-run',render:()=>onboarding({setup:false,phase:T.couldNotOpen,error:OFFLINE_TEXT,onShowPhrase:showPhrase({error:OFFLINE_TEXT})})},
  {id:'onboarding-startup-error-phrase',group:'first-run',render:()=>onboarding({setup:false,phase:T.couldNotOpen,error:OFFLINE_TEXT,onShowPhrase:showPhrase({error:OFFLINE_TEXT}),children:<div className="stock-page stock-phrase-host"><WalletSettings view="phrase" title={T.phrase} returnTo="[data-show-phrase]" onClose={noop}>{panel()}</WalletSettings></div>})},
  {id:'onboarding-confirm-passkey',group:'first-run',render:()=>onboarding({passkey,confirm:{onConfirm:noop,onStartOver:noop}})},

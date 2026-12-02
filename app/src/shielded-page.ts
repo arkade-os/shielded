@@ -295,7 +295,9 @@ export async function readUntilReady<T extends {phase?:string}>(read:()=>Promise
   if(signal.aborted||o.stopped?.())return;
  }
 }
-export const poolWaitLine=(phase?:string)=>phase===undefined||phase==='ready'?undefined:phase==='blocked'?'The pool is stopped. Your wallet opens when it is back.':'The pool is starting. Your wallet opens when it is ready.';
+export const poolWaitLine=(phase?:string)=>phase===undefined||phase==='ready'?undefined:phase==='blocked'?'The pool is stopped, so your wallet can’t open yet. It checks every 5 seconds and opens when the pool is back.':'The pool is starting. Your wallet opens when it is ready.';
+// retryPageRead's ladder: 5 s doubling to a 60 s cap, plus up to 25% jitter.
+export const OPEN_RETRY_LINE='Can’t reach the wallet’s servers. The wallet keeps trying, at most about a minute apart.';
 /** A stored wallet that cannot open yet: a startup error, or a pool that answers but is not ready while readUntilReady waits for it. */
 export const earlyPhraseOffered=(o:{secret:string;restoring:boolean;error:string;phase?:string})=>!!o.secret&&!o.restoring&&(!!o.error||(o.phase!==undefined&&o.phase!=='ready'));
 export const passkeyUserName=(at:number)=>`Shielded wallet · ${new Date(at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}`;

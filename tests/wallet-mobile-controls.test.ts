@@ -188,7 +188,7 @@ test('Send To and the restore phrase field are tied to the errors about them',as
  assert.ok(wallet.includes(`spellCheck={false} aria-invalid={!!(codeError||recipientError)||undefined} aria-describedby={[codeError&&'stock-to-error',recipientError&&'stock-recipient-error'].filter(Boolean).join(' ')||undefined}/>`));
  assert.ok(wallet.includes('{codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}'));
  assert.ok(wallet.includes('{recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}'));
- assert.ok(onboarding.includes('{error&&<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>}'));
+ assert.ok(onboarding.includes('{error&&(opening&&stalled?<details className="wallet-onboarding-options"><summary>Details</summary>{error}</details>:<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>)}'),'a stalled opening has no form for the id to describe');
  assert.ok(onboarding.includes('aria-invalid={!!error||undefined} aria-describedby={`${restoreId} ${error?`${errorId} ${warningId}`:warningId}`}'));
 });
 
