@@ -22,7 +22,7 @@ import {epochTransferBody,type EpochSpendBody} from '../src/shielded/epoch-pool.
 import type {SubmitMember} from '../src/shielded/submit.ts';
 import {poolApiOf,rejected,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
-import {historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
+import {failedSend,historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
 import {lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
@@ -2197,22 +2197,34 @@ test('a fee refresh waiting for an older heartbeat rejects when the wallet close
 });
 
 test('once a payment exists, only the wallet\'s own released verdict reads as not sent',async t=>{
+ let last:unknown;
  const outcome=async(api:(pool:ReturnType<typeof epochPool>)=>PoolApi,drive?:(settled:Promise<unknown>)=>Promise<void>)=>{
   const wallet=await open(),pool=await fundPrivate(wallet,[{amount:500n}]);clearTimeout((wallet as any).timer);
   wallet.api=api(pool);if(drive)t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
   try{
    const handle=await wallet.pay(recipient.address,100n),settled=handle.settled().then(()=>undefined,(error:unknown)=>error);
    await drive?.(settled);
-   const error=await settled;assert.ok(error,'the payment failed');
+   const error=await settled;assert.ok(error,'the payment failed');last=error;
    return {unknown:outcomeUnknown(error,true),message:(error as Error).message};
   }finally{t.mock.timers.reset();await wallet.dispose();}
  };
- const included=await outcome(pool=>(async(path:string,body?:unknown)=>path==='/spends'?{}:path.startsWith('/spends/')?{status:'included',batch:1}:(()=>{throw new Error('The pool did not answer (network error).');})()) as PoolApi);
- assert.deepEqual(included,{unknown:true,message:'The pool did not answer (network error).'},'it landed, then the sync failed: may be in');
+ {
+  const wallet=await open(),pool=await fundPrivate(wallet,[{amount:500n}]);clearTimeout((wallet as any).timer);let down=true;
+  wallet.api=(async(path:string,body?:unknown)=>path==='/spends'?{}:path.startsWith('/spends/')?{status:'included',batch:1}:down?(()=>{throw new Error('The pool did not answer (network error).');})():pool.api(path,body as never)) as PoolApi;
+  try{
+   const handle=await wallet.pay(recipient.address,100n);
+   assert.ok(await handle.settled(),'it landed, then the sync failed: sent');await flush();
+   assert.ok(wallet.inFlight.size>0,'its notes stay reserved until a sync succeeds');
+   down=false;await wallet.sync();await flush();assert.equal(wallet.inFlight.size,0,'and that sync frees them');
+  }finally{await wallet.dispose();}
+ }
  const refused=await outcome(pool=>(async(path:string,body?:unknown)=>path==='/spends'?(()=>{throw Object.assign(new Error('stale-anchor'),{status:400,code:'stale-anchor'});})():pool.api(path,body as never)) as PoolApi);
  assert.deepEqual(refused,{unknown:false,message:'stale-anchor'},'refused before admission twice, and released: not sent');
- const late=await outcome(()=>(async(path:string)=>path==='/spends'?{}:{status:'pending'}) as PoolApi,async settled=>{let done=false;void settled.then(()=>{done=true;});for(let i=0;i<400&&!done;i++){await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(60_000);}});
- assert.deepEqual(late,{unknown:true,message:'The spend did not settle in time; the pool may still include it.'},'pending at its deadline: may be in');
+ const late=await outcome(()=>(async(path:string)=>path==='/spends'?{}:{status:'pending'}) as PoolApi,async settled=>{let done=false;void settled.then(()=>{done=true;});const began=performance.now();for(let i=0;!done&&(i<400||performance.now()-began<30_000);i++){await setImmediate();t.mock.timers.tick(60_000);}});
+ const deadline='The pool has not confirmed this yet. It may still go through: check Activity before you try again.';
+ assert.deepEqual(late,{unknown:true,message:deadline},'pending at its deadline: may be in');
+ assert.equal(rejected(last,'outcome-unknown'),true,'coded, so the page can tell it from a failure');
+ assert.deepEqual(failedSend(last,true),{unknown:true,error:deadline,own:true},'the Send sheet shows Not confirmed yet in the wallet\'s own words');
  const quotes=pageQuotes(()=>{}),before=await quotes.send({wallet:{},revision:0,key:'k'},{} as never).then(()=>undefined,(error:unknown)=>error);
  assert.equal(outcomeUnknown(before,false),false,'nothing exists before the handle: not sent');
 });

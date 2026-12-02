@@ -187,7 +187,7 @@ test('Not sent needs proof: after the handle only a released verdict says nothin
  assert.equal(outcomeUnknown(new Error('outer',{cause:new Error('middle',{cause:released(true,new Error('stale-anchor'))})}),true),false,'rule 4: a released verdict two causes deep proves it');
  assert.equal(outcomeUnknown(released(true,released(false,new Error('x'))),true),true,'an unreleased verdict beats a released one');
  assert.equal(outcomeUnknown(new Error('settle timeout'),true),true,'rule 4: the SDK settle timeout once the payment exists');
- assert.equal(outcomeUnknown(new Error('The spend did not settle in time; the pool may still include it.'),true),true);
+ assert.equal(outcomeUnknown(new Error('The pool did not answer (network error).'),true),true);
  assert.equal(outcomeUnknown(new Error('The payment changed. Review its route again.'),false),false,'before the handle a plain failure is not sent');
  assert.deepEqual(failedSend(new Error('lost',{cause:Object.assign(new Error('x'),{code:'outcome-unknown'})}),true),{unknown:true,error:'lost',own:true},'the wallet\'s own may-still-go-through message, marked as such');
  assert.deepEqual(failedSend(new Error('settle timeout'),true),{unknown:true,error:'settle timeout'});
