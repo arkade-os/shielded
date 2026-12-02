@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {Children,createElement,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import WalletSettings from '../app/src/WalletSettings.tsx';
+import {earlyPhraseOffered} from '../app/src/shielded-page.ts';
 import {WalletBackupCard,WalletPhrase,WalletPhraseCheck,WalletPhrasePanel,WalletSecurityMenu,checkPositions,wordBackupOffered,wrongAnswers} from '../app/src/WalletSecurityMenu.tsx';
 
 const PHRASE='abandon ability able about above absent absorb abstract absurd abuse access accident';
@@ -142,13 +143,13 @@ test('the 24-word backup sits under the same cover, Hide, copy and check rules',
  assert.ok(wallet.includes("useEffect(()=>{if(securityView!=='phrase')setWordBackup(false);},[securityView]);"));
 });
 
-test('before the wallet opens, the phrase sits in a dialog of its own, offered only after a startup error',()=>{
+test('before the wallet opens, the phrase sits in a dialog of its own, offered only when the wallet cannot open',()=>{
  const html=renderToStaticMarkup(createElement(WalletSettings,{view:'phrase',title:'Recovery phrase',onClose:()=>{}},createElement(WalletPhrasePanel,{words:12,secret:true,reveal:false,phrase:PHRASE,error:'',created:0,onReveal:()=>{},onHide:()=>{}})));
  assert.match(html,/<h2 id="stock-settings-title">Recovery phrase<\/h2><button type="button" class="icon-button" aria-label="Close">/);
  assert.doesNotMatch(html,/← Back|<h3/,'nothing to go back to');
  assert.match(html,/>Reveal recovery phrase</);assert.doesNotMatch(html,/<ol/);
  const wallet=page();
- assert.ok(wallet.includes('onShowPhrase={secret&&(startupError||startupFailure)&&!restoring.current?()=>{phraseEarly.current=true;openSettings(\'phrase\');}:undefined}'));
+ assert.ok(wallet.includes('onShowPhrase={earlyPhraseOffered({secret,restoring:restoring.current,error:startupError||startupFailure,phase:pool?.phase})?()=>{phraseEarly.current=true;openSettings(\'phrase\');}:undefined}'));
  assert.ok(wallet.includes("{settingsOpen&&securityView==='phrase'&&viewActive&&!suspended&&!hidden&&<div className=\"stock-page stock-phrase-host\"><WalletSettings view=\"phrase\" title=\"Recovery phrase\" returnTo=\"[data-show-phrase]\" onClose={closeSettings}>{phrasePanel()}</WalletSettings></div>}"),'the same panel, no check, closed by the same path');
  assert.ok(wallet.includes("{securityView==='phrase'&&phrasePanel(backedUp?undefined:phraseSaved)}"));
 });
@@ -175,4 +176,16 @@ test('closing the early dialog returns focus to Show recovery phrase even when t
  assert.ok(sheet.includes('(previous&&previous!==document.body&&previous.isConnected?previous:gear)?.focus();'));
  assert.ok(page().includes('<WalletSettings view="phrase" title="Recovery phrase" returnTo="[data-show-phrase]" onClose={closeSettings}>'));
  assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('<button className="wallet-onboarding-text" type="button" data-show-phrase="" onClick={onShowPhrase}>Show recovery phrase</button>'));
+});
+
+test('the phrase is reachable whenever a stored wallet cannot open: an error, or a pool that answers but is not ready',()=>{
+ const base={secret:'ab',restoring:false,error:'',phase:undefined as string|undefined};
+ for(const phase of ['starting','blocked','keys','funding','genesis'])assert.equal(earlyPhraseOffered({...base,phase}),true,phase);
+ assert.equal(earlyPhraseOffered({...base,error:'The pool did not answer (502).'}),true,'startup error');
+ assert.equal(earlyPhraseOffered({...base,error:'terminal',phase:'ready'}),true,'terminal failure');
+ assert.equal(earlyPhraseOffered({...base,phase:'ready'}),false,'ready: the wallet is opening normally');
+ assert.equal(earlyPhraseOffered(base),false,'no answer yet: a healthy start');
+ assert.equal(earlyPhraseOffered({...base,secret:'',phase:'blocked'}),false,'no secret');
+ assert.equal(earlyPhraseOffered({...base,restoring:true,phase:'blocked'}),false,'restoring');
+ assert.ok(page().includes('onShowPhrase={earlyPhraseOffered({secret,restoring:restoring.current,error:startupError||startupFailure,phase:pool?.phase})?()=>{phraseEarly.current=true;openSettings(\'phrase\');}:undefined}'));
 });
