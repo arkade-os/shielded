@@ -93,3 +93,10 @@ test('nothing to renew is a dismissible note in the wallet\'s words, not a red l
  assert.ok(wallet.includes('if(!txid&&mounted.current&&!restoring.current)setRenewNote(true);'));
  assert.doesNotMatch(wallet,/Nothing needed renewing/);
 });
+
+test('a user reads "on-chain" with one spelling, hyphenated, everywhere in the app',async()=>{
+ const {readdirSync}=await import('node:fs');
+ const prose=/\b[Oo]nchain [a-z]|[a-z] onchain\b/;
+ const found=readdirSync(new URL('../app/src/',import.meta.url)).filter(name=>/\.tsx?$/.test(name)).filter(name=>prose.test(readFileSync(new URL(`../app/src/${name}`,import.meta.url),'utf8')));
+ assert.deepEqual(found,[]);
+});

@@ -248,7 +248,7 @@ export const STATES:GalleryState[]=[
  {id:'status-passkey-fallback-windows',group:'status',render:()=>onboarding({passkey,children:<PasskeyFallbackSheet platform="browser" windowsWarning passkeyName={passkeyUserName(AT)} busy={false} onContinue={noop} onCancel={noop}/>})},
  {id:'status-passkey-fallback-android',group:'status',render:()=>native({passkey,children:<PasskeyFallbackSheet platform="android" windowsWarning={false} passkeyName={passkeyUserName(AT)} busy={false} onContinue={noop} onCancel={noop}/>})},
  {id:'status-lightning-recovery',group:'status',render:()=>recovery},
- {id:'status-lightning-recovery-quote',group:'status',render:()=>recovery,play:[press('button','Check onchain recovery')]},
+ {id:'status-lightning-recovery-quote',group:'status',render:()=>recovery,play:[press('button','Check on-chain recovery')]},
  {id:'status-pending',group:'status',render:()=><Wallet warnings={pending(<p><button type="button" className="stock-ghost stock-mini">{T.stopWaiting}</button></p>)}/>},
  {id:'status-pending-confirm',group:'status',render:()=><Wallet warnings={pending(<><span>{T.stopConfirm}</span><p><button type="button" className="stock-ghost stock-mini">{T.stopWaiting}</button><button type="button" className="stock-ghost stock-mini">{T.keepWaiting}</button></p></>)}/>},
  {id:'status-pending-released',group:'status',render:()=><Wallet warnings={released(releaseLine({released:1,payments:0,waiting:0}))}/>},
