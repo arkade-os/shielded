@@ -17,7 +17,6 @@ export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:s
  }catch{}
  return typed.trim();
 }
-// About three lines on a phone: a payee's longer memo would push Edit and Send below the fold.
 export const MEMO_FOLD=96;
 export const LINK_LINE='Anyone with this link can claim it until it is claimed; you can take it back before then.';
 export type LinkChoice={amount:string;key:string};

@@ -377,7 +377,7 @@ test('an expired review drops its Valid until row; the caution already says it e
  assert.deepEqual(rows(view({review,expired:'This quote expired. Review again for a new one.'})),['You send','To','Fee','Total','Route']);
 });
 
-test('a memo past MEMO_FOLD folds into a native disclosure clamped to three lines; a shorter one renders as before',()=>{
+test('a memo past MEMO_FOLD, about three lines on a phone, folds into a native disclosure clamped to three lines; a shorter one renders as before',()=>{
  const memoOf=(memo:string)=>view({review:{...paymentReview(quote({railId:'lightning'}),{to:ADDRESS}),memo}});
  assert.equal(MEMO_FOLD,96);
  const fits='m'.repeat(MEMO_FOLD),long='m'.repeat(MEMO_FOLD+1);
