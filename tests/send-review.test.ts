@@ -11,7 +11,7 @@ import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
 import {SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
 import type {ShieldedWallet} from '../src/shielded/wallet.ts';
-import {LINK_LINE,LinkReview,MEMO_FOLD,SendResult,SendReview,keptLinkReview,resultTakesPanel,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
+import {LINK_LINE,LinkReview,MEMO_FOLD,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
 import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pageQuotes,pageRefresh,pageSheet,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
@@ -198,7 +198,7 @@ test('the result shows only while Send stays open on this payment, and every way
  const wallet=page();
  assert.ok(wallet.includes('catch(error){owner.fail(error);failed?.(error);return false;}'),'the same failure the sheet shows');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
- assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
+ assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
  assert.match(wallet,/let started=false,owns=false;const dest=to\.trim\(\);void run\(/);
  assert.match(wallet,/const handle=await quotes\.send\([^;]*\);started=true;/,'started from the moment quotes.send returned');
  assert.ok(wallet.includes('sendShown.current=sendVisible;draft.current={to,amount,assetId,withSats};useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);useEffect(()=>{setLinkReview(undefined);},[wallet]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);'));
@@ -424,7 +424,17 @@ test('a settling payment takes the Send panel only while Send shows, it still ow
  const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
  assert.ok(submit.includes('return;const from=draft.current;let started=false,owns=false;'),'the draft is captured in submit before the send');
  assert.ok(submit.includes('error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}'),'the failure goes through it');
- assert.ok(submit.includes(',()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'the success is decided through it at settle, before run clears the amount');
+ assert.ok(submit.includes(',()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'the success is decided through it at settle, and the callback refuses the amount reset exactly when the draft changed');
  assert.ok(wallet.includes('draft.current={to,amount,assetId,withSats};'),'written during render, like sendShown');
- assert.ok(wallet.includes("await handle.settled({timeoutMs:30*60_000}).finally(()=>{handleBusy.current=false;});\r\n   settled?.();\r\n   if(mounted.current&&!restoring.current)setAmount('');".replace(/\r\n/g,wallet.includes('\r\n')?'\r\n':'\n')),'run calls back before its own amount reset');
+ assert.ok(wallet.includes("await handle.settled({timeoutMs:30*60_000}).finally(()=>{handleBusy.current=false;});\r\n   const kept=settled?.()===false;\r\n   if(!kept&&mounted.current&&!restoring.current)setAmount('');".replace(/\r\n/g,wallet.includes('\r\n')?'\r\n':'\n')),'run calls back before its own amount reset, and clears only when the callback did not refuse');
+ assert.ok(wallet.includes('settled?:()=>boolean|void'),'callers without a settle callback clear as today');
+});
+
+test('the draft comparison stands alone: the same four fields are the same draft, any edit is another',()=>{
+ const sent={to:'shrol21abc',amount:'1000',assetId:'',withSats:''};
+ assert.equal(sameDraft(sent,{...sent}),true);
+ assert.equal(sameDraft(sent,{...sent,amount:'1000'}),true,'the same text typed back');
+ for(const change of [{to:'shrol21xyz'},{amount:''},{amount:'2000'},{assetId:'ee'.repeat(34)},{withSats:'500'}])assert.equal(sameDraft(sent,{...sent,...change}),false,JSON.stringify(change));
+ const source=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8');
+ assert.ok(source.includes('resultTakesPanel=(shown:boolean,owner:unknown,payment:unknown,sent:SendDraft,now:SendDraft)=>shown&&owner===payment&&sameDraft(sent,now);'),'the panel rule uses it');
 });

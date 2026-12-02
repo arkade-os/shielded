@@ -21,7 +21,8 @@ export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:s
 export const MEMO_FOLD=96;
 export const LINK_LINE='Anyone with this link can claim it until it is claimed; you can take it back before then.';
 export type SendDraft={to:string;amount:string;assetId:string;withSats:string};
-export const resultTakesPanel=(shown:boolean,owner:unknown,payment:unknown,sent:SendDraft,now:SendDraft)=>shown&&owner===payment&&sent.to===now.to&&sent.amount===now.amount&&sent.assetId===now.assetId&&sent.withSats===now.withSats;
+export const sameDraft=(a:SendDraft,b:SendDraft)=>a.to===b.to&&a.amount===b.amount&&a.assetId===b.assetId&&a.withSats===b.withSats;
+export const resultTakesPanel=(shown:boolean,owner:unknown,payment:unknown,sent:SendDraft,now:SendDraft)=>shown&&owner===payment&&sameDraft(sent,now);
 export type LinkChoice={amount:string;key:string};
 /** A link review lives only while the form still yields the amount it opened for, text and atomic value alike, so it never reopens without a new press. */
 export const keptLinkReview=<T extends LinkChoice>(review:T|undefined,now:LinkChoice|undefined):T|undefined=>review&&now&&review.amount===now.amount&&review.key===now.key?review:undefined;
