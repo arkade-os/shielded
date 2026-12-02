@@ -484,6 +484,17 @@ test('a shielded handle that fails on a paused deposit shows the page\'s words o
  }
 });
 
+test('the run\'s verdict stays on the sheet when the handle\'s own watcher reports again, and without one the sheet carries none',()=>{
+ const states:any[]=[];let update:(state:any)=>void=()=>{};
+ const handle={subscribe:(fn:typeof update)=>{update=fn;fn({status:'pending'});return()=>{};}} as never;
+ const owner=pageSheet(s=>states.push(s)).watch(handle,'Sending');
+ owner.fail(new Error('Not a shielded address.'),false);
+ assert.equal(states.at(-1).unknown,false);assert.equal(states.at(-1).error,'Not a shielded address.');
+ update({status:'failed',error:'late'});assert.equal(states.at(-1).unknown,false,'a later watcher state keeps the proof');
+ const other:any[]=[];pageSheet(s=>other.push(s)).begin('Renewing your coins').fail(new Error('x'));
+ assert.equal('unknown' in other.at(-1),false,'no proof, no verdict');
+});
+
 test('a plain failed handle retains its string error when the page catches settlement',async()=>{
  const release=deferred();const states:unknown[]=[];
  const handle=makeHandle('plain',async emit=>{emit({status:'sent'});await release.promise;throw 'pool refused';});

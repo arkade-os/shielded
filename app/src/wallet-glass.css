@@ -232,6 +232,7 @@
 .stock-page .stock-soundbar .stock-eq i:nth-child(2),.stock-page .stock-soundbar .stock-eq i:nth-child(4){opacity:.6}
 .stock-page .stock-soundbar.is-done{--soundbar-accent:var(--vert);border-color:rgba(31,107,82,.28)}
 .stock-page .stock-soundbar.is-failed{--soundbar-accent:var(--gules);border-color:rgba(143,29,58,.3)}
+.stock-page .stock-soundbar.is-unknown{--soundbar-accent:var(--or);border-color:rgba(184,134,43,.32)}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.stock-page .stock-soundbar{background:#faf7f0}}
 @media(prefers-reduced-motion:reduce){.stock-page .stock-soundbar .stock-eq i,.stock-page .stock-soundbar .stock-steps li.active i,.stock-page .stock-soundbar-track span{animation:none}}
 .stock-page .stock-scan{background:#0d2a43}
@@ -264,10 +265,12 @@
  .stock-page .stock-sheet-status{display:flex;align-items:center;gap:7px;min-width:0;padding:2px 7px 9px;color:var(--slate);font-size:12px;line-height:1.3}
  .stock-page .stock-sheet-status>span:nth-child(2){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .stock-page .stock-sheet-status-dot.is-failed+span{white-space:normal;overflow:visible}
+ .stock-page .stock-sheet-status-dot.is-unknown+span{white-space:normal;overflow:visible}
  .stock-page .stock-sheet-status b{color:var(--navy);font-weight:600}
  .stock-page .stock-sheet-status-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--teal)}
  .stock-page .stock-sheet-status-dot.is-done{background:var(--vert)}
  .stock-page .stock-sheet-status-dot.is-failed{background:var(--gules)}
+ .stock-page .stock-sheet-status-dot.is-unknown{background:var(--or)}
  .stock-page .stock-sheet-status button{flex:none;padding:0 4px;border:0;background:none;color:var(--slate);box-shadow:none;font-size:18px;line-height:1}
  .stock-page .stock-history{padding:0 2px}
  .stock-page .stock-recovery{padding:18px 19px}

@@ -196,7 +196,7 @@ test('Not sent needs proof: after the handle only a released verdict says nothin
 
 test('the result shows only while Send stays open on this payment, and every way out leaves it',()=>{
  const wallet=page();
- assert.ok(wallet.includes('catch(error){owner.fail(error);failed?.(error);return false;}'),'the same failure the sheet shows');
+ assert.ok(wallet.includes('catch(error){owner.fail(error,outcomeUnknown(error,!!handle));failed?.(error);return false;}'),'the same failure the sheet shows, with the same verdict');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
  assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
  assert.match(wallet,/let started=false,owns=false;const dest=to\.trim\(\);void run\(/);
@@ -207,8 +207,8 @@ test('the result shows only while Send stays open on this payment, and every way
  assert.ok(wallet.includes(":<>{sent?.result?<SendResult review={sent.review} {...sent.result} onDone={()=>{setSent(undefined);if(docked)setSheetOpen(false);else selectTab('home');}} onAnother={()=>{flushSync(()=>{setSent(undefined);setTo('');setAmount('');setAssetId('');setWithSats('');});recipientNode.current?.focus();}} onBack={()=>{flushSync(()=>setSent(undefined));amountNode.current?.focus();}} onActivity={()=>{setSent(undefined);if(docked)openPanel('activity');else selectTab('activity');}}/>:shownLink?<LinkReview amount={shownLink.amount} "));
 });
 
-test('notes in flight say they update once the pool confirms the batch',()=>{
- assert.equal(soundbarItem({recovering:false,inFlight:true,recoveryLine:''})?.line,'They update once the pool confirms the batch.');
+test('payments in flight say the balance updates once they are confirmed',()=>{
+ assert.deepEqual(soundbarItem({recovering:false,inFlight:true,recoveryLine:''}),{title:'Payments in progress',line:'Your balance updates when they’re confirmed.',state:'active'});
 });
 
 test('a read that could not reach the wallet servers says so plainly; every other error keeps its words',()=>{

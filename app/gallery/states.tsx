@@ -21,7 +21,7 @@ import {NO_SWAP_LINE,lightningAddressQr,releaseLine,sendLimitLine} from '../src/
 import {OFFLINE_TEXT,OPEN_RETRY_LINE,PAGE_BUSY_NOTICE,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
-import type {StepState} from '../../src/shielded/handle.ts';
+import type {SheetState} from '../src/shielded-page.ts';
 
 export interface GalleryState {id:string;group:string;render:()=>ReactElement;play?:((root:HTMLElement)=>Promise<void>|void)[]}
 
@@ -57,7 +57,7 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  couldNotOpen:copied(RW,'Wallet could not open'),phrase:copied(RW,'Recovery phrase',"title=\"Recovery phrase\""),where:copied(RW,'Where',"<dt>Where</dt>"),status:copied(RW,'Status',"<dt>Status</dt>"),payoutPublic:copied(RW,'The payout is public until it enters the pool.'),waitingToShield:copied(RW,'Received; waiting to shield'),
  to:copied(RW,'To',"<label>To<input"),toPlaceholder:copied(RW,'Address or invoice'),scan:copied(RW,'Scan a payment code',"aria-label=\"Scan a payment code\""),paste:copied(RW,'Paste',"aria-label=\"Paste\""),amount:copied(RW,'Amount',"[['Amount',amount]"),time:copied(RW,'Time',"['Time',when(item.createdAt)]"),
  unifiedLine:copied(RW,'Any Lightning wallet can pay this address.'),shieldedLine:copied(RW,'Share this for direct private payments inside the pool.'),arkadeLine:copied(RW,'Eligible deposits move into your private balance while this wallet is open.'),shieldedLoading:copied(RW,'Preparing your shielded address…'),
- expired:copied('app/src/shielded-page.ts','This quote expired. Review again for a new one.'),deadline:copied('src/shielded/pool.ts','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),noAnswer:copied('src/shielded/pool.ts','The pool did not answer (network error).'),
+ expired:copied('app/src/shielded-page.ts','This quote expired. Review again for a new one.'),deadline:copied('src/shielded/pool.ts','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),noAnswer:copied('src/shielded/pool.ts','The pool did not answer (network error).'),walletChanged:copied(RW,'The wallet changed. Review its route again.'),
  settled:copied(RW,'Settled',"item.settled?'Settled':'Preconfirmed'"),preconfirmed:copied(RW,'Preconfirmed',"item.settled?'Settled':'Preconfirmed'"),funding:copied(RW,'Arkade funding'),
  max:copied(RW,'Max',">Max</button>"),amountLabel:copied(RW,'Amount',"<label>Amount ({unit})"),combine:copied(RW,'Combine notes',">Combine notes</button>"),
  viewKey:copied(RW,'View key · read only'),showView:copied(RW,'Show view key',">Show view key</button>"),fullKey:copied(RW,'Full viewing key · sees spends'),showFull:copied(RW,'Show full viewing key',">Show full viewing key</button>"),
@@ -145,7 +145,8 @@ const result=(r:PaymentReview,o:Partial<Parameters<typeof SendResult>[0]>={})=>s
 
 const pending=(action?:ReactNode)=><section className="stock-warning" role="status"><strong>{T.pendingTitle}</strong><span>{T.pending}</span>{action}</section>;
 const released=(line:string)=><section className="stock-warning" role="status"><span>{line}</span><p><button type="button" className="stock-ghost stock-mini">{T.dismiss}</button></p></section>;
-const step=(o:Partial<StepState>)=>soundbarItem({sheet:{title:'Sending privately',steps:['Proving the payment','Joining the batch','Confirming'],current:1,...o},recovering:false,inFlight:false,recoveryLine:''});
+const SEND_STEPS="send:['Pick notes','Prove the payment on this device','Submit to the pool','Wait for the next batch','Included']";
+const step=(o:Partial<SheetState>)=>soundbarItem({sheet:{title:copied('src/shielded/wallet.ts','Sending privately',"title:'Sending privately'"),steps:['Pick notes','Prove the payment on this device','Submit to the pool','Wait for the next batch','Included'].map(label=>copied('src/shielded/wallet.ts',label,SEND_STEPS)),current:1,...o},recovering:false,inFlight:false,recoveryLine:''});
 const json=(body:unknown)=>Promise.resolve(new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}}));
 const source=(answer:(url:string)=>Promise<Response>):TxSource=>({fetch:(input=>answer(String(input))) as typeof fetch,indexer:'https://indexer.invalid',esplora:'https://esplora.invalid'});
 const facts=(amount:string,status:string):TxView['facts']=>[[T.amount,amount],[T.status,status],[T.time,new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})]];
@@ -221,8 +222,11 @@ export const STATES:GalleryState[]=[
  {id:'send-compose-amount',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><button type="button" className="stock-textlink stock-max">{T.max}</button><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue=""/></label></div><p className="stock-muted">{sendLimitLine(184250n,'sats',true)} <button type="button" className="stock-textlink">{T.combine}</button></p></form>)},
 
  {id:'status-soundbar-active',group:'status',render:()=><Wallet overlay={<Soundbar item={step({})} onDismiss={noop}/>}/>},
- {id:'status-soundbar-done',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:2,done:true})} onDismiss={noop}/>}/>},
- {id:'status-soundbar-failed',group:'status',render:()=><Wallet overlay={<Soundbar item={step({error:OFFLINE_TEXT})} onDismiss={noop}/>}/>},
+ {id:'status-soundbar-done',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:4,done:true})} onDismiss={noop}/>}/>},
+ {id:'status-soundbar-failed',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:0,error:T.walletChanged,unknown:false})} onDismiss={noop}/>}/>},
+ {id:'status-soundbar-unknown',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:3,error:T.deadline,unknown:true})} onDismiss={noop}/>}/>},
+ {id:'status-soundbar-unknown-steps',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:3,error:T.deadline,unknown:true})} onDismiss={noop}/>}/>,play:[press('.stock-soundbar-toggle')]},
+ {id:'status-soundbar-in-flight',group:'status',render:()=><Wallet overlay={<Soundbar item={soundbarItem({recovering:false,inFlight:true,recoveryLine:''})} onDismiss={noop}/>}/>},
  {id:'status-sync-syncing',group:'status',render:()=><Wallet home={<><Balance privateReady={false}/><Recent read={false}/></>}/>},
  {id:'status-sync-busy',group:'status',render:()=><Wallet home={<><Balance error={PAGE_BUSY_NOTICE}/><Recent error={PAGE_BUSY_NOTICE}/></>}/>},
  {id:'status-sync-error',group:'status',render:()=><Wallet below={<ReadFailure native={false} detail={OFFLINE_TEXT} retrying={false} onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT}/><Recent error={OFFLINE_TEXT}/></>}/>},

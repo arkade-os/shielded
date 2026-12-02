@@ -396,22 +396,25 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
  o.storage.removeItem(SENT);reload();
 }
 
-export function pageSheet(render:(state:StepState|undefined)=>void){
- type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
- let generation=0,active:Owner|undefined,state:StepState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
+/** `unknown` is the run's verdict on a failure; without one (a handle the wallet started) nothing proves the payment did not go in. */
+export type SheetState=StepState&{unknown?:boolean};
+export function pageSheet(render:(state:SheetState|undefined)=>void){
+ type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown,unknown?:boolean)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
+ let generation=0,active:Owner|undefined,state:SheetState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
  const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
  // Only the newest that has not succeeded: a running or failed one is watched (so announce's empty rejection handler is deliberate: a failure stays not-done).
  function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title);}
  function begin(title:string):Owner{
-  let off=()=>{},dismissed=false;active?.attach(()=>{});const mine=++generation;
-  const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=next;render(next);};
+  let off=()=>{},dismissed=false,verdict:boolean|undefined;active?.attach(()=>{});const mine=++generation;
+  // Kept apart from the state: a handle's watcher replaces the state wholesale and knows nothing of the run's proof.
+  const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=verdict===undefined?next:{...next,unknown:verdict};render(state);};
   const update=(change:(current:StepState)=>StepState)=>{
    if(mine!==generation)return;
    const next=change(state??{title,steps:['Start','Done'],current:0});
    publish(next,!!next.done||!!next.error);
   };
   state=undefined;
-  const owner:Owner={current:()=>mine===generation,update,fail:(error:unknown)=>update(s=>({...s,error:errorText(error)})),
+  const owner:Owner={current:()=>mine===generation,update,fail:(error:unknown,unknown?:boolean)=>{verdict=unknown;update(s=>({...s,error:errorText(error)}));},
    dismiss(){if(mine!==generation)return;dismissed=true;state=undefined;render(undefined);if(!owned)flush();},
    attach(next){off();off=next;}};
   active=owner;

@@ -66,11 +66,12 @@
 .stock-soundbar.is-idle{opacity:0;pointer-events:none;transform:translate(-50%,calc(-100% - 40px))}
 .stock-soundbar.is-done{box-shadow:inset 0 0 0 1px rgba(95,191,150,.7),0 22px 44px -20px rgba(16,53,84,.7)}
 .stock-soundbar.is-failed{box-shadow:inset 0 0 0 1px rgba(240,138,162,.8),0 22px 44px -20px rgba(16,53,84,.7)}
+.stock-soundbar.is-unknown{box-shadow:inset 0 0 0 1px rgba(228,196,108,.8),0 22px 44px -20px rgba(16,53,84,.7)}
 .stock-soundbar-bar{display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 12px 10px 16px}
 .stock-soundbar-text{display:grid;flex:1;min-width:0}
 .stock-soundbar-text b{font-family:'Fraunces',Georgia,serif;font-size:16px;font-weight:600;line-height:1.25}
 .stock-soundbar-text span{font-size:12.5px;line-height:1.35;color:rgba(244,239,229,.78);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.stock-soundbar.is-open .stock-soundbar-text span,.stock-soundbar.is-failed .stock-soundbar-text span{white-space:normal}
+.stock-soundbar.is-open .stock-soundbar-text span,.stock-soundbar.is-failed .stock-soundbar-text span,.stock-soundbar.is-unknown .stock-soundbar-text span{white-space:normal}
 .stock-soundbar-pct{font-family:'Geist Mono',ui-monospace,monospace;font-size:12px;color:var(--or-light)}
 .stock-soundbar button{flex:none;border:0;cursor:pointer;background:transparent;color:var(--paper);box-shadow:inset 0 0 0 1px rgba(228,196,108,.45)}
 .stock-soundbar button:focus-visible{outline:2px solid var(--or-light);outline-offset:2px}
@@ -108,6 +109,7 @@
 @keyframes stock-eq{0%,100%{transform:scaleY(.22)}50%{transform:scaleY(1)}}
 .stock-soundbar.is-done .stock-eq i{animation:none;background:#5fbf96;transform:scaleY(.32)}
 .stock-soundbar.is-failed .stock-eq i{animation:none;background:#f08aa2;transform:scaleY(.32)}
+.stock-soundbar.is-unknown .stock-eq i{animation:none;background:var(--or-light);transform:scaleY(.32)}
 @media(prefers-reduced-motion:reduce){.stock-eq i{transform:scaleY(.6)}}
 @media(max-width:760px){
 .stock-shell{gap:12px;padding-top:14px}
