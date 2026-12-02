@@ -49,7 +49,7 @@ test('Home prints one notice for a failed read, wired to the one retry, and no s
  assert.ok(wallet.includes('{readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}'));
  assert.ok(wallet.includes("const readProblem=ready?[...new Set([startupError,refreshError,pullSyncError].filter(Boolean))].join(' '):'';"));
  assert.ok(wallet.includes('<WalletSyncStatus privateReady={synced} error={startupError||refreshError||pullSyncError||refreshBusy} retrying={retrying}/>'));
- assert.ok(wallet.includes("const readRetry=nativeHost||startupError||refreshFailed.current?(walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;setPullSyncError('');if(!refresh)return;setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current)setRetrying(false);});};"),'the browser keeps its reload or re-read; native reopens like the panel\'s Reconnect, under the same guard');
+ assert.ok(wallet.includes("const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;setPullSyncError('');if(!refresh)return;setRetrying(true);void refresh.request(true).finally(()=>{if(mounted.current)setRetrying(false);});};"),'both hosts re-read where the browser did; where it reloads, native has no button and the header panel keeps the one Reconnect');
 });
 
 test('"Trying…" cannot stick: a reload never sets it, and a re-read sets it only when there is a read to await',()=>{
