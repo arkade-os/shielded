@@ -200,6 +200,27 @@ test('a wallet holding a note two epochs old recovers it, and shows one line whi
  }finally{await wallet.dispose();}
 });
 
+test('the account shows a landed renewal and a landed recovery by the nullifiers each spent',async t=>{
+ const draw=globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+ t.mock.method(globalThis.crypto,'getRandomValues',((w:ArrayBufferView)=>w instanceof Uint32Array&&w.length===1?(w[0]=2**31,w):draw(w as never)) as never);
+ {
+  const {fake,bodies,fetcher}=walletPool(),{self}=shieldedKeysOf(hash,'11'.repeat(32));
+  fake.land('spend',[await fake.deposit(self,300n),await fake.deposit(self,100n)]);while(fake.state.batchCount<4)fake.land();
+  const wallet=await openWallet(fetcher,memoryStore()),due=wallet.account.notes().map(n=>n.nullifier);
+  try{
+   await tick(wallet);await decided(wallet);fake.land();await tick(wallet);await until(()=>bodies.length===1&&wallet.inFlight.size===0,'renewed');
+   assert.equal((wallet as any).landedSpend(due)?.status,'included','renewal');
+  }finally{await wallet.dispose();}
+ }
+ const {fake,bodies,fetcher}=walletPool(),{self}=shieldedKeysOf(hash,'11'.repeat(32));
+ fake.land('spend',[await fake.deposit(self,500n)]);while(fake.state.batchCount<9)fake.land();
+ const wallet=await openWallet(fetcher,memoryStore()),[old]=wallet.account.notes();
+ try{
+  await tick(wallet);await until(()=>bodies.length===1&&wallet.inFlight.size===0,'recovered');
+  assert.equal((wallet as any).landedSpend([old!.nullifier])?.status,'included','recovery');
+ }finally{await wallet.dispose();}
+});
+
 test('a group whose legs straddle a rotation is rebuilt whole, not re-signed leg by leg',async()=>{
  const {fake,bodies,refused,fetcher}=walletPool(),{self}=shieldedKeysOf(hash,'11'.repeat(32)),built:EpochBuiltSpend[]=[];
  fake.land('spend',await Promise.all([400n,300n,200n].map(amount=>fake.deposit(self,amount))));
