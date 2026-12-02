@@ -17,6 +17,8 @@ export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:s
  }catch{}
  return typed.trim();
 }
+// About three lines on a phone: a payee's longer memo would push Edit and Send below the fold.
+export const MEMO_FOLD=96;
 export const LINK_LINE='Anyone with this link can claim it until it is claimed; you can take it back before then.';
 export type LinkChoice={amount:string;key:string};
 /** A link review lives only while the form still yields the amount it opened for, text and atomic value alike, so it never reopens without a new press. */
@@ -40,7 +42,7 @@ export function SendReview({review,expired,busy=false,started=false,sendDisabled
  return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Review payment</h3><dl>
   <dt>You send</dt><dd className="stock-review-amount">{review.send}</dd>
   <dt>To</dt><dd>{review.name&&<b>{review.name}</b>}<code>{isInvoice(review.to)?shortTo(review.to):review.to}</code></dd>
-  {review.memo&&<><dt>Invoice memo</dt><dd>{review.memo}</dd></>}
+  {review.memo&&<><dt>Invoice memo</dt><dd>{[...review.memo].length>MEMO_FOLD?<details className="stock-review-memo"><summary><span>{review.memo}</span></summary></details>:review.memo}</dd></>}
   <dt className="stock-review-line">Fee</dt><dd className="stock-review-line">{review.fee===0?'None':`${sats(review.fee)} sats`}</dd>
   <dt className="stock-review-line">Total</dt><dd className="stock-review-line">{!review.asset?`${sats(review.total)} sats`:review.total>0?`${review.amount} and ${sats(review.total)} sats`:review.amount}</dd>
   {review.expiresAt!==undefined&&!expired&&<><dt className="stock-review-line">Valid until</dt><dd className="stock-review-line">{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'})}</dd></>}

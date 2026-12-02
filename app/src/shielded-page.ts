@@ -41,12 +41,14 @@ function fetchErrorText(error:unknown){
  return `${service} could not be reached${native?' through Tor':''}. Wallet data may be out of date.${reason?' '+reason:''}`;
 }
 export const errorText=(error:unknown)=>pausedErrorText(error)??fetchErrorText(error)??(error instanceof Error?error.message:typeof error==='string'?error:'The action failed.');
+// Bounded: an error's cause can point back up its own chain, and the walk must still end.
 const inChain=(error:unknown,found:(e:{release?:unknown})=>boolean)=>{for(let e=error,depth=0;typeof e==='object'&&e!==null&&depth<16;e=(e as {cause?:unknown}).cause,depth++)if(found(e as {release?:unknown}))return true;return false;};
 /** May still land unless proven otherwise once the payment exists (`started`): only the wallet's released verdict (ReservationFailure.release) proves nothing went in, and an unreleased one anywhere means it may have. */
 export const outcomeUnknown=(error:unknown,started:boolean)=>rejected(error,'outcome-unknown')||error instanceof FetchError&&!['GET','HEAD'].includes((error.method??'GET').toUpperCase())||inChain(error,e=>e.release===false)||started&&!inChain(error,e=>e.release===true);
 export const failedSend=(error:unknown,started:boolean)=>{const unknown=outcomeUnknown(error,started);return {unknown,error:errorText(error),...(unknown&&rejected(error,'outcome-unknown')?{own:true}:{})};};
 export const OFFLINE_TEXT='Can’t reach the wallet’s servers. Check your connection.';
 /** Reads only: a write that failed this way may still have landed, so it keeps errorText's words. */
+// The three strings are Chromium's, Safari's and Firefox's own messages for a fetch that got no response, so they are matched whole.
 export const readErrorText=(error:unknown)=>error instanceof Error&&!(error instanceof FetchError)&&(error as {status?:unknown}).status===undefined&&/^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/.test(error.message)?OFFLINE_TEXT:errorText(error);
 export const activityReceived=(item:Activity)=>item.amount!==0?item.amount>0:item.txs.at(-1)?.type===TxType.TxReceived;
 export const historyDirection=(item:Activity):'in'|'out'|'own'=>item.intent?.kind==='shield'||item.intent?.kind==='merge'||item.intent?.kind==='self-send'?'own':activityReceived(item)?'in':'out';

@@ -11,7 +11,7 @@ import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
 import {SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
 import type {ShieldedWallet} from '../src/shielded/wallet.ts';
-import {LINK_LINE,LinkReview,SendResult,SendReview,keptLinkReview,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
+import {LINK_LINE,LinkReview,MEMO_FOLD,SendResult,SendReview,keptLinkReview,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
 import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pageQuotes,pageRefresh,pageSheet,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
@@ -375,4 +375,32 @@ test('an expired review drops its Valid until row; the caution already says it e
  const review=paymentReview(quote({meta:{expiresAt:1_900_000_000}}),{to:ADDRESS});
  assert.ok(rows(view({review})).includes('Valid until'));
  assert.deepEqual(rows(view({review,expired:'This quote expired. Review again for a new one.'})),['You send','To','Fee','Total','Route']);
+});
+
+test('a memo past MEMO_FOLD folds into a native disclosure clamped to three lines; a shorter one renders as before',()=>{
+ const memoOf=(memo:string)=>view({review:{...paymentReview(quote({railId:'lightning'}),{to:ADDRESS}),memo}});
+ assert.equal(MEMO_FOLD,96);
+ const fits='m'.repeat(MEMO_FOLD),long='m'.repeat(MEMO_FOLD+1);
+ assert.ok(memoOf(fits).includes(`<dt>Invoice memo</dt><dd>${fits}</dd>`));
+ assert.doesNotMatch(memoOf(fits),/<details/);
+ const folded=memoOf(long);
+ assert.ok(folded.includes(`<dt>Invoice memo</dt><dd><details class="stock-review-memo"><summary><span>${long}</span></summary></details></dd>`));
+ assert.equal(folded.split(long).length-1,1,'the whole memo, once');
+ assert.equal(view(),view({review:paymentReview(quote(),{to:ADDRESS})}),'no memo: unchanged');
+ assert.doesNotMatch(view(),/<details/);
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary{list-style:none;cursor:pointer}.stock-page .stock-review .stock-review-memo>summary::-webkit-details-marker{display:none}'));
+ assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.stock-page .stock-review .stock-review-memo[open]>summary>span{display:block}'),'the clamp sits on the span');
+ assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary:focus-visible{outline:2px solid var(--or);outline-offset:2px}'),'the ring the page gives other summary text');
+});
+
+test('the secondary action of the review and result panels is a full-width stack under the primary, and no other ghost changes',()=>{
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.ok(glass.includes('.stock-page .stock-review>button.stock-ghost{justify-self:stretch;width:100%;border-radius:16px;min-height:47px}'));
+ assert.equal(glass.match(/stock-review>button\.stock-ghost/g)?.length,1,'one selector');
+ const panels=[view(),renderToStaticMarkup(createElement(LinkReview,{amount:'1 sats',onCreate:()=>{},onEdit:()=>{}})),...[{},{error:'x'},{error:'x',unknown:true}].map(props=>renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{},...props})))];
+ for(const html of panels)if(html.includes('stock-ghost'))assert.match(html,/^<div class="stock-send stock-review">(?:(?!<div).)*<button type="button" class="stock-ghost"/,'a direct child of the panel');
+ const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8'),wallet=page();
+ assert.equal(review.match(/className="stock-send stock-review"/g)?.length,4,'the four panel roots: review, link review, sent, not sent or not confirmed');
+ assert.doesNotMatch(wallet,/stock-review"/,'no other panel wears the class');
 });
