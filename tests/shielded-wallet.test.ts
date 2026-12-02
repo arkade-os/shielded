@@ -1462,6 +1462,16 @@ test('a 404 from another opening reads pending even when a fresh status read sho
  }finally{t.mock.timers.reset();await wallet.dispose();}
 });
 
+test('a status that is not ready gives a submit no baseline, so a 404 carrying its marker reads pending',async t=>{
+ const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),unknownTo(OPENING));
+ opened(wallet,OPENING);wallet.pool={...wallet.pool,status:{...wallet.pool.status,phase:'starting'}};
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
+  await until(()=>seen.posts>0&&Date.now()-seen.postedAt>NATIVE_GRACE_MS+60_000||handle.status!=='pending',NATIVE_GRACE_MS+70_000);await flush();
+  assert.deepEqual([handle.status,wallet.inFlight.size],['pending',1],'a restoring pool may name its opening before it knows every id');
+ }finally{t.mock.timers.reset();await wallet.dispose();}
+});
+
 test('a 404 from a pool that names no opening reads pending while the account does not show the spend',async t=>{
  const {wallet,seen,until}=await directPool(t,()=>Response.json({status:'pending'},{status:202}),unknownTo());
  try{
