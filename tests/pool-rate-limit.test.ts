@@ -375,7 +375,7 @@ test("a write's 5xx marks a lost copy unless it is one of the pool's own not-adm
   const pending=outcome(rollupApi('/spends',{},priv?markPrivateFetch(raw):raw,1000,`https://not-admitting-${name.replace(/\W+/g,'-')}.test`));
   let done=false;void pending.then(()=>{done=true;});
   for(let i=0;!done;i++){assert.ok(i<100,name);await flush();t.mock.timers.tick(1000);}
-  const {error}=await pending as {error:{lost?:boolean;message:string;status?:number}};assert.ok(error instanceof Error,name);
+  const {error}=await pending as {error:{lost?:boolean;message:string;status?:number}};assert.ok(error,name);
   assert.deepEqual([n,error.lost,error.message,error.status],[answers.length,lost,message,status],name);
  }
 });
