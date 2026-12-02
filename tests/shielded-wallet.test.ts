@@ -1320,7 +1320,7 @@ test('every pre-admission refusal releases its notes, and a double-spend refusal
 
 let directOrigins=0;
 /** A funded wallet on a real default-mode poolApiOf: `post` answers each attempt at POST /spends (undefined: its answer is lost), `read` each GET of that id. */
-async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response,mode?:'native'|'sealed'){
+async function directPool(t:TestContext,post:(attempt:number)=>Promise<Response|undefined>|Response|undefined,read:(round:number,land:()=>string)=>Response|Promise<Response>,mode?:'native'|'sealed'){
  const wallet=await open();clearTimeout((wallet as any).timer);
  const pool=await fundPrivate(wallet,[{amount:500n}]),up=fetcherOf(pool.api as PoolApi),seen={posts:0,reads:0,signs:0,postedAt:0,ids:new Set<string>(),read:new Set<string>(),body:undefined as EpochSpendBody|undefined};
  const land=()=>{pool.land('spend',[fromBody(seen.body!)]);return pool.records.at(-1)!.txid!;};
@@ -1387,6 +1387,19 @@ test('a spend POST the pool never saw reads as pending for the grace, then as no
 });
 
 const admissionLimit=()=>Response.json({error:'Too many requests from this address; try again in a minute.',code:'admission-rate-limit'},{status:429,headers:{'Retry-After':'1'}});
+test('a 404 asked for before the grace ended reads pending, however late it is answered',async t=>{
+ let held:ReturnType<typeof deferred<Response>>|undefined;
+ const {wallet,seen,until}=await directPool(t,()=>undefined,()=>{const asked=Date.now()-seen.postedAt;if(!held&&asked>NATIVE_GRACE_MS-5000&&asked<=NATIVE_GRACE_MS){held=deferred<Response>();return held.promise;}return unknownSpend();});
+ try{
+  const handle=await wallet.withdraw(POOL_ADDRESS,400n),done=settledOf(handle);
+  await until(()=>!!held||handle.status!=='pending',NATIVE_GRACE_MS);
+  await until(()=>Date.now()-seen.postedAt>NATIVE_GRACE_MS+2000);
+  held!.resolve(unknownSpend());for(let i=0;i<20;i++)await setImmediate();await flush();
+  assert.deepEqual([handle.status,wallet.inFlight.size],['pending',1]);
+  void done;
+ }finally{held?.resolve(unknownSpend());t.mock.timers.reset();await wallet.dispose();}
+});
+
 test('a spend POST refused by the admission limit after a lost copy is resolved by its id',async t=>{
  let landed=false;const {wallet,seen,until}=await directPool(t,attempt=>attempt<5?undefined:admissionLimit(),(_,land)=>Response.json(landed?{status:'included',txid:land()}:{status:'pending'}));
  try{

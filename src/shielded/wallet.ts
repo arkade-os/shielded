@@ -704,7 +704,7 @@ export class ShieldedWallet extends Wallet {
   const unresolved=new Set<string>(),sentAt=new Map<string,number>(),endedAt=new Map<string,number>(),direct=!isPrivatePoolApi(this.api);
   const api:PoolApi=async<T,>(path:string,body?:unknown)=>{
    const id=path==='/spends'?(body as {id:string}).id:undefined,read=body===undefined&&path.startsWith('/spends/')?path.slice('/spends/'.length):undefined;
-   if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,Date.now());}
+   const asked=Date.now();if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,asked);}
    // The pool refuses a stale anchor before admitting the spend, so it holds nothing; a fee refusal comes on a unit's last member and drops the whole unit.
    const result=await this.api<T>(path,body).finally(()=>{if(id!==undefined)endedAt.set(id,Date.now());}).catch((error:unknown)=>{
     if(id!==undefined){
@@ -714,7 +714,7 @@ export class ShieldedWallet extends Wallet {
      if(direct&&(lost||!settled&&uncertainAnswer(error)))return {} as T;
     }
     // The pool forgets an id an hour after admitting it, and a default POST has no time bound, so only a 404 past the grace after the POST ended and inside that hour proves it never arrived.
-    if(direct&&read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){const at=Date.now();return (at-endedAt.get(read)!>NATIVE_GRACE_MS&&at-sentAt.get(read)!<TRACKED_MS-NATIVE_GRACE_MS?{status:'dropped',reason:'The pool never received this, so nothing was sent.'}:{status:'pending'}) as T;}
+    if(direct&&read!==undefined&&sentAt.has(read)&&(error as {status?:unknown})?.status===404){const at=Date.now();return (asked-endedAt.get(read)!>NATIVE_GRACE_MS&&at-sentAt.get(read)!<TRACKED_MS-NATIVE_GRACE_MS?{status:'dropped',reason:'The pool never received this, so nothing was sent.'}:{status:'pending'}) as T;}
     throw error;
    });
    if(body===undefined&&path.startsWith('/spends/')&&(result as SpendStatus).status==='dropped')unresolved.delete(path.slice('/spends/'.length));
