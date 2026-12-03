@@ -484,11 +484,11 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
    const mine=++generation;clearTimeout(expiry);selected={context,pending:true};render();
    void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote,at:now()};render();
     const expires=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,wait=expires===undefined?NaN:expires*1000-Date.now();
-    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'This quote expired. Review again for a new one.',expired:quote};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
+    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'The fee and total have expired. Review again for current ones.',expired:quote};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
    return()=>{if(mine===generation)clear();};
   },
   async send(context:QuoteContext,quote:RouteQuote){
-   if(!selected||!matches(selected.context,context)||selected.quote!==quote)throw new Error('The payment changed. Review its route again.');
+   if(!selected||!matches(selected.context,context)||selected.quote!==quote)throw new Error('Something changed after you reviewed this payment. Review it again.');
    clear();return quote.send();
   },
  };

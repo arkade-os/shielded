@@ -79,7 +79,8 @@ const grouped=(n:number|bigint)=>n.toLocaleString('en-US');
 export const satsText=(n:number|bigint)=>`${grouped(n)} ${Number(n)===1?'sat':'sats'}`;
 /** `notes` counts the spendable ones. topThree caps a payment at three; notes in flight or awaiting recovery are another gap, which the line does not explain and merging does not close. */
 export const noteCapped=(max:bigint,balance:bigint,notes:number)=>max>0n&&max<balance&&notes>3;
-export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>`Up to ${formatAssetAmount(max,decimals)} ${unit} ${capped?'in one payment, which can combine at most three of your notes':'available privately'}.`;
+export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>capped?`You can send up to ${formatAssetAmount(max,decimals)} ${unit} in one payment.`:`Up to ${formatAssetAmount(max,decimals)} ${unit} available privately.`;
+export const COMBINE_LINE='Your balance is in several parts, and one payment can use three of them. Combining the smallest parts lets you send more at once.';
 const charges=(fee:DepositFeeSchedule|undefined):fee is DepositFeeSchedule=>!!(fee&&(fee.fixedSats||fee.bps));
 const feeTerms=({fixedSats,bps}:DepositFeeSchedule)=>{
  const fixed=satsText(fixedSats),share=`${bps/100}% of each deposit`;
