@@ -2433,20 +2433,24 @@ test('a payment the account refuses while choosing its notes reads as not sent, 
 });
 
 test('the mark reaches only the first choice: a failure before it, and a rebuild that fails after an attempt, keep their own verdict',async()=>{
- const before=await open();
- try{
-  await fundPrivate(before,[{amount:400n},{amount:500n}]);(before as any).offline=true;
-  const error=await failureOf(await before.pay(recipient.address,100n));
-  assert.deepEqual([error.message,outcomeUnknown(error,true)],['The pool has not checked this wallet yet.',true],'what runs before the choice keeps today\'s verdict');
- }finally{await before.dispose();}
- const wallet=await open(),refused=new Error('the rebuilt leg would not balance');let builds=0;
- try{
-  const pool=await fundPrivate(wallet,[{amount:500n}]),pay=wallet.account.pay.bind(wallet.account);
-  wallet.account.pay=((...args:Parameters<typeof pay>)=>++builds===1?pay(...args):Promise.reject(refused)) as typeof wallet.account.pay;
-  wallet.api=(async(path:string,body?:unknown)=>path==='/spends'?(()=>{throw Object.assign(new Error('stale anchor'),{status:400,code:'stale-anchor'});})():pool.api(path,body as never)) as PoolApi;
-  const error=await failureOf(await wallet.pay(recipient.address,100n));
-  assert.deepEqual([error.message,builds,error.cause===refused,outcomeUnknown(error,true)],['the rebuilt leg would not balance',2,true,false],'submit wrapped the rebuild once, and the first choice\'s mark did not');
- }finally{await wallet.dispose();}
+ for(const [text,run] of refusedChoice){
+  const before=await open();
+  try{
+   await fundPrivate(before,[{amount:40n,asset:assetFieldOfId(TOKEN)},{amount:400n},{amount:500n}]);(before as any).offline=true;
+   const error=await failureOf(await run(before));
+   assert.deepEqual([error.message,outcomeUnknown(error,true)],['The pool has not checked this wallet yet.',true],`what runs before the choice keeps today's verdict, instead of: ${text}`);
+  }finally{await before.dispose();}
+ }
+ for(const run of [(w:ShieldedWallet)=>w.pay(recipient.address,100n),(w:ShieldedWallet)=>w.mintLink(100n),(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,400n)]){
+  const wallet=await open(),refused=new Error('the rebuilt leg would not balance');let builds=0;
+  try{
+   const pool=await fundPrivate(wallet,[{amount:500n}]),spend=wallet.account.spend.bind(wallet.account);
+   wallet.account.spend=((...args:Parameters<typeof spend>)=>++builds===1?spend(...args):Promise.reject(refused)) as typeof wallet.account.spend;
+   wallet.api=(async(path:string,body?:unknown)=>path==='/spends'?(()=>{throw Object.assign(new Error('stale anchor'),{status:400,code:'stale-anchor'});})():pool.api(path,body as never)) as PoolApi;
+   const error=await failureOf(await run(wallet));
+   assert.deepEqual([error.message,builds,error.cause===refused,outcomeUnknown(error,true)],['the rebuilt leg would not balance',2,true,false],'submit wrapped the rebuild once, and the first choice\'s mark did not');
+  }finally{await wallet.dispose();}
+ }
  const already=await open();
  try{
   const low=await failureOf(await already.withdraw(POOL_ADDRESS,100n));
