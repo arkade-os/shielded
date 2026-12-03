@@ -103,7 +103,7 @@ export function rollupForfeitsForArkd(fee:readonly {txid:string;vout:number}[],s
 export const rollupOperatorEmulator={
  submitIntent:async(intent:{proof:string})=>intent.proof,
  submitFinalization:async(_intent:unknown,forfeits:string[])=>({signedForfeits:forfeits}),
-} as unknown as RestEmulatorProvider;
+} satisfies Pick<RestEmulatorProvider,'submitIntent'|'submitFinalization'> as unknown as RestEmulatorProvider;
 /** The emulator provider the batch handler must use: only what this returns from submitFinalization reaches arkd. */
 export function rollupFeeEmulator(emulator:RestEmulatorProvider,fee:readonly {txid:string;vout:number}[]):RestEmulatorProvider {
  if(!fee.length)return emulator;
