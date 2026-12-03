@@ -2447,6 +2447,11 @@ test('the mark reaches only the first choice: a failure before it, and a rebuild
   const error=await failureOf(await wallet.pay(recipient.address,100n));
   assert.deepEqual([error.message,builds,error.cause===refused,outcomeUnknown(error,true)],['the rebuilt leg would not balance',2,true,false],'submit wrapped the rebuild once, and the first choice\'s mark did not');
  }finally{await wallet.dispose();}
+ const already=await open();
+ try{
+  const low=await failureOf(await already.withdraw(POOL_ADDRESS,100n));
+  assert.deepEqual([low.message,outcomeUnknown(low,true),(low.cause as {release?:unknown}).release],['Withdraw at least 330 sats.',false,undefined],'the flow\'s own released refusal passes through, its plain cause not wrapped twice');
+ }finally{await already.dispose();}
 });
 
 test('renew says it started only right before it settles, and passes every error through as it came',async t=>{
