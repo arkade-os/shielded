@@ -2494,14 +2494,17 @@ test('a hold the journal alone reports still reads as held, through the getter t
 
 test('two payments started together never choose one note, and the second says the note is held',async()=>{
  const wallet=await open(),proof=deferred<void>(),reached=deferred<void>();
- wallet.prover={prove:async()=>{reached.resolve();await proof.promise;return {pi_a:[],pi_b:[],pi_c:[]};}};
+ let proofs=0,posts=0;
+ // Only the first proof waits: a second choice of the same note must then reach the pool and be counted, not block on this gate.
+ wallet.prover={prove:async()=>{if(++proofs===1){reached.resolve();await proof.promise;}return {pi_a:[],pi_b:[],pi_c:[]};}};
  try{
-  const pool=await fundPrivate(wallet,[{amount:500n}]);wallet.api=pool.api;
+  const pool=await fundPrivate(wallet,[{amount:500n}]);
+  wallet.api=(async(path:string,body?:unknown)=>{if(path==='/spends'){posts++;throw new Error('a second copy reached the pool');}return pool.api(path,body as never);}) as PoolApi;
   (wallet as any).pendingNullifiers=()=>new Set<bigint>();
   const first=wallet.pay(recipient.address,400n),second=wallet.pay(recipient.address,400n);
   const [,handle]=await Promise.all([first,second]);await reached.promise;
   const error=await failureOf(handle);
-  assert.deepEqual([error.message,wallet.notes.inFlight.size],[HELD_TEXT,1],'the first holds the only note; the second is told so');
+  assert.deepEqual([error.message,posts,wallet.notes.inFlight.size],[HELD_TEXT,0,1],'the first holds the only note; the second is told so and never posts');
  }finally{proof.resolve();await wallet.dispose();}
 });
 
