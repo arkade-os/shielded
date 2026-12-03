@@ -927,7 +927,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   {feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is back on.</section>}
    {ready&&poolError&&<p className="stock-blocked">{poolError}</p>}
    {ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setRenewNote(false)}>Dismiss</button></p></section>}
-   {ready&&feeNotice&&<p className="stock-blocked" role="alert">{feeNotice}</p>}{ready&&feeError&&<section className="stock-warning" role="alert"><span>The new fee couldn’t be accepted. Try again.</span><details><summary>Details</summary>{feeError}</details></section>}
+   {ready&&feeNotice&&<p className="stock-blocked" role="alert">{feeNotice}</p>}{ready&&feeError&&feePaused&&<section className="stock-warning" role="alert"><span>The new fee couldn’t be accepted. Try again.</span><details><summary>Details</summary>{feeError}</details></section>}
    {readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}
   {!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped':'The pool is being set up':'Connecting to the pool'}</h2><p className="stock-muted">{startupError||poolError||pool?.message}</p></div></section>}
   {ready&&<>
