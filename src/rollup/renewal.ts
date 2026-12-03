@@ -3,7 +3,7 @@ import {schnorr} from '@noble/curves/secp256k1.js';
 import {arkade,asset,Batch,EmulatorPacket,Estimator,Extension,Intent,networks,RestArkProvider,RestEmulatorProvider,RestIndexerProvider,SettlementEventType,Transaction,UnknownPacket,withPrevTxs,type ArkadeBatchInput,type Identity,type IntentFeeConfig,type VtxoScript} from '@arkade-os/sdk';
 import {RawWitness} from '@scure/btc-signer';
 import {base64,hex} from '@scure/base';
-import type {StockNetworkInfo} from '../stock/network.ts';
+import {stockSingleKeyPool,type StockNetworkInfo} from '../stock/network.ts';
 import {decodeStockIndexerTransaction} from '../stock/indexer.ts';
 import {openCustomerArkWallet,withArkWallet} from '../stock/ark-wallet.ts';
 import {ROLLUP_STATE_PACKET,type RollupEpochLeaves} from './covenant.ts';
@@ -124,7 +124,7 @@ export async function renewRollupPool(o:{network:StockNetworkInfo;identity:Ident
  /** Called with the registered intent id before the round is joined; arkd re-queues that intent until it confirms or is cleared. */
  onIntent?(intentId:string):Promise<void>|void;providers?:RollupRenewalProviders}):Promise<Pick<RollupArchive,'head'|'reserves'>&{commitment:string}> {
  const ark=o.providers?.ark??new RestArkProvider(o.network.arkUrl);
- const emulator=o.network.emulatorKey===o.network.serverKey?rollupOperatorEmulator:o.providers?.emulator??new RestEmulatorProvider(o.network.emulatorUrl!);
+ const emulator=stockSingleKeyPool(o.network)?rollupOperatorEmulator:o.providers?.emulator??new RestEmulatorProvider(o.network.emulatorUrl!);
  const indexer=o.providers?.indexer??new RestIndexerProvider(o.network.indexerUrl??o.network.arkUrl);
  const carried=carriedReserves(o.archive.reserves,o.reserves),reserves=Object.entries(carried);
  const points=rollupPoolPoints({head:o.archive.head,reserves:carried});

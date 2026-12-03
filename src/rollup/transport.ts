@@ -1,6 +1,6 @@
 import {base64} from '@scure/base';
 import {isArkError,RestArkProvider,RestEmulatorProvider,RestIndexerProvider,Transaction} from '@arkade-os/sdk';
-import {assertStockWeightBudget,type StockNetworkInfo} from '../stock/network.ts';
+import {assertStockWeightBudget,stockSingleKeyPool,type StockNetworkInfo} from '../stock/network.ts';
 import {createStockMutinynetTransport,stockHeldTransaction,stockSignedWeights,verifyStockCustomerSignatures,verifyStockResponse,type StockNativeReceipt,type StockSignedResponse,type StockWireRequest} from '../stock/transport.ts';
 import type {RollupDepositFacts,RollupTransport} from './epoch-operator.ts';
 
@@ -27,7 +27,8 @@ export const emulatorRefused=(error:unknown)=>error instanceof Error&&/^Failed t
 
 /**
  * The operator co-signs its own leaf, so nobody else will finalize: a transaction arkd holds is therefore finished wherever
- * the pool looks for it, and only arkd's refusal of one it provably does not hold may be marked `refused`.
+ * the pool looks for it. `refused` is marked only for arkd's own error that neither names this transaction nor leaves a
+ * complete copy of it at the indexer; an indexer that cannot be asked marks nothing.
  */
 function rollupOperatorRoute(rollup:StockNetworkInfo,ark:Pick<RestArkProvider,'submitTx'|'finalizeTx'>,indexer:Pick<RestIndexerProvider,'getVirtualTxs'>,landed:(request:StockWireRequest)=>Promise<StockNativeReceipt|undefined>){
  const txidOf=(request:StockWireRequest)=>Transaction.fromPSBT(base64.decode(request.arkTx)).id;
@@ -47,10 +48,9 @@ function rollupOperatorRoute(rollup:StockNetworkInfo,ark:Pick<RestArkProvider,'s
    let response:Awaited<ReturnType<typeof ark.submitTx>>;
    try{response=await ark.submitTx(arkTx,checkpoints);}
    catch(error){
-    // `undefined` is "could not tell": only a proven absence from the indexer may mark a refusal, which cuts the resend grace to 15 s.
     const held=await finish(request).then(answer=>answer??false).catch(()=>undefined);
     if(held)return held;
-    throw held===false&&isArkError(error)&&error.name!=='INTERNAL_ERROR'?Object.assign(error,{refused:true}):error;
+    throw held===false&&isArkError(error)&&error.name!=='INTERNAL_ERROR'&&!error.message.includes(txidOf(request))?Object.assign(error,{refused:true}):error;
    }
    await ark.finalizeTx(txidOf(request),response.signedCheckpointTxs);
    return {signedArkTx:response.finalArkTx,signedCheckpointTxs:response.signedCheckpointTxs};
@@ -62,7 +62,7 @@ export function createRollupTransport(network:StockNetworkInfo,providers:{emulat
  const rollup={...network,weightLimit:network.operatorMaxWeight};
  const stock=createStockMutinynetTransport(rollup,providers);
  const indexer=providers.indexer??new RestIndexerProvider(network.indexerUrl??network.arkUrl);
- const operator=network.emulatorKey===network.serverKey?rollupOperatorRoute(rollup,providers.ark??new RestArkProvider(network.arkUrl),indexer,stock.lookup):undefined;
+ const operator=stockSingleKeyPool(network)?rollupOperatorRoute(rollup,providers.ark??new RestArkProvider(network.arkUrl),indexer,stock.lookup):undefined;
  const emulator=operator?.cosigner??providers.emulator??new RestEmulatorProvider(network.emulatorUrl!);
  const coinOf=async(coin:{txid:string;vout:number})=>(await indexer.getVtxos({outpoints:[coin]})).vtxos.find(v=>v.txid===coin.txid&&v.vout===coin.vout);
  const live=(v:Awaited<ReturnType<typeof coinOf>>)=>!!v&&!v.isSpent&&!v.isSwept&&!v.isUnrolled;

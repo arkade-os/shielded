@@ -84,6 +84,21 @@ test('arkd\'s duplicate answer resolves from the copies it holds, and is never a
  assert.deepEqual(arkd.finalizeCalls[0]!.txid,txidOf(request));
 });
 
+test('an answer that names this transaction is never a refusal, whatever the indexer shows of it',async()=>{
+ const request=await batch(),duplicate=()=>new ArkError(1,`INVALID_ARK_PSBT (1): duplicated offchain tx ${txidOf(request)}`,'INVALID_ARK_PSBT');
+ const held=net();await held.accept(request);
+ held.control.serve=tx=>held.halfSigned(tx);held.control.submitError=duplicate();
+ assert.equal(await refusedFlag(route(held).submit(request,1)),undefined,'copies without the operator\'s signatures');
+ assert.deepEqual(held.finalizeCalls,[]);
+
+ const unlisted=net();unlisted.control.submitError=duplicate();
+ assert.equal(await refusedFlag(route(unlisted).submit(request,1)),undefined,'nothing listed at all');
+ assert.deepEqual(unlisted.finalizeCalls,[]);
+
+ const other=net();other.control.submitError=new ArkError(6,`VTXO_ALREADY_SPENT (6): ${txidOf(request).slice(0,8)}…:0 already spent`,'VTXO_ALREADY_SPENT');
+ assert.equal(await refusedFlag(route(other).submit(request,1)),true,'a refusal that does not name this transaction, with nothing listed, stays marked');
+});
+
 test('a duplicate answer the indexer cannot be asked about is rejected unmarked',async()=>{
  const arkd=net(),request=await batch();
  arkd.control.submitHolds=true;
@@ -166,4 +181,11 @@ test('two different keys keep the emulator route: the Arkade provider is never b
  assert.equal(await transport.lookup(request),undefined,'held but unfinalized reads as nothing landed');
  assert.deepEqual(arkd.finalizeCalls,[]);
  assert.equal(transport.finish,undefined,'the two-key route offers no finish at all');
+});
+
+test('a network with no signer keys at all is not a single-key pool',async()=>{
+ const arkd=net();
+ const transport=createRollupTransport(base as StockNetworkInfo,{emulator:{submitTx:async()=>({signedArkTx:'',signedCheckpointTxs:[]})},indexer:arkd.indexer as never,ark:arkd.arkd});
+ assert.equal(transport.finish,undefined,'no finish, so nothing of this pool is ever finalized here');
+ assert.deepEqual(arkd.finalizeCalls,[]);
 });

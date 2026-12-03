@@ -35,8 +35,10 @@ function xonly(value:unknown,label:string):string {
  try{secp256k1.Point.fromHex(value);}catch{return fail(label+' is not a secp256k1 point.');}
  return value.slice(2);
 }
+/** Single-key only when both keys are there and are the same one: a network object carrying neither is not a single-key pool. */
+export const stockSingleKeyPool=(keys:{serverKey?:string;emulatorKey?:string}):boolean=>!!keys.serverKey&&keys.serverKey===keys.emulatorKey;
 /** A saved genesis decides by its own keys; only a pool asked for at creation is single-key, so the Arkade operator is its only co-signer. */
-export const stockTwoKeyPool=(expected?:{serverKey:string;emulatorKey:string},singleKey?:boolean):boolean=>expected?expected.serverKey!==expected.emulatorKey:!singleKey;
+export const stockTwoKeyPool=(expected?:{serverKey:string;emulatorKey:string},singleKey?:boolean):boolean=>expected?!stockSingleKeyPool(expected):!singleKey;
 export function parseStockNetworkInfo(ark:any,emulator:any,expected?:{serverKey:string;emulatorKey:string},endpoints:StockNetworkEndpoints={arkUrl:MUTINY_ARK_URL,emulatorUrl:MUTINY_EMULATOR_URL},singleKey?:boolean):StockNetworkInfo {
  if(!ark||ark.network!=='mutinynet')fail('the operator is on a different network.');
  const pair=stockTwoKeyPool(expected,singleKey),serverKey=xonly(ark.signerPubkey,'Arkade signer key');

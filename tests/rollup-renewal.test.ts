@@ -130,7 +130,7 @@ test('a renewal hands out its intent id before the round, and names it when the 
   indexer:{getVtxos:async()=>({vtxos:[vtxo]}),getVirtualTxs:async()=>({txs:[]})},
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[]}),
  };
- const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid',serverKey:hex.encode(server!),emulatorKey:hex.encode(emulator!)} as unknown as StockNetworkInfo;
+ const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
  await assert.rejects(renewRollupPool({network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
   leaves,token,archive:{version:1,head,reserves:{},batches:0},onIntent:id=>{seen.push(id);},providers:providers as never}),/intent-42/);
  assert.deepEqual(seen,['intent-42'],'the id reaches the caller before the round, so a stranded intent can be cleared');
@@ -153,7 +153,7 @@ test('a renewal chunk carries the head and only the reserves it names, and chunk
   indexer:{getVtxos:async({outpoints}:{outpoints:{txid:string;vout:number}[]})=>({vtxos:vtxos.filter(v=>outpoints.some(p=>p.vout===v.vout))}),getVirtualTxs:async()=>({txs:[]})},
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[]}),
  };
- const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid',serverKey:hex.encode(server!),emulatorKey:hex.encode(emulator!)} as unknown as StockNetworkInfo;
+ const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
  await assert.rejects(renewRollupPool({network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
   leaves,token,archive,reserves:[z,x],providers:providers as never}),/intent-7/);
  const tx=Transaction.fromPSBT(base64.decode(proof)),spent=Array.from({length:tx.inputsLength-1},(_,i)=>tx.getInput(i+1).index);
@@ -187,7 +187,7 @@ test('a renewal repays every pool coin unchanged, pays the fee from an operator 
   indexer:{getVtxos:async({outpoints}:{outpoints:{txid:string;vout:number}[]})=>({vtxos:vtxos.filter(v=>outpoints.some(p=>p.vout===v.vout))}),getVirtualTxs:async()=>({txs:[]})},
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[{amount:1000,coin:fee,funding:{}}]}),
  };
- const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid',serverKey:hex.encode(server!),emulatorKey:hex.encode(emulator!)} as unknown as StockNetworkInfo;
+ const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
  await assert.rejects(renewRollupPool({network,identity,operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
   leaves,token,archive,providers:providers as never}),/intent-5/);
  const tx=Transaction.fromPSBT(base64.decode(proof)),at=(i:number)=>[hex.encode(tx.getOutput(i).script!),Number(tx.getOutput(i).amount)];
@@ -282,7 +282,7 @@ test('an event stream that closes before the wait ends proves nothing about the 
  await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'intent-42',topics:[],waitMs:5000,ark:ark as never}),/closed/);
 });
 
-/** The line-190 world, cut to what the route itself decides: the head, one reserve and one operator coin to pay the fee. */
+/** A renewal world cut to what the route itself decides: the head, one reserve and one operator coin to pay the fee. */
 async function renewalWorld(){
  const id=(b:string)=>asset.AssetId.create(b.repeat(32),0).toString(),token=id('cc'),x=id('d1');
  const identity=SingleKey.fromHex('04'.repeat(32));
