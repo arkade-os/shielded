@@ -36,7 +36,7 @@ async function batch(deposit=false):Promise<StockWireRequest>{
 const net=()=>fakeArkd([operatorSecret,leafSecret]);
 const route=(arkd:ReturnType<typeof net>)=>createRollupTransport(single,{ark:arkd.arkd,indexer:arkd.indexer as never});
 const txidOf=(request:StockWireRequest)=>Transaction.fromPSBT(base64.decode(request.arkTx)).id;
-const refusedFlag=async(work:Promise<unknown>)=>await work.then(()=>undefined,(error:{refused?:boolean})=>error.refused);
+const refusedFlag=async(work:Promise<unknown>)=>await work.then(()=>assert.fail('the submission resolved, so it answered no refusal at all'),(error:{refused?:boolean})=>error.refused);
 
 test('the operator route submits a two-step batch and finalizes exactly the checkpoints arkd returned',async()=>{
  const arkd=net(),request=await batch();
