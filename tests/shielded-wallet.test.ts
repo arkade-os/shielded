@@ -2327,3 +2327,85 @@ test('a settle timeout on a pending spend carries no verdict, so only the paymen
   assert.deepEqual([outcomeUnknown(error,true),outcomeUnknown(error,false)],[true,false]);
  }finally{stopped=true;await wallet.dispose();}
 });
+
+const failureOf=async(handle:{settled():Promise<unknown>})=>await handle.settled().then(()=>assert.fail('expected a failure'),(error:unknown)=>error) as Error;
+
+test('a withdrawal refused before its notes are chosen reads as not sent, and one whose POST went unanswered stays unknown',async()=>{
+ const pool=sharedPool(),wallet=await open();wallet.api=pool.api;
+ try{
+  for(const [amount,text] of [[100n,'Withdraw at least 330 sats.'],[500n,'No single note covers this amount.']] as const){
+   const error=await failureOf(await wallet.withdraw(POOL_ADDRESS,amount));
+   assert.deepEqual([error.message,outcomeUnknown(error,true),wallet.inFlight.size],[text,false,0]);
+  }
+  await pool.fund(wallet,[{amount:600n}]);
+  wallet.api=(async(path:string,body?:unknown)=>path==='/spends'?Promise.reject(new Error('no answer')):pool.api(path,body)) as PoolApi;
+  const after=await failureOf(await wallet.withdraw(POOL_ADDRESS,500n));
+  assert.deepEqual([outcomeUnknown(after,true),wallet.inFlight.size],[true,1],'the POST may have landed, so its note stays held');
+ }finally{await wallet.dispose();}
+});
+
+test('a link refused before anything is sent reads as not sent, and a claim the pool refused as already spent stays unknown',async()=>{
+ const pool=sharedPool(),alice=await open(),carol=await open({secret:'33'.repeat(32)});
+ for(const w of [alice,carol])w.api=pool.api;
+ try{
+  const zero=await failureOf(await alice.mintLink(0n));
+  assert.deepEqual([zero.message,outcomeUnknown(zero,true),alice.inFlight.size],['A claim link needs an amount above zero.',false,0]);
+  await pool.fund(alice,[{amount:600n}]);await (await alice.mintLink(500n)).settled();
+  const token=alice.links()[0]!.token;
+  carol.api=(async(path:string,body?:unknown)=>path==='/spends'?Promise.reject(Object.assign(new Error('Refused by the pool.'),{status:400,code:'double-spend'})):pool.api(path,body)) as PoolApi;
+  const race=await failureOf(await carol.claimLink(token));
+  assert.deepEqual([race.message,outcomeUnknown(race,true)],['Someone claimed this link first, or an earlier claim of it is still pending.',true]);
+  carol.api=pool.api;await (await carol.claimLink(token)).settled();
+  const empty=await failureOf(await carol.claimLink(token));
+  assert.deepEqual([empty.message,outcomeUnknown(empty,true)],['This link is empty or already claimed.',false]);
+ }finally{for(const w of [alice,carol])await w.dispose();}
+});
+
+test('a shielding whose coin went before its self-send reads as not sent; a failed self-send, or a failure after it, stays unknown',async t=>{
+ const a=coin('a'.repeat(64),200),b=coin('b'.repeat(64),300);
+ for(const stage of ['gone','send','after'] as const){
+  const wallet=await open();
+  wallet.getSpendableVtxos=async()=>(stage==='gone'?[a]:[a,b]) as never;
+  const send=t.mock.method(Wallet.prototype,'send',async()=>{if(stage==='send')throw new Error('send refused');return 'c'.repeat(64);});
+  (wallet as any).depositCoin=async()=>{throw new Error('The deposit coin did not appear in your Arkade wallet.');};
+  try{
+   const error=await failureOf((await wallet.shield([a,b]))!);await flush();
+   const held=[a,b].filter(c=>(wallet as any).used.has(`${c.txid}:${c.vout}`)).length;
+   if(stage==='gone')assert.deepEqual([error.message,outcomeUnknown(error,true),held,send.mock.callCount()],['A selected deposit coin is no longer spendable.',false,0,0]);
+   else assert.deepEqual([outcomeUnknown(error,true),send.mock.callCount()],[true,1],stage);
+   if(stage==='send')assert.equal(held,2,'a self-send that may have gone keeps its coins');
+  }finally{send.mock.restore();await wallet.dispose();}
+ }
+});
+
+test('an exit refused before its withdrawal reads as not sent; one whose withdrawal went unanswered, or that failed after the pool paid, stays unknown',async()=>{
+ const wallet=await open(),withdrawn:string[]=[];
+ (wallet as any).withdrawal=(to:string)=>{withdrawn.push(to);return {settled:async()=>({railId:'shielded-withdraw'})};};
+ try{
+  const none=await failureOf(wallet.exitFromPool(1002,'No companion',async()=>exitHandle(),DEST));
+  assert.deepEqual([none.message,outcomeUnknown(none,true)],['A private on-chain exit needs the recoverable companion wallet, which is not open. Reload and try again.',false]);
+  const foreign=exitPayouts('ark');wallet.swaps=foreign.swaps;
+  const key=await failureOf(wallet.exitFromPool(1002,'Foreign key',async()=>exitHandle(),DEST));
+  assert.deepEqual([key.message,outcomeUnknown(key,true),withdrawn,foreign.log],['The exit payout key belongs to another Arkade server.',false,[],['reserve 0','release 0 false']]);
+  const unanswered=exitPayouts();wallet.swaps=unanswered.swaps;
+  (wallet as any).withdrawal=()=>({settled:async()=>{throw Object.assign(new Error('no answer'),{release:false});}});
+  assert.equal(outcomeUnknown(await failureOf(wallet.exitFromPool(1002,'Unanswered',async()=>exitHandle(),DEST)),true),true,'the withdrawal\'s own verdict passes through');
+  const paid=exitPayouts();wallet.swaps=paid.swaps;
+  (wallet as any).withdrawal=()=>{paid.pay();return {settled:async()=>({railId:'shielded-withdraw'})};};
+  assert.equal(outcomeUnknown(await failureOf(wallet.exitFromPool(1002,'Paid',async()=>{throw new Error('batch swap failed');},DEST)),true),true);
+ }finally{await wallet.dispose();}
+});
+
+test('the shared native guards are not marked: once a payment exists their refusals still read unknown',async t=>{
+ const wallet=await open(),input=coin();t.mock.method(Wallet.prototype,'send',async()=>'native');
+ const refusal=(run:()=>Promise<unknown>)=>run().then(()=>assert.fail('expected a refusal'),(error:unknown)=>error as Error);
+ try{
+  (wallet as any).used.add(`${input.txid}:0`);
+  const reserved=await refusal(()=>wallet.send({recipients:[{address:POOL_ADDRESS,amount:330}],selectedVtxos:[input] as never}));
+  (wallet as any).used.clear();(wallet as any).selfSending=true;
+  const preparing=await refusal(()=>wallet.send({recipients:[{address:POOL_ADDRESS,amount:330}]}));
+  (wallet as any).selfSending=false;(wallet as any).batchSwaps=false;
+  const stream=await refusal(()=>wallet.settle());
+  assert.deepEqual([reserved,preparing,stream].map(e=>[e.message.split(' ').slice(0,4).join(' '),outcomeUnknown(e,true)]),[['A selected coin is',true],['A shield deposit coin',true],['Renewal and on-chain exits',true]]);
+ }finally{await wallet.dispose();}
+});
