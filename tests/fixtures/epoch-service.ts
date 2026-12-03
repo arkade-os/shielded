@@ -99,7 +99,12 @@ export function offline(options:{finish?:boolean}={}){
    // A batch spends each coin through its checkpoint, so this is what /external asks the indexer about.
    for(const c of request.checkpoints.map(p=>Transaction.fromPSBT(base64.decode(p)))){
     txs.set(c.id,c);const {txid,index}=c.getInput(0),coin=coins.find(v=>v.txid===hex.encode(txid!)&&v.vout===index);
-    if(coin){coin.isSpent=true;coin.arkTxId=tx.id;}
+    if(coin){
+     coin.isSpent=true;coin.arkTxId=tx.id;
+     // A batch that spends a reserve pays it back at output 1, which the indexer lists with the asset it carried.
+     const moved=coin.assets.filter(a=>a.assetId!==token);
+     if(moved.length&&tx.outputsLength>1)coins.push({txid:tx.id,vout:1,value:Number(tx.getOutput(1).amount),script:hex.encode(tx.getOutput(1).script!),assets:moved,isSpent:false,expiresAt:new Date(Date.now()+30*86400_000)});
+    }
    }
    return {txid:tx.id,checkpointTxids:request.checkpoints.map(c=>Transaction.fromPSBT(base64.decode(c)).id),signedArkTx:request.arkTx,signedCheckpointTxs:request.checkpoints,weights:{ark:0,checkpoints:[]},network:'mutinynet',finality:'operator-preconfirmed'};
   },
@@ -116,10 +121,11 @@ export function offline(options:{finish?:boolean}={}){
   const address=new ArkAddress(hex.decode(serverKey),hex.decode(sent[0]!.script).subarray(2),'tark').encode(),txid=await wallet.wallet.send({recipients:[{address,amount:1000,extensions:[{payload}]}]});
   return {txid,vout:0,value:1000,sourceTxHex:hex.encode(txs.get(txid)!.toBytes(true,true))};
  };
- /** A plain coin of a depositor's, indexed with no asset; two of equal script and value would share a txid. */
- const fund=(script:Uint8Array,value:number)=>{
-  const tx=offlineNativeFixture([{script,amount:BigInt(value)}]);txs.set(tx.id,tx);
-  coins.push({txid:tx.id,vout:0,value,script:hex.encode(script),assets:[],isSpent:false,expiresAt:new Date(Date.now()+30*86400_000)});
+ /** A coin of a depositor's, with no asset unless one is named; two of equal script, value and assets would share a txid. */
+ const fund=(script:Uint8Array,value:number,assets:{assetId:string;amount:bigint}[]=[])=>{
+  const tx=offlineNativeFixture([{script,amount:BigInt(value)}],assets.length?[asset.Packet.create(assets.map(a=>asset.AssetGroup.create(asset.AssetId.fromString(a.assetId),null,[asset.AssetInput.create(0,a.amount)],[asset.AssetOutput.create(0,a.amount)],[])))]:[]);
+  txs.set(tx.id,tx);
+  coins.push({txid:tx.id,vout:0,value,script:hex.encode(script),assets,isSpent:false,expiresAt:new Date(Date.now()+30*86400_000)});
   return {txid:tx.id,vout:0};
  };
  const indexer={
