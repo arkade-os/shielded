@@ -703,6 +703,19 @@ test('renewal shows its own completed step or string error when it still owns th
  assert.equal(states.at(-1).error,'renew refused');assert.equal(states.at(-1).done,undefined);
 });
 
+test('a renewal that fails before it starts reads as failed unless its error is unknown by nature, and one that fails after it stays unknown',async()=>{
+ const last=async(error:unknown,start:boolean)=>{
+  const states:any[]=[],sheet=pageSheet(s=>states.push(s));
+  await assert.rejects(renewPageCoins(async started=>{if(start)started();throw error;},sheet),thrown=>thrown===error);
+  return states.at(-1);
+ };
+ const read=new FetchError('network unavailable',{url:'https://indexer.example/v1/indexer/vtxos',method:'GET'});
+ assert.deepEqual([(await last(read,false)).unknown,(await last(read,false)).error],[false,page.errorText(read)]);
+ assert.match(page.errorText(read),/could not be reached/,'the read keeps its own words');
+ assert.equal((await last(new FetchError('network unavailable',{method:'POST'}),false)).unknown,true,'a write with no answer may have run');
+ assert.equal((await last(new Error('settle refused'),true)).unknown,true);
+});
+
 const lightningFakes=()=>{
  const events:string[]=[];
  return {events,companion:{dispose:async()=>{events.push('companion');}},swaps:{[Symbol.asyncDispose]:async()=>{events.push('swaps');}},lnurl:{dispose:async()=>{events.push('lnurl');}}};

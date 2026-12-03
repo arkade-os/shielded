@@ -2409,3 +2409,22 @@ test('the shared native guards are not marked: once a payment exists their refus
   assert.deepEqual([reserved,preparing,stream].map(e=>[e.message.split(' ').slice(0,4).join(' '),outcomeUnknown(e,true)]),[['A selected coin is',true],['A shield deposit coin',true],['Renewal and on-chain exits',true]]);
  }finally{await wallet.dispose();}
 });
+
+test('renew says it started only right before it settles, and passes every error through as it came',async t=>{
+ const wallet=await open(),read=new Error('read failed'),refused=new Error('settle refused');let calls=0,seen=-1,fail=false;
+ const started=()=>{calls++;};
+ t.mock.method(Wallet.prototype,'settle',async()=>{seen=calls;if(fail)throw refused;return 'renewed';});
+ (wallet as any).sync=async()=>0;
+ try{
+  wallet.coins=async()=>{throw read;};
+  assert.equal(await wallet.renew(started).catch((error:unknown)=>error),read);assert.equal(calls,0);
+  wallet.coins=async()=>[coin()];
+  assert.equal(await wallet.renew(started),undefined);assert.equal(calls,0,'nothing needed renewing');
+  wallet.coins=async()=>[{...coin(),expiresAt:Date.now()}];(wallet as any).nativeOperations=1;
+  assert.equal(await wallet.renew(started),undefined);assert.equal(calls,0,'held off by a native operation');
+  (wallet as any).nativeOperations=0;
+  assert.equal(await wallet.renew(started),'renewed');assert.deepEqual([seen,calls],[1,1]);
+  fail=true;
+  assert.equal(await wallet.renew(started).catch((error:unknown)=>error),refused);assert.deepEqual([seen,calls],[2,2]);
+ }finally{await wallet.dispose();}
+});

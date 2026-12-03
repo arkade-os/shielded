@@ -952,11 +952,11 @@ export class ShieldedWallet extends Wallet {
   }));
  }
  /** The pool refuses coins near expiry; a batch swap renews them, after which auto-shield picks them up. */
- async renew():Promise<string|undefined>{
+ async renew(started?:()=>void):Promise<string|undefined>{
   if(this.nativeOperations||this.selfSending)return undefined;
   const pending=this.pendingOutpoints?.(),coins=(await this.coins()).filter(coin=>!pending?.has(`${coin.txid}:${coin.vout}`));
   if(this.nativeOperations||this.selfSending||!needsRenewal(coins,Date.now(),SHIELD_FLOOR_MS))return undefined;
-  const txid=await this.settle();
+  started?.();const txid=await this.settle();
   this.retryAt=0;await this.sync();this.changed();
   return txid;
  }

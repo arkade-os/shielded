@@ -291,7 +291,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const renew=async()=>{
   if(busyRef.current||restoring.current||!wallet)return;
   busyRef.current=true;setBusy(true);quotes.clear();setRenewNote(false);
-  try{const txid=await renewPageCoins(()=>wallet.renew(),sheetOwner);if(!txid&&mounted.current&&!restoring.current)setRenewNote(true);}
+  try{const txid=await renewPageCoins(started=>wallet.renew(started),sheetOwner);if(!txid&&mounted.current&&!restoring.current)setRenewNote(true);}
   catch{}
   finally{if(mounted.current&&!restoring.current){busyRef.current=false;setBusy(false);fundsRef.current?.watch.update();setTick(t=>t+1);}}
  };
