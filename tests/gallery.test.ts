@@ -79,7 +79,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-result-unknown-own','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'],
  ['send-result-unknown-other','This payment may still go through. The wallet couldn’t confirm it, so check Activity before you send it again.','Details'],
  ['send-result-changed','Not sent','Something changed after you reviewed this payment. Review it again.'],
- ['send-compose-amount','Max','Amount (sats)','You can send up to 184,250 sats in one payment.','Your balance is held in separate notes, and one payment can use three of them. To send more at once, merge the smallest notes, two at a time.','Merge two notes'],
+ ['send-compose-amount','Max','Amount (sats)','You can send up to 184,250 sats privately in one payment.','Your balance is held in separate notes, and one private payment can use three of them. To send more at once, merge the smallest notes, two at a time.','Merge two notes'],
  ['send-paste-nothing','Nothing to paste.'],
  ['send-paste-too-long','That text is too long to be an address or an invoice.'],
  ['status-soundbar-active','Step 2 of 5: Prove the payment on this device'],
