@@ -150,7 +150,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const [lnBoundsError,setLnBoundsError]=useState('');
  const [claim,setClaim]=useState(()=>location.pathname.replace(/\/+$/,'')==='/claim'?location.hash.slice(1):''),[claimView,setClaimView]=useState<ClaimView>(),[claimRead,setClaimRead]=useState(0),[minted,setMinted]=useState('');
  const lnurlRef=useRef<ReturnType<typeof createLnurlReceive>|undefined>(undefined),unifiedAddressRef=useRef(''),payoutWatchRevision=useRef(0),lnLimits=useRef<unknown>(undefined),lnLimitsRead=useRef(0),startingRef=useRef<Promise<unknown>|undefined>(undefined);
- const invoiceTried=useRef<bigint|undefined>(undefined),[invoiceBusy,setInvoiceBusy]=useState(false),[invoiceError,setInvoiceError]=useState(''),[privateNotice,setPrivateNotice]=useState('');
+ const invoiceTried=useRef<bigint|undefined>(undefined),[invoiceBusy,setInvoiceBusy]=useState(false),[invoiceError,setInvoiceError]=useState(''),[invoiceRetry,setInvoiceRetry]=useState(0),[privateNotice,setPrivateNotice]=useState('');
  const [,setQuoteRevision]=useState(0),[sent,setSent]=useState<{review:PaymentReview;started?:boolean;result?:{error?:string;unknown?:boolean;own?:boolean}}>(),[linkReview,setLinkReview]=useState<{at:number;amount:string;key:string}>(),sendShown=useRef(false),draft=useRef<SendDraft>({to:'',amount:'',assetId:'',withSats:''}),payment=useRef<PaymentReview|undefined>(undefined);
  const [assetRevision,setAssetRevision]=useState(0);
  const [contactsRevision,setContactsRevision]=useState(0),[offer,setOffer]=useState(''),[balanceHidden,setBalanceHidden]=useState(()=>storage.getItem(HIDE_BALANCE)==='1');
@@ -690,12 +690,12 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const readProblem=ready?[...new Set([startupError,refreshError,pullSyncError].filter(Boolean))].join(' '):'';
  const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;if(!refresh)return;setRetrying(true);void retryReads({sync:wallet&&pullSyncError?()=>wallet.syncIfMoved():undefined,refresh:()=>refresh.request(true)}).then(error=>{if(mounted.current){setRetrying(false);setPullSyncError(error);}});};
  useEffect(()=>{invoiceTried.current=undefined;setInvoiceError('');setInvoice(keptInvoice);},[lnAmount]);
- // Typing settles before an invoice is made; a failed amount is not retried until it changes.
+ // Typing settles before an invoice is made; a failed amount is retried only when it changes or on Try again.
  useEffect(()=>{
   if(invoiceAmount===undefined||!wantsInvoice||!wallet?.swaps||invoiceBusy||!receiveOpen||receiveBlocked||!needsInvoice(invoiceAmount,invoice,invoiceTried.current))return;
   const timer=setTimeout(()=>{invoiceTried.current=invoiceAmount;void createInvoice(invoiceAmount);},600);
   return()=>clearTimeout(timer);
- },[wantsInvoice,invoiceAmount,wallet?.swaps,invoiceBusy,receiveOpen,receiveBlocked,invoice]);
+ },[wantsInvoice,invoiceAmount,wallet?.swaps,invoiceBusy,receiveOpen,receiveBlocked,invoice,invoiceRetry]);
  const settled=!!pool||!!startupError||!!poolError;
   const opening=!!secret&&!wallet&&!startupFailure;
  const sendField=assetId?assetFieldOfId(assetId):0n,maxSend=wallet?wallet.maxPrivatePayment(sendField):0n;
@@ -953,7 +953,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
         {receivePaymentValue&&<p className="stock-muted" role="status">Requested {requestMeta?assetText(parseAssetAmount(amountNow,requestMeta.decimals)!,requestAsset,requestMeta):satsText(requestedAmount!)}.</p>}
         {!receiveBlocked&&receiveMode==='unified'&&<>
         {wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={readLnBounds}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}
-        {wantsInvoice&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>A Lightning invoice couldn’t be made for this amount.</span><details><summary>Details</summary>{invoiceError}</details></section>)}
+        {wantsInvoice&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{invoiceTried.current=undefined;setInvoiceError('');setInvoiceRetry(n=>n+1);}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}
         {privateNotice&&<p className="stock-blocked" role="alert">{privateNotice}</p>}
         {lnError&&<p className="stock-blocked" role="alert">{lnError}</p>}
         {payoutWatchError&&<p className="stock-blocked" role="alert">Payout watches are still catching up: {payoutWatchError} Shielded will retry them without blocking your address.</p>}

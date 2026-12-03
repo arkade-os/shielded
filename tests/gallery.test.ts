@@ -138,7 +138,7 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-invoice-received','Received.'],
  ['receive-invoice-limits-failed','No invoice to show.','Lightning invoices aren’t available right now.Try againDetailsNo Lightning swap is taking this amount right now.'],
  ['receive-invoice-no-swap','No invoice for this amount.','No Lightning swap is taking this amount right now.'],
- ['receive-invoice-failed','No invoice for this amount.','A Lightning invoice couldn’t be made for this amount.DetailsFailed to fetch'],
+ ['receive-invoice-failed','No invoice for this amount.','The invoice couldn’t be made.Try againDetailsFailed to fetch'],
  ['receive-loading','Preparing your shielded address…'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
