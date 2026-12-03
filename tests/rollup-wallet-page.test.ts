@@ -624,6 +624,7 @@ test('the banner says raised only when no part of the fee fell',()=>{
 test('a waiting invoice names the deposit fee the pool takes from what arrives',()=>{
  assert.equal(invoiceFeeClause(undefined,5_050n,50n),'');
  assert.equal(invoiceFeeClause(flat,5_050n,50n),' and the deposit fee takes 100 sats');
+ assert.equal(invoiceFeeClause({fixedSats:1,bps:0},1_050n,50n),' and the deposit fee takes 1 sat');
  assert.equal(invoiceFeeClause({fixedSats:0,bps:100},10_100n,100n),' and the deposit fee takes 100 sats','1% of the 10,000-sat payout, not of the 10,100 paid');
 });
 
@@ -755,7 +756,7 @@ test('Receive says what failed in its own words, keeps the raw text under Detail
  assert.ok(wallet.includes('{wantsInvoice&&invoiceAmount!==undefined&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{invoiceTried.current=undefined;setInvoiceError(\'\');setInvoiceRetry(n=>n+1);}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}'),'the wallet\'s own sentence stands alone');
  assert.ok(wallet.includes("invoiceError?'No invoice to show.'"),'the notice below says why');
  assert.ok(wallet.includes("},[wantsInvoice,invoiceAmount,wallet?.swaps,invoiceBusy,receiveOpen,receiveBlocked,invoice,invoiceRetry]);"),'Try again goes through the settle and the invoiceBusy guard, never straight to createInvoice');
- assert.ok(wallet.includes('`Waiting for a payment of ${sats(i.pays)} sats. The Lightning service keeps ${sats(i.fee)} sats${invoiceFeeClause(fee,i.pays,i.fee)}.`'));
+ assert.ok(wallet.includes('`Waiting for a payment of ${sats(i.pays)} sats. The Lightning service keeps ${satsText(i.fee)}${invoiceFeeClause(fee,i.pays,i.fee)}.`'));
  assert.equal(`The Lightning service keeps 23 sats${invoiceFeeClause({fixedSats:200,bps:50},2123n,23n)}.`,'The Lightning service keeps 23 sats and the deposit fee takes 200 sats.');
  assert.ok(wallet.includes("{funding:'Paid. Receiving the sats…',funded:'Paid. Receiving the sats…',claimed:'Received.',lapsed:'It expired unpaid.'}"),'a payout below the minimum, or one while shielding is paused, does not move in');
 });

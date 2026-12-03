@@ -122,7 +122,7 @@ export function listedAssetLine(coins:readonly ArkCoin[],fee:DepositFeeSchedule|
 }
 export const invoiceFeeClause=(fee:DepositFeeSchedule|undefined,pays:bigint,swapFee:bigint)=>{
  const payout:ShieldPlan={kind:'btc',coins:[],amount:Number(pays-swapFee)},owed=planFeeOf(payout,fee);
- return owed&&shieldableWithFee(payout,fee)?` and the deposit fee takes ${grouped(owed)} sats`:'';
+ return owed&&shieldableWithFee(payout,fee)?` and the deposit fee takes ${satsText(owed)}`:'';
 };
 const LIGHTNING_REST='move into the pool while this page is open; smaller payouts stay outside and are never combined automatically.';
 /** The deposit rule only grows with the amount, so bisection finds the least payout it lets in, exactly. */

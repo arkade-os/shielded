@@ -99,7 +99,7 @@ const whereOf=(kind:string|undefined,received:boolean)=>(kind?WHERE[kind]:undefi
 type Invoice={id:string;bolt11:string;outcome:Outcome;amount:bigint;pays:bigint;fee:bigint;failure?:string};
 type LnurlService=ReturnType<typeof createLnurlReceive>;
 const INVOICE:Partial<Record<Outcome,string>>={funding:'Paid. Receiving the sats…',funded:'Paid. Receiving the sats…',claimed:'Received.',lapsed:'It expired unpaid.'};
-const invoiceLine=(i:Invoice,fee:DepositFeeSchedule|undefined)=>i.outcome==='accepted'||i.outcome==='open'?`Waiting for a payment of ${sats(i.pays)} sats. The Lightning service keeps ${sats(i.fee)} sats${invoiceFeeClause(fee,i.pays,i.fee)}.`
+const invoiceLine=(i:Invoice,fee:DepositFeeSchedule|undefined)=>i.outcome==='accepted'||i.outcome==='open'?`Waiting for a payment of ${sats(i.pays)} sats. The Lightning service keeps ${satsText(i.fee)}${invoiceFeeClause(fee,i.pays,i.fee)}.`
  :INVOICE[i.outcome]??`The swap ${i.outcome==='needs_recovery'?'needs recovery':'failed'}${i.failure?`: ${i.failure}`:'.'}`;
 const LINK_STATE={unclaimed:'Unclaimed',claimed:'Claimed','taken-back':'Taken back'} as const;
 type ClaimView={notes:{asset:bigint;amount:bigint}[];mine:boolean}|{error:string};
