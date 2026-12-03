@@ -12,7 +12,7 @@ import {assetFieldOfId,destinationFieldOf,groupIdOf,noteOf,statementOf,type Hash
 import {RollupNullifiers} from '../../packages/protocol/src/rollup/nullifiers.ts';
 import {ctDigestOf,openRollupNotes,ROLLUP_RECORD_BYTES,viewEcdh} from '../../packages/protocol/src/rollup/wallet.ts';
 import {openStockJournal,type StockReleasePin} from '../stock/journal.ts';
-import {stockCustomerSigned,stockSignedWeights,verifyStockCustomerSignatures,type StockNativeReceipt,type StockWireRequest} from '../stock/transport.ts';
+import {stockCustomerSigned,stockSignedWeights,verifyStockCustomerSignatures,type StockNativeReceipt,type StockSignedResponse,type StockWireRequest} from '../stock/transport.ts';
 import {BATCH_WAIT_MS,JOIN_BATCH_WAIT_MS,selectRollupBatch,type RollupSelection,type RollupSpend} from './batcher.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupWitness,type RollupCoin,type RollupEpochLeaves} from './covenant.ts';
 import {encodeEpochNfArchive,epochNfArchivePath,readEpochNfArchive} from './epoch-archive-file.ts';
@@ -27,6 +27,8 @@ export interface RollupDepositFacts {txid:string;vout:number;value:number;script
 export interface RollupTransport {
  submit(request:StockWireRequest,firstDeposit:number):Promise<StockNativeReceipt>;
  lookup(request:StockWireRequest):Promise<StockNativeReceipt|undefined>;
+ /** The operator route alone has one: it finalizes the transaction arkd holds. */
+ finish?(request:StockWireRequest):Promise<StockSignedResponse|undefined>;
  verify(request:StockWireRequest,receipt:StockNativeReceipt):void;
  unspent(coin:{txid:string;vout:number}):Promise<boolean>;
  /** The transaction that spent a coin, when the network shows it spent. */
@@ -74,7 +76,7 @@ export type RollupTick={txid:string;batch:number;timings?:RollupTimings}|{blocke
 export const ROLLUP_RESEND_GRACE_MS=120_000;
 /** A follow of the operator's own batch waits this long after it landed for the network to confirm its plan, then gives up the plan's note records rather than block the pool for good. */
 export const OWN_FOLLOW_GRACE_MS=30*60_000;
-/** A refusal this quick is the emulator's own answer, not a finalize that hung: its grace only covers indexer lag. */
+/** A refusal this quick is the co-signer's own answer, not a finalize that hung: its grace only covers indexer lag. */
 export const ROLLUP_QUICK_REFUSAL_MS=15_000;
 /** How long the first member of a group waits for the rest before the group is dropped. */
 export const ROLLUP_GROUP_WAIT_MS=120_000;

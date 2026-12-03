@@ -1,6 +1,7 @@
-import {RestEmulatorProvider,RestIndexerProvider} from '@arkade-os/sdk';
-import {assertStockWeightBudget,type StockNetworkInfo} from '../stock/network.ts';
-import {createStockMutinynetTransport,stockSignedWeights,verifyStockCustomerSignatures,verifyStockResponse} from '../stock/transport.ts';
+import {base64} from '@scure/base';
+import {isArkError,RestArkProvider,RestEmulatorProvider,RestIndexerProvider,Transaction} from '@arkade-os/sdk';
+import {assertStockWeightBudget,stockSingleKeyPool,type StockNetworkInfo} from '../stock/network.ts';
+import {createStockMutinynetTransport,stockHeldTransaction,stockSignedWeights,verifyStockCustomerSignatures,verifyStockResponse,type StockNativeReceipt,type StockSignedResponse,type StockWireRequest} from '../stock/transport.ts';
 import type {RollupDepositFacts,RollupTransport} from './epoch-operator.ts';
 
 const holdings=(assets:readonly {assetId:string;amount:bigint}[])=>assets.map(a=>`${a.assetId}:${a.amount}`).sort().join(',');
@@ -24,21 +25,57 @@ export function landedOrAnswered<T>(answer:Promise<T>,landed:()=>Promise<T|undef
 /** Only the emulator's own error body is a refusal; a dead link or a proxy's error page says nothing about the batch. */
 export const emulatorRefused=(error:unknown)=>error instanceof Error&&/^Failed to submit tx to emulator: \{"code":\d+/.test(error.message);
 
-/** Batches go through the Arkade emulator; the rollup pays up to the operator's own weight limit, not the stock profile's. */
-export function createRollupTransport(network:StockNetworkInfo,providers:{emulator?:Pick<RestEmulatorProvider,'submitTx'>;indexer?:Pick<RestIndexerProvider,'getVirtualTxs'|'getVtxos'>}={}):RollupTransport&{fresh(coin:RollupDepositFacts,floorMs:number):Promise<boolean>} {
+/**
+ * The operator co-signs its own leaf, so nobody else will finalize: a transaction arkd holds is therefore finished wherever
+ * the pool looks for it. `refused` is marked only for arkd's own error that neither names this transaction nor leaves a
+ * complete copy of it at the indexer; an indexer that cannot be asked marks nothing.
+ */
+function rollupOperatorRoute(rollup:StockNetworkInfo,ark:Pick<RestArkProvider,'submitTx'|'finalizeTx'>,indexer:Pick<RestIndexerProvider,'getVirtualTxs'>,landed:(request:StockWireRequest)=>Promise<StockNativeReceipt|undefined>){
+ const txidOf=(request:StockWireRequest)=>Transaction.fromPSBT(base64.decode(request.arkTx)).id;
+ const finish=async(request:StockWireRequest):Promise<StockSignedResponse|undefined>=>{
+  const held=await stockHeldTransaction(request,indexer);if(!held)return;
+  await ark.finalizeTx(txidOf(request),held.signedCheckpointTxs);
+  return held;
+ };
+ return {finish,
+  lookup:async(request:StockWireRequest)=>{
+   const found=await landed(request);if(found)return found;
+   const held=await finish(request);
+   return held?verifyStockResponse(request,held,rollup):undefined;
+  },
+  cosigner:{submitTx:async(arkTx:string,checkpoints:string[])=>{
+   const request={arkTx,checkpoints};
+   let response:Awaited<ReturnType<typeof ark.submitTx>>;
+   try{response=await ark.submitTx(arkTx,checkpoints);}
+   catch(error){
+    const held=await finish(request).then(answer=>answer??false).catch(()=>undefined);
+    if(held)return held;
+    throw held===false&&isArkError(error)&&error.name!=='INTERNAL_ERROR'&&!error.message.includes(txidOf(request))?Object.assign(error,{refused:true}):error;
+   }
+   await ark.finalizeTx(txidOf(request),response.signedCheckpointTxs);
+   return {signedArkTx:response.finalArkTx,signedCheckpointTxs:response.signedCheckpointTxs};
+  }}};
+}
+
+/** Batches go through the Arkade emulator, or through the operator itself when it holds the pool's only co-signing key; the rollup pays up to the operator's own weight limit, not the stock profile's. */
+export function createRollupTransport(network:StockNetworkInfo,providers:{emulator?:Pick<RestEmulatorProvider,'submitTx'>;indexer?:Pick<RestIndexerProvider,'getVirtualTxs'|'getVtxos'>;ark?:Pick<RestArkProvider,'submitTx'|'finalizeTx'>}={}):RollupTransport&{fresh(coin:RollupDepositFacts,floorMs:number):Promise<boolean>} {
  const rollup={...network,weightLimit:network.operatorMaxWeight};
  const stock=createStockMutinynetTransport(rollup,providers);
- const emulator=providers.emulator??new RestEmulatorProvider(network.emulatorUrl),indexer=providers.indexer??new RestIndexerProvider(network.indexerUrl??network.arkUrl);
+ const indexer=providers.indexer??new RestIndexerProvider(network.indexerUrl??network.arkUrl);
+ const operator=stockSingleKeyPool(network)?rollupOperatorRoute(rollup,providers.ark??new RestArkProvider(network.arkUrl),indexer,stock.lookup):undefined;
+ const emulator=operator?.cosigner??providers.emulator??new RestEmulatorProvider(network.emulatorUrl!);
  const coinOf=async(coin:{txid:string;vout:number})=>(await indexer.getVtxos({outpoints:[coin]})).vtxos.find(v=>v.txid===coin.txid&&v.vout===coin.vout);
  const live=(v:Awaited<ReturnType<typeof coinOf>>)=>!!v&&!v.isSpent&&!v.isSwept&&!v.isUnrolled;
+ const lookup=operator?.lookup??stock.lookup;
  return {
-  lookup:stock.lookup,
+  lookup,
+  ...(operator?{finish:operator.finish}:{}),
   verify:(request,receipt)=>{if(JSON.stringify(verifyStockResponse(request,receipt,rollup))!==JSON.stringify(receipt))throw new Error('Rollup acceptance receipt is inconsistent.');},
   submit:async(request,firstDeposit)=>{
    assertStockWeightBudget(rollup,stockSignedWeights(request,true));
    verifyStockCustomerSignatures(request,network.serverKey,firstDeposit);
-   const answer=emulator.submitTx(request.arkTx,request.checkpoints).then(response=>verifyStockResponse(request,response,rollup),(error:unknown)=>{throw emulatorRefused(error)?Object.assign(error as Error,{refused:true}):error;});
-   return landedOrAnswered(answer,()=>stock.lookup(request));
+   const answer=emulator.submitTx(request.arkTx,request.checkpoints).then(response=>verifyStockResponse(request,response,rollup),(error:unknown)=>{throw !operator&&emulatorRefused(error)?Object.assign(error as Error,{refused:true}):error;});
+   return landedOrAnswered(answer,()=>lookup(request));
   },
   unspent:async coin=>live(await coinOf(coin)),
   spentBy:async coin=>{const v=await coinOf(coin);return v?.isSpent?v.arkTxId||v.settledBy||'an unknown transaction':undefined;},

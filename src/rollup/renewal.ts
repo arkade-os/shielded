@@ -3,7 +3,7 @@ import {schnorr} from '@noble/curves/secp256k1.js';
 import {arkade,asset,Batch,EmulatorPacket,Estimator,Extension,Intent,networks,RestArkProvider,RestEmulatorProvider,RestIndexerProvider,SettlementEventType,Transaction,UnknownPacket,withPrevTxs,type ArkadeBatchInput,type Identity,type IntentFeeConfig,type VtxoScript} from '@arkade-os/sdk';
 import {RawWitness} from '@scure/btc-signer';
 import {base64,hex} from '@scure/base';
-import type {StockNetworkInfo} from '../stock/network.ts';
+import {stockSingleKeyPool,type StockNetworkInfo} from '../stock/network.ts';
 import {decodeStockIndexerTransaction} from '../stock/indexer.ts';
 import {openCustomerArkWallet,withArkWallet} from '../stock/ark-wallet.ts';
 import {ROLLUP_STATE_PACKET,type RollupEpochLeaves} from './covenant.ts';
@@ -99,6 +99,11 @@ export function rollupForfeitsForArkd(fee:readonly {txid:string;vout:number}[],s
  const byCoin=new Map(answered.map(a=>[forfeitCoinOf(a),a])),mine=new Set(fee.map(c=>`${c.txid}:${c.vout}`));
  return sent.map(forfeit=>{const coin=forfeitCoinOf(forfeit);return mine.has(coin)?forfeit:byCoin.get(coin)??forfeit;});
 }
+/** The emulator's seat when the operator holds its key: arkd signs the pool's inputs on registerIntent, so the proof and the forfeits pass straight through. */
+export const rollupOperatorEmulator={
+ submitIntent:async(intent:{proof:string})=>intent.proof,
+ submitFinalization:async(_intent:unknown,forfeits:string[])=>({signedForfeits:forfeits}),
+} satisfies Pick<RestEmulatorProvider,'submitIntent'|'submitFinalization'> as unknown as RestEmulatorProvider;
 /** The emulator provider the batch handler must use: only what this returns from submitFinalization reaches arkd. */
 export function rollupFeeEmulator(emulator:RestEmulatorProvider,fee:readonly {txid:string;vout:number}[]):RestEmulatorProvider {
  if(!fee.length)return emulator;
@@ -118,7 +123,8 @@ export interface RollupRenewalProviders {ark?:RestArkProvider;emulator?:RestEmul
 export async function renewRollupPool(o:{network:StockNetworkInfo;identity:Identity;operatorSecret:Uint8Array;pool:VtxoScript;renewLeaf:Uint8Array;leaves:RollupEpochLeaves;token:string;archive:RollupArchive;reserves?:readonly string[];
  /** Called with the registered intent id before the round is joined; arkd re-queues that intent until it confirms or is cleared. */
  onIntent?(intentId:string):Promise<void>|void;providers?:RollupRenewalProviders}):Promise<Pick<RollupArchive,'head'|'reserves'>&{commitment:string}> {
- const ark=o.providers?.ark??new RestArkProvider(o.network.arkUrl),emulator=o.providers?.emulator??new RestEmulatorProvider(o.network.emulatorUrl);
+ const ark=o.providers?.ark??new RestArkProvider(o.network.arkUrl);
+ const emulator=stockSingleKeyPool(o.network)?rollupOperatorEmulator:o.providers?.emulator??new RestEmulatorProvider(o.network.emulatorUrl!);
  const indexer=o.providers?.indexer??new RestIndexerProvider(o.network.indexerUrl??o.network.arkUrl);
  const carried=carriedReserves(o.archive.reserves,o.reserves),reserves=Object.entries(carried);
  const points=rollupPoolPoints({head:o.archive.head,reserves:carried});
