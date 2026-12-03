@@ -2502,6 +2502,19 @@ test('a refusal only freeing both holds would fix still says the notes are held'
  }finally{await wallet.dispose();}
 });
 
+test('a hold the choice itself releases still reads as held',async()=>{
+ const wallet=await open();
+ try{
+  await fundPrivate(wallet,[{amount:300n},{amount:300n}]);
+  const note=wallet.account.notes()[0]!.nullifier;wallet.notes.inFlight.add(note);
+  // The live set is the one the flow hands in, so a hold dropped during the first choice is gone by the time its size is read.
+  const account=wallet.account,real=account.pay.bind(account);let calls=0;
+  account.pay=((...args:Parameters<typeof real>)=>++calls>1?real(...args):real(...args).catch((error:unknown)=>{wallet.notes.inFlight.delete(note);throw error;})) as typeof account.pay;
+  const error=await failureOf(await wallet.pay(recipient.address,500n));
+  assert.deepEqual([error.message,calls],[HELD_TEXT,2]);
+ }finally{await wallet.dispose();}
+});
+
 test('two payments started together never choose one note, and the second says the note is held',async()=>{
  const wallet=await open(),proof=deferred<void>(),reached=deferred<void>();
  let proofs=0,posts=0;
