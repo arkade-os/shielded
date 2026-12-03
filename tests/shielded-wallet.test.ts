@@ -2425,9 +2425,12 @@ test('a payment the account refuses while choosing its notes reads as not sent, 
   try{
    const pool=await fundPrivate(wallet,[{amount:40n,asset:assetFieldOfId(TOKEN)},{amount:400n},{amount:500n}]);
    wallet.api=(async(path:string,body?:unknown)=>{if(path==='/spends')posts++;return pool.api(path,body as never);}) as PoolApi;
+   let thrown:unknown;const seen=(e:unknown)=>{thrown=e;throw e;},pay=wallet.account.pay.bind(wallet.account),withdrawAsset=wallet.account.withdrawAsset.bind(wallet.account);
+   wallet.account.pay=(...args)=>pay(...args).catch(seen);wallet.account.withdrawAsset=(...args)=>withdrawAsset(...args).catch(seen);
    const error=await failureOf(await run(wallet));
    assert.deepEqual([error.message,outcomeUnknown(error,true),(error as {release?:unknown}).release,wallet.inFlight.size,posts],[text,false,true,0,0]);
    assert.deepEqual(failedSend(error,true),{unknown:false,error:text},'the Send sheet says Not sent, with the account\'s own sentence');
+   assert.equal(error.cause,thrown,'the mark keeps the account\'s own error as its cause, so a code down its chain still counts');
   }finally{await wallet.dispose();}
  }
 });
