@@ -766,3 +766,10 @@ test('expiring sats say when, from the shielding floor itself, and offer renewin
  assert.ok(wallet.includes('<p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p>')&&wallet.includes('<p className="stock-muted">These units are outside your private balance until you move them back.{payoutFee}</p>'));
  assert.ok(wallet.includes('` A single payout moves back into the pool without the deposit fee, and two or more together would pay it, so Shield again moves one payout at a time.${feePaused?\' Accept the new fee above to move payouts back.\':\'\'}`'),'kept: a refused exemption makes even one payout pay the fee');
 });
+
+test('accepting the fee says shielding is back on, and a refusal keeps its raw text under Details apart from the unsaved-session line',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('{feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is back on.</section>}'),'it prints only once nothing is paused');
+ assert.ok(wallet.includes("  setFeeNotice('');setFeeError('');setFeeConfirmed(false);\n  const settle=(held:boolean,notice='',failed='')=>{if(mounted.current&&!restoring.current){setFeeConfirmed(held);setFeeNotice(notice);setFeeError(failed);}};\n  void target.acceptDepositFee(shown).then(()=>settle(true),error=>{if(acceptsDepositFee(shown,target.acceptedDepositFee))settle(true,'Accepted for this session, but this browser could not save it.');else settle(false,'',errorText(error));});"),'its own state, so a later pause that resets feeConfirmed cannot reword the unsaved-session line');
+ assert.ok(wallet.includes("{ready&&feeNotice&&<p className=\"stock-blocked\" role=\"alert\">{feeNotice}</p>}{ready&&feeError&&<section className=\"stock-warning\" role=\"alert\"><span>The new fee couldn’t be accepted. Try again.</span><details><summary>Details</summary>{feeError}</details></section>}"));
+});
