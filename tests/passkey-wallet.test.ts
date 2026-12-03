@@ -316,7 +316,7 @@ test('a locked create writes its dates before the lock, so a torn write leaves n
 test('a no-PRF passkey on restore names the recovery phrase as the only way back, and never turns passkeys off',()=>{
  const named=(name:string)=>Object.assign(new Error('x'),{name});
  const unavailable=named('PrfUnavailable');
- assert.match(passkeyNextStep(unavailable,'restore')!.message,/only that wallet’s recovery phrase can restore it/);
+ assert.match(passkeyNextStep(unavailable,'restore')!.message,/^This passkey can’t make wallet keys on this device\. Restore the wallet with its recovery phrase instead\.$/);
  assert.match(passkeyNextStep(unavailable)!.message,/Create or restore a wallet with a recovery phrase/,'create text is unchanged');
  assert.deepEqual(passkeyFailureView(unavailable,'restore'),{message:passkeyNextStep(unavailable,'restore')!.message,disablePasskeys:false});
  assert.equal(passkeyFailureView(unavailable,'create').disablePasskeys,true);

@@ -370,7 +370,7 @@ export const PASSKEY_STEPS:Record<PasskeyOutcome,string>={
  uncounted:'That passkey did not say how many recovery words its wallet has, so no wallet was restored. Restore with your recovery phrase, or with the device that created the passkey.',
  fallback:'This passkey can’t make wallet keys on this device, so no wallet was created. Create a wallet with a recovery phrase instead.',
 };
-const RESTORE_UNAVAILABLE='This passkey can’t make wallet keys on this device. If its wallet was made on another device without passkey keys, only that wallet’s recovery phrase can restore it.';
+const RESTORE_UNAVAILABLE='This passkey can’t make wallet keys on this device. Restore the wallet with its recovery phrase instead.';
 /** Only a cancel offers the passkey again: a retry of the others would make another passkey that fails the same way. */
 export function passkeyNextStep(error:unknown,mode:'create'|'restore'='create'){
  const failure=passkeyFailure(error),name=(error as {userName?:unknown})?.userName;

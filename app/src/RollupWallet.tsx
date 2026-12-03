@@ -141,7 +141,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const pageNode=useRef<HTMLDivElement>(null);
  const panelNode=useRef<HTMLElement>(null),panelBody=useRef<HTMLDivElement>(null),dockNode=useRef<HTMLElement>(null),mainTabsNode=useRef<HTMLElement>(null),recipientNode=useRef<HTMLInputElement>(null),amountNode=useRef<HTMLInputElement>(null),handledPaymentRequest=useRef<number|undefined>(undefined);
  const dockLens=useRef<HTMLSpanElement>(null),mainLens=useRef<HTMLSpanElement>(null);
- const [listed,setListed]=useState(''),[restoreError,setRestoreError]=useState(''),[clearError,setClearError]=useState(''),[pullSyncError,setPullSyncError]=useState(''),[retrying,setRetrying]=useState(false),[renewNote,setRenewNote]=useState(false),[showView,setShowView]=useState(false),[showFull,setShowFull]=useState(false),[securityView,setSecurityView]=useState<WalletSecurityView|null>(null),[restoreStarted,setRestoreStarted]=useState(false),[aboutOpen,setAboutOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[phraseChecked,setPhraseChecked]=useState(false);
+ const [listed,setListed]=useState(''),[restoreError,setRestoreError]=useState(''),[clearError,setClearError]=useState(''),[clearing,setClearing]=useState(false),[pullSyncError,setPullSyncError]=useState(''),[retrying,setRetrying]=useState(false),[renewNote,setRenewNote]=useState(false),[showView,setShowView]=useState(false),[showFull,setShowFull]=useState(false),[securityView,setSecurityView]=useState<WalletSecurityView|null>(null),[restoreStarted,setRestoreStarted]=useState(false),[aboutOpen,setAboutOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[phraseChecked,setPhraseChecked]=useState(false);
  const [listingError,setListingError]=useState<{id:string;message:string}>();
  const [invoice,setInvoice]=useState<Invoice>(),[lnAmount,setLnAmount]=useState(''),[lnAmountFor,setLnAmountFor]=useState(''),[unifiedAddress,setUnifiedAddress]=useState(''),[lnBusy,setLnBusy]=useState(false),[lnError,setLnError]=useState(''),[payoutWatchError,setPayoutWatchError]=useState(''),[unifiedStage,setUnifiedStage]=useState('Reading your saved receiver'),[unifiedStalled,setUnifiedStalled]=useState(false),[lnBounds,setLnBounds]=useState<InvoiceBounds>();
  const [documentVisible,setPageVisible]=useState(()=>!document.hidden),[nativeActive,setNativeActive]=useState(true);
@@ -743,7 +743,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(revealing.current)return;
   revealing.current=true;setRevealError('');
   const request=phrasePrompt.current.begin(),original=storage.getItem(SECRET);
-  const current=()=>{request.current();if(!mounted.current||!phraseCurrent.current||storage.getItem(SECRET)!==original)throw new Error('The recovery request was closed.');};
+  const current=()=>{request.current();if(!mounted.current||!phraseCurrent.current||storage.getItem(SECRET)!==original)throw new Error('Your recovery phrase wasn’t shown because the request was interrupted. Try again.');};
   void (async()=>{
    const guard=sessionGuard??(()=>{});
    const check=()=>{current();guard();};check();
@@ -841,9 +841,9 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const clearWallet=async()=>{
   if(!onClearWallet)throw new Error('This host cannot clear its wallet data.');
   if(busyRef.current||handleBusy.current||actions.current?.busy)throw new Error('Wait for the current wallet operation to finish before clearing it.');
-  busyRef.current=true;setBusy(true);setClearError('');
+  busyRef.current=true;setBusy(true);setClearing(true);setClearError('');
   try{await onClearWallet();}
-  catch(error){if(mounted.current){setClearError(errorText(error));busyRef.current=false;setBusy(false);}throw error;}
+  catch(error){if(mounted.current){setClearError(errorText(error));busyRef.current=false;setBusy(false);setClearing(false);}throw error;}
  };
  const closeAbout=useCallback(()=>setAboutOpen(false),[]);
  const activity=soundbarItem({sheet,recovering:recovering.size>0,inFlight,recoveryLine:RECOVERY_LINE});
@@ -934,7 +934,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    {claim&&<section className="stock-card"><h2>{claimView&&'mine' in claimView&&claimView.mine?'Your claim link':'A claim link for you'}</h2>
     {claimProblem?<p className="stock-blocked">{claimProblem}</p>
      :!claimView?<p className="stock-muted">Reading the link…</p>
-     :'error' in claimView?<p className="stock-blocked">{claimView.error}</p>
+     :'error' in claimView?<section className="stock-warning"><span>This link couldn’t be read.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setClaimRead(n=>n+1)}>Try again</button></p><details><summary>Details</summary>{claimView.error}</details></section>
      :!claimView.notes.length?<p className="stock-muted">This link is empty or already claimed.</p>
      :<><p><b>{holdingsText(claimView.notes,field=>wallet?.assetIdOf(field),assetLabel)}</b></p>
       <p className="stock-muted">{claimView.mine?'You created this link and nobody has claimed it yet. Taking it back returns it to your shielded balance.':'Claiming moves it privately into this wallet. Onlookers see neither the amount nor who claimed it; whoever made the link sees only that it was claimed.'}</p>
@@ -1006,7 +1006,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
        <section className="stock-security-key"><h4>Full viewing key · sees spends</h4>{showFull?<><Copyable value={wallet.fullViewingKey()}/><p className="stock-muted">Shows every note this wallet received and which ones it spent, so also how much each payment out sent, forever. It cannot spend and cannot freeze your notes. <a className="stock-txlink" href={`/watch#${wallet.fullViewingKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={()=>setShowFull(true)}>Show full viewing key</button>}</section></>:<p className="stock-muted">Viewing access is available when the wallet is ready.</p>}</>}
       {securityView==='clear'&&<><p className="stock-blocked"><strong>This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.</strong> If you have not saved the recovery phrase, you will not be able to recover these funds here.</p>
        <p className="stock-muted">Pending Lightning swaps and payouts may still need their saved recovery records. Finish or recover them before clearing the wallet.</p>
-       {clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type="button" className="stock-ghost" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type="button" className="stock-danger" disabled={walletBusy||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}
+       {clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type="button" className="stock-ghost" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<><button type="button" className="stock-danger" disabled={walletBusy||receiveBlocked} onClick={()=>void clearWallet()}>{clearing?'Clearing wallet…':'Clear wallet permanently'}</button>{walletBusy&&!clearing&&<p className="stock-muted">Wait until the wallet finishes what it’s doing, then clear it.</p>}</>}
        {clearError&&<p className="stock-blocked" role="alert">{clearError}</p>}</>}
     {securityView==='details'&&ready&&<><p className="stock-muted">Pool activity: {wallet?.batchCount()??0} batches</p>
     {((wallet?.shieldedNotes().length??0)>0||reserves.some(id=>assetUnits(id)>0n))&&<div className="stock-notes">

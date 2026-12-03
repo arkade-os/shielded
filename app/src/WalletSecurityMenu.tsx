@@ -59,7 +59,7 @@ const BACKUP_LINE='These 24 words are another way of writing this same wallet. T
 
 /** The words exist in the page only while `reveal` holds, which every hiding path clears. */
 export function WalletPhrasePanel({words,secret,reveal,phrase,error,created,backup=false,onReveal,onHide,onSaved,onBackup}:{words:number;secret:boolean;reveal:boolean;phrase:string;error:string;created:number;backup?:boolean;onReveal:()=>void;onHide:()=>void;onSaved?:()=>void;onBackup?:()=>void}){
- return <><p className="stock-muted">These {words} words restore your pool notes and Arkade keys. Anyone with them can spend your funds. Keep this browser&apos;s data while Lightning swaps or payouts are pending: the phrase alone does not restore every outstanding swap. A fresh browser recovers your Lightning address on its own; direct swaps also need their stored recovery records.</p>
+ return <><p className="stock-muted">These {words} words restore your wallet. Anyone with them can spend your money. If a Lightning payment is in progress, keep the wallet’s data on this device too: the phrase alone can’t finish it.</p>
   {secret?(reveal?<WalletPhrase phrase={phrase} onHide={onHide} onSaved={onSaved}/>:<div className="stock-phrase-cover">{backup&&<p className="stock-muted">{BACKUP_LINE}</p>}<p>Make sure no one can see your screen.</p><button type="button" className="stock-ghost" onClick={onReveal}>Reveal recovery phrase</button></div>):<p className="stock-muted">No recovery phrase is available in this browser.</p>}
   {error&&<p className="stock-blocked" role="alert">{error}</p>}
   {error&&onBackup&&<><p className="stock-muted">{BACKUP_LINE}</p><button type="button" className="stock-ghost" onClick={onBackup}>Show a 24-word backup instead</button></>}

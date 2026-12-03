@@ -152,7 +152,9 @@ test('Clear wallet asks for the recovery phrase first until it is saved or seen 
  assert.equal(clearNeedsBackup(true,true,false),false,'backed up');
  assert.equal(clearNeedsBackup(false,false,false),false,'nothing in this browser to back up');
  const wallet=page();
- assert.ok(wallet.includes("{clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type=\"button\" className=\"stock-ghost\" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type=\"button\" className=\"stock-danger\" disabled={walletBusy||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}"));
+ assert.ok(wallet.includes("{clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type=\"button\" className=\"stock-ghost\" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<><button type=\"button\" className=\"stock-danger\" disabled={walletBusy||receiveBlocked} onClick={()=>void clearWallet()}>{clearing?'Clearing wallet…':'Clear wallet permanently'}</button>{walletBusy&&!clearing&&<p className=\"stock-muted\">Wait until the wallet finishes what it’s doing, then clear it.</p>}</>}"),'any run sets busy, so only the clear\'s own flag may say it is clearing, and a busy wallet says why the button is off');
+ assert.ok(wallet.includes('busyRef.current=true;setBusy(true);setClearing(true);setClearError(\'\');')&&wallet.includes('setClearError(errorText(error));busyRef.current=false;setBusy(false);setClearing(false);}'));
+ assert.ok(wallet.slice(wallet.indexOf('const run=async('),wallet.indexOf('const acceptFee=')).includes('busyRef.current=true;setBusy(true);'),'a payment run sets the same busy');
  assert.ok(wallet.includes('useEffect(()=>{if(reveal)setPhraseSeen(true);},[reveal]);'));
  assert.ok(wallet.includes('const walletBusy=busy||handleBusy.current||!!actions.current?.busy;')&&wallet.includes("if(busyRef.current||handleBusy.current||actions.current?.busy)throw new Error('Wait for the current wallet operation to finish before clearing it.');"),"the button is off on the guard's own condition, an auto-shield included, so a press never meets the silent throw");
  assert.doesNotMatch(wallet.slice(wallet.indexOf('const leaveSecurity='),wallet.indexOf('const openSettings=')),/setPhraseSeen/,'leaving the phrase keeps what was seen');
@@ -216,4 +218,14 @@ test('a row with no description centres its title on the row',()=>{
 test('no stylesheet keeps rules for stock-advanced, which no markup uses since its blocks moved into Settings',()=>{
  for(const file of ['wallet-glass.css','stock-wallet.css'])assert.doesNotMatch(readFileSync(new URL(`../app/src/${file}`,import.meta.url),'utf8'),/stock-advanced/,file);
  assert.doesNotMatch(page(),/stock-advanced/);
+});
+
+test('the phrase panel says what the words restore without naming a browser, since the apps render it too',async()=>{
+ const {WalletPhrasePanel}=await import('../app/src/WalletSecurityMenu.tsx');
+ const html=renderToStaticMarkup(createElement(WalletPhrasePanel,{words:12,secret:true,reveal:false,phrase:'',error:'',created:0,onReveal:()=>{},onHide:()=>{}}));
+ assert.ok(html.startsWith('<p class="stock-muted">These 12 words restore your wallet. Anyone with them can spend your money. If a Lightning payment is in progress, keep the wallet’s data on this device too: the phrase alone can’t finish it.</p>'));
+});
+
+test('a claim link that could not be read says so, offers Try again in its own row, and keeps the raw text under Details',()=>{
+ assert.ok(page().includes(":'error' in claimView?<section className=\"stock-warning\"><span>This link couldn’t be read.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>setClaimRead(n=>n+1)}>Try again</button></p><details><summary>Details</summary>{claimView.error}</details></section>"));
 });
