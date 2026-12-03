@@ -43,7 +43,7 @@ const EXPECTED:[string,...string[]][]=[
  ['onboarding-native-lost','The native wallet secret is unavailable.'],
  ['onboarding-native-lost-replace','Restore with recovery phrase'],
  ['onboarding-native-lost-erase','Erase this device’s wallet data'],
- ['backup-card','Save your recovery phrase'],
+ ['backup-card','Save your recovery phrase','These 12 words restore your wallet. Anyone with them can spend your money.','Keep the wallet’s data on this device until Lightning payments in progress have finished. The phrase alone can’t finish them.'],
  ['backup-card-device-only','This passkey is saved only on this device.'],
  ['backup-phrase-covered-12','These 12 words restore your wallet. Anyone with them can spend your money. If a Lightning payment is in progress, keep the wallet’s data on this device too: the phrase alone can’t finish it.'],
  ['backup-phrase-request-closed','Your recovery phrase wasn’t shown because the request was interrupted. Try again.'],

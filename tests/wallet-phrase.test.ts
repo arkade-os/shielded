@@ -111,7 +111,7 @@ test('a passed check returns to the Settings list with a confirmation line',()=>
 
 test('a browser with no secret says so and offers nothing to reveal',()=>{
  const html=panel({secret:false});
- assert.match(html,/No recovery phrase is available in this browser\./);
+ assert.match(html,/No recovery phrase is available here\./);
  assert.doesNotMatch(html,/<button/);
 });
 

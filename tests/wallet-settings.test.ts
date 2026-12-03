@@ -90,7 +90,7 @@ test('the sheet reuses the transaction sheet layer and the readable sheet materi
 
 test('the backup card on Home never shows the words; Back up now opens Settings at the phrase',()=>{
  const html=renderToStaticMarkup(createElement(WalletBackupCard,{words:12,onBackup:()=>{}}));
- assert.match(html,/These 12 words restore your pool notes/);
+ assert.ok(html.includes('These 12 words restore your wallet. Anyone with them can spend your money.')&&html.includes('Keep the wallet’s data on this device until Lightning payments in progress have finished. The phrase alone can’t finish them.'));
  assert.match(html,/<button>Back up now<\/button>/);
  assert.doesNotMatch(html,/<ol|<li/);
  const wallet=page();
