@@ -2480,10 +2480,10 @@ test('a refusal only held notes cause says the notes are held, and keeps the acc
    wallet.api=(async(path:string,body?:unknown)=>{if(path==='/spends')posts++;return pool.api(path,body as never);}) as PoolApi;
    wallet.notes.inFlight.add(wallet.account.notes()[0]!.nullifier);
    const before=new Set(wallet.inFlight),error=await failureOf(await run(wallet));
-   seen.push([label,error.message,(error as {release?:unknown}).release,outcomeUnknown(error,true),causes(error).includes(refusal),posts,[...wallet.inFlight].join()===[...before].join()]);
+   seen.push([label,error.message,(error as {release?:unknown}).release,outcomeUnknown(error,true),failedSend(error,true),causes(error).includes(refusal),posts,[...wallet.inFlight].join()===[...before].join()]);
   }finally{await wallet.dispose();}
  }
- assert.deepEqual(seen,heldCases.map(([label])=>[label,HELD_TEXT,true,false,true,0,true]));
+ assert.deepEqual(seen,heldCases.map(([label])=>[label,HELD_TEXT,true,false,{unknown:false,error:HELD_TEXT},true,0,true]));
 });
 
 test('a hold the journal alone reports still reads as held, through the getter the choice calls',async()=>{
