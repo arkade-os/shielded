@@ -10,7 +10,7 @@ import info from './fixtures/ark-info.json' with {type:'json'};
 import type {StockNetworkInfo} from '../src/stock/network.ts';
 import {rollupEpochPoolTree,ROLLUP_STATE_PACKET} from '../src/rollup/covenant.ts';
 import {RENEW_NOTICE_AFTER_MS,rollupNotice,rollupNoticeReasons} from '../src/rollup/service.ts';
-import {carriedReserves,flushRollupIntent,fundRollupRenewalFee,isRollupFeeForfeit,leftoverRenewal,MAX_CARRIED,RENEWAL_CHUNK,renewalChunks,renewedRollupPoolCoins,renewRollupPool,rollupFeeEmulator,rollupForfeitsForArkd,rollupPoolPoints,rollupRenewalDigest,rollupRenewalDue,rollupRenewalFee,rollupRenewalSignature} from '../src/rollup/renewal.ts';
+import {carriedReserves,flushRollupIntent,fundRollupRenewalFee,isRollupFeeForfeit,leftoverRenewal,MAX_CARRIED,RENEWAL_CHUNK,renewalChunks,renewedRollupPoolCoins,renewRollupPool,rollupFeeEmulator,rollupForfeitsForArkd,rollupPoolPoints,rollupRenewalDigest,rollupRenewalDue,rollupOperatorEmulator,rollupRenewalFee,rollupRenewalSignature} from '../src/rollup/renewal.ts';
 
 /** What mutinynet's /v1/info advertises under .fees: 0.2% of every VTXO input younger than a day, and nothing else. */
 const FEES={offchainInput:"inputType == 'vtxo' && now() - birth < 86400.0 ? amount * 0.002 : 0.0",offchainOutput:'0.0',onchainInput:'0.0',onchainOutput:'0.0'};
@@ -130,7 +130,7 @@ test('a renewal hands out its intent id before the round, and names it when the 
   indexer:{getVtxos:async()=>({vtxos:[vtxo]}),getVirtualTxs:async()=>({txs:[]})},
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[]}),
  };
- const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
+ const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid',serverKey:hex.encode(server!),emulatorKey:hex.encode(emulator!)} as unknown as StockNetworkInfo;
  await assert.rejects(renewRollupPool({network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
   leaves,token,archive:{version:1,head,reserves:{},batches:0},onIntent:id=>{seen.push(id);},providers:providers as never}),/intent-42/);
  assert.deepEqual(seen,['intent-42'],'the id reaches the caller before the round, so a stranded intent can be cleared');
@@ -153,7 +153,7 @@ test('a renewal chunk carries the head and only the reserves it names, and chunk
   indexer:{getVtxos:async({outpoints}:{outpoints:{txid:string;vout:number}[]})=>({vtxos:vtxos.filter(v=>outpoints.some(p=>p.vout===v.vout))}),getVirtualTxs:async()=>({txs:[]})},
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[]}),
  };
- const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
+ const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid',serverKey:hex.encode(server!),emulatorKey:hex.encode(emulator!)} as unknown as StockNetworkInfo;
  await assert.rejects(renewRollupPool({network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
   leaves,token,archive,reserves:[z,x],providers:providers as never}),/intent-7/);
  const tx=Transaction.fromPSBT(base64.decode(proof)),spent=Array.from({length:tx.inputsLength-1},(_,i)=>tx.getInput(i+1).index);
@@ -187,7 +187,7 @@ test('a renewal repays every pool coin unchanged, pays the fee from an operator 
   indexer:{getVtxos:async({outpoints}:{outpoints:{txid:string;vout:number}[]})=>({vtxos:vtxos.filter(v=>outpoints.some(p=>p.vout===v.vout))}),getVirtualTxs:async()=>({txs:[]})},
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[{amount:1000,coin:fee,funding:{}}]}),
  };
- const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
+ const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid',serverKey:hex.encode(server!),emulatorKey:hex.encode(emulator!)} as unknown as StockNetworkInfo;
  await assert.rejects(renewRollupPool({network,identity,operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
   leaves,token,archive,providers:providers as never}),/intent-5/);
  const tx=Transaction.fromPSBT(base64.decode(proof)),at=(i:number)=>[hex.encode(tx.getOutput(i).script!),Number(tx.getOutput(i).amount)];
@@ -280,4 +280,57 @@ test('a renewal left behind by a dead process is adopted, cleared or flushed acc
 test('an event stream that closes before the wait ends proves nothing about the intent',async()=>{
  const ark={confirmRegistration:async()=>{},getEventStream:async function*(){yield {type:'batch_started',id:'other',intentIdHashes:[]};}};
  await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'intent-42',topics:[],waitMs:5000,ark:ark as never}),/closed/);
+});
+
+/** The line-190 world, cut to what the route itself decides: the head, one reserve and one operator coin to pay the fee. */
+async function renewalWorld(){
+ const id=(b:string)=>asset.AssetId.create(b.repeat(32),0).toString(),token=id('cc'),x=id('d1');
+ const identity=SingleKey.fromHex('04'.repeat(32));
+ const [server,emulator,operator]=await Promise.all([SingleKey.fromHex('01'.repeat(32)),SingleKey.fromHex('02'.repeat(32)),identity].map(k=>k.xOnlyPublicKey()));
+ const leaves={batch:Uint8Array.of(0x51),batchJoin:Uint8Array.of(0x54),batchRecover:Uint8Array.of(0x55),reserve:Uint8Array.of(0x52),renew:Uint8Array.of(0x53)};
+ const holds=(assetId:string,vout:number,amount:bigint)=>asset.AssetGroup.create(asset.AssetId.fromString(assetId),null,[asset.AssetInput.create(0,amount)],[asset.AssetOutput.create(vout,amount)],[]);
+ const build=(poolKeys:[Uint8Array,Uint8Array])=>{
+  const pool=rollupEpochPoolTree(poolKeys[0],poolKeys[1],leaves,{type:'seconds',value:2048});
+  const parent=offlineNativeFixture([3000n,330n].map(amount=>({script:pool.tree.pkScript,amount})),[asset.Packet.create([holds(token,0,1n),holds(x,1,5n)]),new UnknownPacket(ROLLUP_STATE_PACKET,new Uint8Array(64))]);
+  const coin=(vout:number,value:number)=>({txid:parent.id,vout,value,sourceTxHex:hex.encode(parent.toBytes())});
+  const vtxos=[0,1].map(vout=>({txid:parent.id,vout,value:vout?330:3000,script:hex.encode(pool.tree.pkScript),isSpent:false,prevTx:parent.toBytes(),createdAt:ago(1)}));
+  const tree=new DefaultVtxo.Script({pubKey:operator!,serverPubKey:server!,csvTimelock:{type:'seconds',value:1024n}});
+  const source=offlineNativeFixture([{script:tree.pkScript,amount:1000n}]);
+  const fee={txid:source.id,vout:0,value:1000,script:hex.encode(tree.pkScript),isSpent:false,createdAt:ago(1),prevTx:source.toBytes(),tapTree:tree.encode(),forfeitTapLeafScript:tree.forfeit(),proofTapLeafScript:tree.forfeit()};
+  return {pool,archive:{version:1 as const,head:coin(0,3000),reserves:{[x]:{...coin(1,330),amount:'5'}},batches:0},vtxos,fee};
+ };
+ return {token,identity,server:server!,emulator:emulator!,leaves,build,
+  providers:(world:ReturnType<typeof build>,emulatorFake:unknown,sink:{proof?:string})=>({
+   ark:{getInfo:async()=>({...info,fees:{...info.fees,intentFee:FEES},dust:330n}),registerIntent:async(i:{proof:string})=>{sink.proof=i.proof;return 'intent-9';},getEventStream:async function*(){throw new Error('the round was dropped');}},
+   emulator:emulatorFake,
+   indexer:{getVtxos:async({outpoints}:{outpoints:{txid:string;vout:number}[]})=>({vtxos:world.vtxos.filter(v=>outpoints.some(p=>p.vout===v.vout))}),getVirtualTxs:async()=>({txs:[]})},
+   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[{amount:1000,coin:world.fee,funding:{}}]}),
+  })};
+}
+
+test('with one key the renewal registers its own proof: no emulator is asked, the pool inputs stay unsigned and the fee input is signed',async()=>{
+ const w=await renewalWorld(),world=w.build([w.server,w.server]),sink:{proof?:string}={};
+ const refuse=()=>{throw new Error('a single-key pool has no emulator to ask.');};
+ const network={network:'mutinynet',arkUrl:'https://ark.invalid',serverKey:hex.encode(w.server),emulatorKey:hex.encode(w.server)} as unknown as StockNetworkInfo;
+ await assert.rejects(renewRollupPool({network,identity:w.identity,operatorSecret:randomBytes(32),pool:world.pool.tree,renewLeaf:world.pool.renew,
+  leaves:w.leaves,token:w.token,archive:world.archive,providers:w.providers(world,{submitIntent:refuse,submitFinalization:refuse},sink) as never}),/intent-9/);
+ const tx=Transaction.fromPSBT(base64.decode(sink.proof!));
+ assert.equal(tx.inputsLength,4,'the proof input, the head, its reserve and one operator coin');
+ assert.equal(tx.getInput(1).tapScriptSig,undefined,'the head stays unsigned: arkd signs the pool inputs on registerIntent');
+ assert.equal(tx.getInput(2).tapScriptSig,undefined,'and so does the reserve');
+ assert.ok(tx.getInput(3).tapScriptSig?.length,'the pool still signs its own fee coin before registering');
+ assert.equal(await rollupOperatorEmulator.submitIntent({proof:'p',message:{} as never}),'p','the proof passes through unchanged');
+ assert.deepEqual(await rollupOperatorEmulator.submitFinalization({proof:'',message:{} as never},['f0','f1'],null as never,'commitment'),{signedForfeits:['f0','f1']},'and so do the forfeits, with no commitment transaction');
+});
+
+test('two different keys keep the renewal on the standalone emulator, as the live pool has it',async()=>{
+ const w=await renewalWorld(),world=w.build([w.server,w.emulator]),sink:{proof?:string}={};
+ let asked=0;
+ const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid',serverKey:hex.encode(w.server),emulatorKey:hex.encode(w.emulator)} as unknown as StockNetworkInfo;
+ const emulator={submitIntent:async(o:{proof:string})=>{asked++;return o.proof;},submitFinalization:async(_i:unknown,forfeits:string[])=>({signedForfeits:forfeits})};
+ await assert.rejects(renewRollupPool({network,identity:w.identity,operatorSecret:randomBytes(32),pool:world.pool.tree,renewLeaf:world.pool.renew,
+  leaves:w.leaves,token:w.token,archive:world.archive,providers:w.providers(world,emulator,sink) as never}),/intent-9/);
+ assert.equal(asked,1,'the emulator signs the pool inputs, as it does today');
+ assert.ok(Transaction.fromPSBT(base64.decode(sink.proof!)).getInput(3).tapScriptSig?.length,'the fee coin is still signed after the emulator, so its round trip cannot drop it');
+ assert.equal(rollupFeeEmulator(emulator as never,[world.fee]).submitFinalization!==emulator.submitFinalization,true,'and the handler still gets the emulator behind the fee proxy');
 });
