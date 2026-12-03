@@ -99,13 +99,19 @@ test('an answer that names this transaction is never a refusal, whatever the ind
  assert.equal(await refusedFlag(route(other).submit(request,1)),true,'a refusal that does not name this transaction, with nothing listed, stays marked');
 });
 
-test('a duplicate answer the indexer cannot be asked about is rejected unmarked',async()=>{
+test('an indexer that cannot be asked marks nothing, whether or not the answer names this transaction',async()=>{
  const arkd=net(),request=await batch();
  arkd.control.submitHolds=true;
  arkd.control.submitError=new ArkError(1,`INVALID_ARK_PSBT (1): duplicated offchain tx ${txidOf(request)}`,'INVALID_ARK_PSBT');
  arkd.control.indexerError=new Error('indexer unreachable');
- assert.equal(await refusedFlag(route(arkd).submit(request,1)),undefined);
+ assert.equal(await refusedFlag(route(arkd).submit(request,1)),undefined,'a duplicate answer, held');
  assert.deepEqual(arkd.finalizeCalls,[]);
+
+ const blind=net();
+ blind.control.submitError=new ArkError(1,'INVALID_ARK_PSBT (1): bad witness','INVALID_ARK_PSBT');
+ blind.control.indexerError=new Error('indexer unreachable');
+ assert.equal(await refusedFlag(route(blind).submit(request,1)),undefined,'a refusal that names nothing, with nothing held and no answer from the indexer');
+ assert.deepEqual(blind.finalizeCalls,[]);
 });
 
 test('a failed finalize is never refused, and the next look finishes the transaction arkd holds',async()=>{

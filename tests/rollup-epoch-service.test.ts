@@ -1079,16 +1079,14 @@ test('a pool created as single-key asks no emulator, while one created without t
  }finally{live.close();}
 });
 
-
 test('a followed batch that moves a reserve is refused while the indexer does not list the reserve output, and records its amount once it does',async()=>{
  const net=offline({finish:true}),listing={assetId:asset.AssetId.create('dd'.repeat(32),0).toString(),amount:5000n};
- const state={txid:'',held:true},order:string[]=[];
+ const state={txid:'',held:true};
  const indexer={
   getVirtualTxs:net.indexer.getVirtualTxs,
   getVtxos:async(q:{outpoints?:{txid:string;vout:number}[];scripts?:string[];spendableOnly?:boolean})=>{
    const answer=await net.indexer.getVtxos(q);
    if(!state.txid||!state.held||!q.outpoints?.some(p=>p.txid===state.txid))return answer;
-   order.push('outputs');
    return {vtxos:answer.vtxos.filter(v=>!(v.txid===state.txid&&v.vout===1))};
   },
  };
