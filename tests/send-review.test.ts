@@ -43,7 +43,7 @@ test('compose can never send: its only handlers ask for a review, edit fields, s
  assert.ok(form.startsWith('<form className="stock-send" onSubmit={e=>{e.preventDefault();getQuote();}}>'),'Enter and the primary button only ask for a quote');
  assert.doesNotMatch(form,/submit\(|quotes\.send|quote\.send/);
  const handlers=[...form.matchAll(/on(?:Click|Submit)=\{/g)].map(m=>{let depth=1,at=m.index+m[0].length;const from=at;while(depth)depth+=form[at]==='{'?1:form[at]==='}'?-1:0,at++;return form.slice(from,at-1);});
- const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>void run\(\(\)=>wallet!\.merge\(sendField,3\),'Combining two parts of your balance'\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)$/];
+ const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>void run\(\(\)=>wallet!\.merge\(sendField,3\),'Merging two notes'\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)$/];
  for(const handler of handlers)assert.ok(allowed.some(rule=>rule.test(handler)),`unexpected handler in compose: ${handler}`);
  assert.equal(handlers.length,allowed.length,'every allowed handler is present once');
 });

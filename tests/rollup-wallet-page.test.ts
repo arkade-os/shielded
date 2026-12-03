@@ -208,12 +208,12 @@ test('the send limit formats asset decimals',()=>{
  assert.equal(sendLimitLine(1_250_000n,'units',false),'Up to 1,250,000 units available privately.');
 });
 
-test('only a capped limit explains the parts and offers Combine two parts, in its own row, which merges the selected asset\'s two smallest notes through the progress sheet',()=>{
+test('only a capped limit explains the notes and offers Merge two notes, in its own row, which merges the selected asset\'s two smallest notes through the progress sheet',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.match(wallet,/const sendCapped=noteCapped\(maxSend,assetId\?assetUnits\(assetId\):balance,/);
- assert.ok(wallet.includes("<p className=\"stock-muted\">{synced?sendAsset?.shielded===0n?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):sendLimitLine(maxSend,unit,sendCapped,decimals):'Syncing your wallet…'}</p>{synced&&sendCapped&&<><p className=\"stock-muted\">{COMBINE_LINE}</p><p><button type=\"button\" className=\"stock-ghost stock-mini\" disabled={walletBusy} onClick={()=>void run(()=>wallet!.merge(sendField,3),'Combining two parts of your balance')}>Combine two parts</button></p></>}"),'the button sits in its own row, not inside the sentence');
- assert.equal(COMBINE_LINE,'Your balance is in several parts, and one payment can use three of them. Combining the smallest parts lets you send more at once.');
- assert.equal(wallet.match(/Combine two parts/g)?.length,1,'no other path shows the button');
+ assert.ok(wallet.includes("<p className=\"stock-muted\">{synced?sendAsset?.shielded===0n?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):sendLimitLine(maxSend,unit,sendCapped,decimals):'Syncing your wallet…'}</p>{synced&&sendCapped&&<><p className=\"stock-muted\">{COMBINE_LINE}</p><p><button type=\"button\" className=\"stock-ghost stock-mini\" disabled={walletBusy} onClick={()=>void run(()=>wallet!.merge(sendField,3),'Merging two notes')}>Merge two notes</button></p></>}"),'the button sits in its own row, not inside the sentence');
+ assert.equal(COMBINE_LINE,'Your balance is held in separate notes, and one payment can use three of them. To send more at once, merge the smallest notes, two at a time.');
+ assert.equal(wallet.match(/Merge two notes/g)?.length,1,'no other path shows the button');
 });
 
 test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{
