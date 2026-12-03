@@ -133,16 +133,18 @@ export function makeNativeMutationJournal(storage:JournalStorage,{graceMs,now=()
   * The reader's own release, from the banner: shields only, once past their grace, since one coin can be spent once and a retry cannot pay what the first attempt did.
   * A payment keeps settleLandedMutations alone, which also waits for a pool count that has moved since the entry was first judged; no hand on a button stands in for that proof.
   */
+ // A shield younger than the grace may still be in flight, and an operator without one-slot-per-coin selection would batch it beside its retry.
+ const fresh=(row:PendingMutation,at:number)=>graceMs===undefined||at-row.createdAt<graceMs;
  const forceRelease=(poolOrigin:string)=>{
   const origin=new URL(poolOrigin).origin,at=now(),entries=load();
-  // A shield younger than the grace may still be in flight, and an operator without one-slot-per-coin selection would batch it beside its retry.
-  const fresh=(row:PendingMutation)=>graceMs===undefined||at-row.createdAt<graceMs;
-  const remaining=entries.filter(row=>row.origin!==origin||row.coin===undefined||fresh(row));
+  const remaining=entries.filter(row=>row.origin!==origin||row.coin===undefined||fresh(row,at));
   if(remaining.length!==entries.length)save(remaining);
   const mine=remaining.filter(row=>row.origin===origin);
   return {released:entries.length-remaining.length,payments:mine.filter(row=>row.coin===undefined).length,waiting:mine.filter(row=>row.coin!==undefined).length};
  };
- return {beforeNativeMutation,cancelNativeMutation,pendingPoolNullifiers,pendingPoolOutpoints,observeNativeResponse,reconcileNativeMutations,settleLandedMutations,forceRelease};
+ /** What forceRelease would free now, without freeing it, so the banner offers the release only when it can do something. */
+ const releasable=(poolOrigin:string)=>{const origin=new URL(poolOrigin).origin,at=now();return load().filter(row=>row.origin===origin&&row.coin!==undefined&&!fresh(row,at)).length;};
+ return {beforeNativeMutation,cancelNativeMutation,pendingPoolNullifiers,pendingPoolOutpoints,observeNativeResponse,reconcileNativeMutations,settleLandedMutations,forceRelease,releasable};
 }
 
 export interface JournalWallet {settledNullifiers(nullifiers:readonly bigint[]):boolean|undefined;settledDeposit(coin:string):Promise<boolean|undefined>;batchCount():number}
@@ -170,3 +172,4 @@ export const observeNativeResponse=(response:NativeMutationResponse)=>{
 };
 export const reconcileNativeJournal=(fetcher:typeof fetch,poolOrigin:string,wallet?:JournalWallet)=>reconcileJournal(current(),fetcher,poolOrigin,wallet);
 export const forceReleaseNativeJournal=(poolOrigin:string)=>current().forceRelease(poolOrigin);
+export const releasableNativeJournal=(poolOrigin:string)=>current().releasable(poolOrigin);

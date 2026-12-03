@@ -133,7 +133,7 @@ test('Paste uses the native clipboard adapter, and Send keeps its sheet and spin
  const {readFileSync}=await import('node:fs');
  const source=(path:string)=>readFileSync(new URL(path,import.meta.url),'utf8');
  const wallet=source('../app/src/RollupWallet.tsx');
- assert.match(wallet,/fill\(await readWalletClipboard\(\)\)/);
+ assert.ok(wallet.includes("const paste=async()=>{let text='';try{text=await readWalletClipboard();}catch(error){const message=error instanceof Error?error.message:'';if(message===NO_PAYMENT_TEXT||message===TOO_LONG_TEXT)setCodeError(message===TOO_LONG_TEXT?'That text is too long to be an address or an invoice.':'Nothing to paste.');recipientNode.current?.focus();return;}if(text.trim())fill(text);else{setCodeError('Nothing to paste.');recipientNode.current?.focus();}};"),"nothing usable is said where To's other messages go; a refused permission still only focuses the field");
  assert.match(source('../src-tauri/capabilities/main.json'),/"clipboard-manager:allow-read-text"/);
  assert.match(source('../src-tauri/plugins/shielded-platform/build.rs'),/"clipboard_text"/);
  assert.match(source('../src-tauri/capabilities/main.json'),/"shielded-platform:allow-clipboard-text"/);
@@ -188,7 +188,7 @@ test('Send To and the restore phrase field are tied to the errors about them',as
  assert.ok(wallet.includes(`spellCheck={false} aria-invalid={!!(codeError||recipientError)||undefined} aria-describedby={[codeError&&'stock-to-error',recipientError&&'stock-recipient-error'].filter(Boolean).join(' ')||undefined}/>`));
  assert.ok(wallet.includes('{codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}'));
  assert.ok(wallet.includes('{recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}'));
- assert.ok(onboarding.includes('{error&&<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>}'));
+ assert.ok(onboarding.includes('{error&&(opening&&stalled?<details className="wallet-onboarding-options"><summary>Details</summary>{error}</details>:<p id={errorId} className="wallet-onboarding-error" role="alert">{error}</p>)}'),'a stalled opening has no form for the id to describe');
  assert.ok(onboarding.includes('aria-invalid={!!error||undefined} aria-describedby={`${restoreId} ${error?`${errorId} ${warningId}`:warningId}`}'));
 });
 

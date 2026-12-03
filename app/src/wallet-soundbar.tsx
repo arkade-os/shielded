@@ -1,16 +1,18 @@
 import {useEffect,useRef,useState} from 'react';
-import type {StepState} from '../../src/shielded/handle.ts';
+import type {SheetState} from './shielded-page.ts';
 import {PAUSED_ERROR,sheetLine} from './rollup-client.ts';
 import {refractionMap,supportsBackdropRefraction} from './wallet-refraction.ts';
 
-export interface SoundbarItem {title:string;line:string;state:'active'|'done'|'failed';steps?:StepState}
+export interface SoundbarItem {title:string;line:string;state:'active'|'done'|'failed'|'unknown';steps?:SheetState}
 
 /** The one thing the wallet is doing that the bar shows: a running action first, then the wallet's own upkeep. */
-export function soundbarItem(o:{sheet?:StepState;recovering:boolean;inFlight:boolean;recoveryLine:string}):SoundbarItem|undefined{
+export function soundbarItem(o:{sheet?:SheetState;recovering:boolean;inFlight:boolean;recoveryLine:string}):SoundbarItem|undefined{
  const s=o.sheet;
- if(s)return {title:s.title,line:sheetLine(s)+(s.error&&s.error!==PAUSED_ERROR&&s.title.startsWith('Shielding')?' It tries again in a minute.':''),state:s.error?'failed':s.done?'done':'active',steps:s};
+ if(s?.error===PAUSED_ERROR)return {title:s.title,line:PAUSED_ERROR,state:'failed',steps:s};
+ if(s?.error)return s.unknown!==false?{title:'Not confirmed yet',line:`${s.title} may still go through. Check Activity.`,state:'unknown',steps:s}:{title:`${s.title} didn’t go through.`,line:s.error+(s.retries?' It tries again in a minute.':''),state:'failed',steps:s};
+ if(s)return {title:s.title,line:sheetLine(s),state:s.done?'done':'active',steps:s};
  if(o.recovering)return {title:'Recovering',line:o.recoveryLine,state:'active'};
- if(o.inFlight)return {title:'Notes in flight',line:'They update once the pool confirms the batch.',state:'active'};
+ if(o.inFlight)return {title:'Payments in progress',line:'Your balance updates when they’re confirmed.',state:'active'};
  return undefined;
 }
 
@@ -58,7 +60,7 @@ export function Soundbar({item,onDismiss}:{item?:SoundbarItem;onDismiss:()=>void
  return <>
   {map&&<svg width="0" height="0" aria-hidden="true" focusable="false" style={{position:'absolute',pointerEvents:'none'}}><defs><filter id="wallet-liquid-glass" x="0" y="0" width={map.width} height={map.height} filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" colorInterpolationFilters="sRGB"><feImage href={map.href} x="0" y="0" width={map.width} height={map.height} preserveAspectRatio="none" result="displacement"/><feDisplacementMap in="SourceGraphic" in2="displacement" scale="24" xChannelSelector="R" yChannelSelector="G"/></filter></defs></svg>}
   <aside ref={bar} className={'stock-soundbar'+(item?` is-${item.state}`:' is-idle')+(open?' is-open':'')+(map?' has-refraction':'')} aria-label="Wallet activity">
-  {steps&&<ol className="stock-steps" id="stock-soundbar-steps">{steps.steps.map((label,i)=><li key={i} className={steps.error&&i===steps.current?'error':i<steps.current||steps.done?'done':i===steps.current?'active':''}><i/>{label}</li>)}</ol>}
+  {steps&&<ol className="stock-steps" id="stock-soundbar-steps">{steps.steps.map((label,i)=><li key={i} className={steps.error&&i===steps.current?(item?.state==='failed'?'error':''):i<steps.current||steps.done?'done':i===steps.current?'active':''}><i/>{label}</li>)}{steps.error&&steps.error!==PAUSED_ERROR&&<li>{steps.error}</li>}</ol>}
   <div className="stock-soundbar-bar">
    <span className="stock-eq" aria-hidden="true"><i/><i/><i/><i/><i/></span>
    <span className="stock-soundbar-text" role="status" aria-live="polite" aria-atomic="true">{item&&<><b>{item.title}</b><span>{item.line}</span></>}</span>

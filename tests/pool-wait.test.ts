@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {POOL_WAIT_MS,poolWaitLine,readUntilReady,retryPageRead} from '../app/src/shielded-page.ts';
+import {OPEN_RETRY_LINE,POOL_WAIT_MS,poolWaitLine,readUntilReady,retryPageRead} from '../app/src/shielded-page.ts';
 
 type Status={phase:string};
 const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
@@ -56,11 +56,14 @@ test('a failed read keeps the retry ladder and its error; a later answer clears 
 });
 
 test('the opening screen says what it waits for, with no operator text, and the line goes once ready',()=>{
- assert.equal(poolWaitLine('blocked'),'The pool is stopped. Your wallet opens when it is back.');
+ assert.equal(poolWaitLine('blocked'),'The pool is stopped, so your wallet can’t open yet. It checks every 5 seconds and opens when the pool is back.');
+ assert.equal(POOL_WAIT_MS,5000,'the seconds the line names');
  for(const phase of ['starting','keys','funding','genesis'])assert.equal(poolWaitLine(phase),'The pool is starting. Your wallet opens when it is ready.',phase);
  assert.equal(poolWaitLine('ready'),undefined);assert.equal(poolWaitLine(undefined),undefined);
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('phase={opening?poolWaitLine(pool?.phase)??startupStage:'),'shown in place of the stage, never reported to a native host as one');
+ assert.ok(wallet.includes('stalled={!!startupError||pool?.phase===\'blocked\'} busy={busy||restoreStarted||opening} phase={opening?startupError?OPEN_RETRY_LINE:poolWaitLine(pool?.phase)??startupStage:'),'shown in place of the stage, never reported to a native host as one, beside a still indicator');
+ assert.equal(OPEN_RETRY_LINE,'Can’t reach the wallet’s servers. The wallet keeps trying, at most about a minute apart.');
+ assert.ok(readFileSync(new URL('../app/src/shielded-page.ts',import.meta.url),'utf8').includes('Math.min((options.delayMs??5000)*2**Math.min(attempt,4),60_000)*(1+Math.random()/4)'),'the cap behind "about a minute": 60 s plus up to a quarter');
 });
 
 test('a pool turning ready under an open phrase dialog opens the wallet and takes the dialog and words away together',()=>{

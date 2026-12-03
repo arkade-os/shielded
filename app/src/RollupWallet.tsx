@@ -1,7 +1,7 @@
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties,type ReactNode} from 'react';
 import {createPortal,flushSync} from 'react-dom';
 import {watchPageVisibility} from './page-visibility.ts';
-import {readWalletClipboard} from './wallet-clipboard.ts';
+import {NO_PAYMENT_TEXT,TOO_LONG_TEXT,readWalletClipboard} from './wallet-clipboard.ts';
 import {ESPLORA_URL,InMemoryContractRepository,InMemoryWalletRepository,RestArkProvider,RestIndexerProvider,SingleKey,arkTarget,isValidArkAddress,prfSupport,type Activity,type NetworkName,type PaymentHandle,type PaymentRequest,type Wallet} from '@arkade-os/sdk';
 import type {Outcome} from '@arkade-os/swap';
 import {acceptsDepositFee,type DepositFeeSchedule} from '../../packages/protocol/src/rollup/deposit-fee.ts';
@@ -14,7 +14,6 @@ import {lockedPhrase} from './native-locked.ts';
 import {nativeLockOf} from './native-setup-journal.ts';
 import {createPasskeyRevealOwner} from './passkey-reveal.ts';
 import {IndexedDBShieldedNoteRepository} from '../../src/shielded/repository.ts';
-import type {StepState} from '../../src/shielded/handle.ts';
 import {LNURL_BASE} from '../../src/shielded/lightning.ts';
 import {IndexedDbLightningRepository} from '../../src/shielded/lightning-repository.ts';
 import {createLightningWallet,createPrivateLightning,lightningOwner} from '../../src/shielded/lightning-wallet.ts';
@@ -23,17 +22,17 @@ import {RECOVERY_LINE} from '../../src/shielded/epoch-recovery.ts';
 import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {SHIELD_FLOOR_MS,ShieldedWallet,shieldedKeysOf} from '../../src/shielded/wallet.ts';
 import {DUST,bornAtFor,depositFeeFor,poolApiOf,rollupApi,type ArkCoin,type RollupPoolStatus} from '../../src/shielded/pool.ts';
-import {ACCEPT_FEE,PAUSED_LINE,PAUSED_TITLE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,payTarget,routeCopy,satsText,sendLimitLine,shieldFeeOfTx,shortValue,type InvoiceBounds} from './rollup-client.ts';
+import {ACCEPT_FEE,PAUSED_LINE,PAUSED_TITLE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,payTarget,releaseLine,routeCopy,satsText,sendLimitLine,shieldFeeOfTx,shortValue,type InvoiceBounds} from './rollup-client.ts';
 import {ASSET_DETAILS_PENDING,KIND_TEXT,UNVERIFIED,assetAmountError,assetLinkFill,assetMetadata,assetRecipientError,assetText,assetTitle,formatAssetAmount,heldAssets,holdingKind,markedUnit,parseAssetAmount,requestAssets,sendTarget,unshieldedLimitLine} from './wallet-assets.ts';
 import type {IncomingPayment} from './native-deeplink.ts';
 import type {NativeResumeSnapshot} from './native-resume-presentation.ts';
 import {browserProver,prefetchProvingKeys} from './shielded-prover.ts';
-import {BACKED_UP,BORN,CREATED,DEVICE_ONLY,EMPTY_RESTORE_DISMISSED,SECRET,activityReceived,createPageWallet,confirmPasskeyPageWallet,createPasskeyPageWallet,disposeAfterPageReads,historyDirection,errorText,importLegacySent,openPageWallet,pageActions,pageActivityHistory,pageActivityNotice,pageCache,pageClose,pageReadErrors,pageRefresh,pageQuoteFunds,pageQuoteRoute,pageQuotes,pageSheet,offersPasskeys,flaggingClient,earlyPhraseOffered,passkeyConfirmable,poolWaitLine,readUntilReady,passkeyFailureView,passkeyRecordOf,passkeyRestored,passkeyUserName,passkeyWords,renewPageCoins,restorePageWallet,restorePasskeyPageWallet,retryPageRead,startPageLightning,failedSend,readErrorText,settledAfter,type ActivityNotice,type ActivitySeen,type PageLightning} from './shielded-page.ts';
+import {BACKED_UP,BORN,CREATED,DEVICE_ONLY,EMPTY_RESTORE_DISMISSED,SECRET,activityReceived,createPageWallet,confirmPasskeyPageWallet,createPasskeyPageWallet,disposeAfterPageReads,historyDirection,errorText,importLegacySent,openPageWallet,pageActions,pageActivityHistory,pageActivityNotice,pageCache,pageClose,pageReadErrors,pageRefresh,pageQuoteFunds,pageQuoteRoute,pageQuotes,pageSheet,offersPasskeys,flaggingClient,earlyPhraseOffered,passkeyConfirmable,poolWaitLine,OPEN_RETRY_LINE,WALLET_EXISTS,readUntilReady,passkeyFailureView,passkeyRecordOf,passkeyRestored,passkeyUserName,passkeyWords,renewPageCoins,restorePageWallet,restorePasskeyPageWallet,retryPageRead,retryReads,startPageLightning,failedSend,readErrorText,settledAfter,outcomeUnknown,type SheetState,type ActivityNotice,type ActivitySeen,type PageLightning} from './shielded-page.ts';
 import {createLockedPageWallet,isWindowsBrowser,lockedRecordOf,revealSource,unlockPageWallet} from './locked-wallet.ts';
 import WalletOnboarding from './WalletOnboarding.tsx';
 import PasskeyFallbackSheet from './PasskeyFallbackSheet.tsx';
 import WalletEntrance from './WalletEntrance.tsx';
-import WalletSyncStatus,{ActivityEmpty} from './WalletSyncStatus.tsx';
+import WalletSyncStatus,{ActivityEmpty,ReadFailure} from './WalletSyncStatus.tsx';
 import {LINK_LINE,LinkReview,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,paymentReview,sendMax,type PaymentReview,type SendDraft} from './SendReview.tsx';
 import {createWalletOpeningProgress} from './wallet-opening-progress.ts';
 import {AppUpdateNotice} from './AppUpdates.tsx';
@@ -54,7 +53,7 @@ import WalletSettings from './WalletSettings.tsx';
 import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu,wordBackupOffered,clearNeedsBackup,type WalletSecurityView} from './WalletSecurityMenu.tsx';
 import {isNativeHost,nativeClaimFetch,nativeNetwork,nativeOperationFetch,nativeSessionFetch,nativeSessionGuard,nativeSwapConfig,nativeWalletProviders} from '../../src/native/index.ts';
 import {loadWalletPoseidon} from './wallet-crypto.ts';
-import {forceReleaseNativeJournal,pendingPoolNullifiers,pendingPoolOutpoints,reconcileNativeJournal} from '../../src/native/mutations.ts';
+import {forceReleaseNativeJournal,pendingPoolNullifiers,pendingPoolOutpoints,reconcileNativeJournal,releasableNativeJournal} from '../../src/native/mutations.ts';
 import {privateTransport,PRIVATE_SHIELD_COINS} from '../../src/shielded/private-transport.ts';
 import {privateSwapConfig} from '../../src/shielded/private-swap.ts';
 import {PRIVATE_FLAG} from './private-boot.ts';
@@ -65,6 +64,8 @@ const POOL_ORIGIN=INJECTED_NATIVE?(globalThis as typeof globalThis&{__SHIELDED_N
 const PASSKEY_RP_ID=passkeyRpId(POOL_ORIGIN,location.hostname);
 
 const HIDE_BALANCE='shielded-hide-balance-v1';
+// Written for a send refused before it leaves; beside unconfirmed payments it would be false comfort.
+const SEND_PATH_ONLY=/no payment was sent/;
 const NETWORK_NOTE='The proving keys come from a small testnet ceremony: one contribution per circuit, sealed by a Bitcoin beacon. Payments inside the pool hide their amount, sender and recipient; deposits and withdrawals show their amounts.';
 const sats=(value:bigint|number)=>Number(value).toLocaleString('en-US'),short=(id:string)=>`${id.slice(0,8)}…${id.slice(-4)}`;
 const canShare=typeof navigator!=='undefined'&&typeof navigator.share==='function';
@@ -79,7 +80,7 @@ function Copyable({value,qr,label}:{value:string;qr?:string;label?:string}){
 }
 // The resolver's kinds, mapped onto the swatches the history list already has.
 const SWATCH:Record<string,string>={shield:'shield',unshield:'withdraw','onchain-exit':'withdraw','lightning-send':'withdraw','lnurl-arkade':'withdraw','shielded-send':'send','self-send':'send','shielded-receive':'receive','lightning-receive':'receive',merge:'merge',list:'arkade','claim-link':'send'};
-const LIGHTNING_STATUS:Record<string,string>={received:'Received; waiting to shield',shielding:'Received; shielding',shielded:'Shielded in the pool',retrying:'Received; shielding will retry','below-minimum':'Received outside the pool; below the shielding minimum','onchain-recovery':'Onchain recovery; shielding paused','onchain-recovered':'Recovered onchain',expiring:'Received outside the pool; it expires too soon to move it in',expired:'Expired outside the pool before it could move in',swept:'Expired outside the pool and was swept; it cannot be recovered in this app yet'};
+const LIGHTNING_STATUS:Record<string,string>={received:'Received; waiting to shield',shielding:'Received; shielding',shielded:'Shielded in the pool',retrying:'Received; shielding will retry','below-minimum':'Received outside the pool; below the shielding minimum','onchain-recovery':'On-chain recovery; shielding paused','onchain-recovered':'Recovered on-chain',expiring:'Received outside the pool; it expires too soon to move it in',expired:'Expired outside the pool before it could move in',swept:'Expired outside the pool and was swept; it cannot be recovered in this app yet'};
 const WHERE:Record<string,string>={
  shield:'From your Arkade coins into the pool; the amount is public.',
  unshield:'Out of the pool to an Arkade address; the amount is public.',
@@ -115,7 +116,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const [sessionFetch]=useState(()=>nativeHost?nativeSessionFetch():undefined);
  const [sessionGuard]=useState(()=>nativeHost?nativeSessionGuard():undefined);
  const [pool,setPool]=useState<RollupPoolStatus>(),[poolError,setPoolError]=useState(''),[journalError,setJournalError]=useState('');
- const [nativePending,setNativePending]=useState(false),[confirmRelease,setConfirmRelease]=useState(false),[releaseNote,setReleaseNote]=useState('');
+ const [nativePending,setNativePending]=useState(false),[confirmRelease,setConfirmRelease]=useState(false),[releaseNote,setReleaseNote]=useState(''),[releaseError,setReleaseError]=useState(''),[releasable,setReleasable]=useState(0);
  const [startupError,setStartupError]=useState(''),[startupFailure,setStartupFailure]=useState(''),[refreshError,setRefreshError]=useState(''),[refreshBusy,setRefreshBusy]=useState(''),[feeNotice,setFeeNotice]=useState(''),[feeConfirmed,setFeeConfirmed]=useState(false);
  const [startupStage,setStartupStage]=useState('Preparing your private wallet');
  const [initialPool,setInitialPool]=useState<RollupPoolStatus>();
@@ -126,7 +127,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  useLayoutEffect(()=>{phraseCurrent.current=!suspended&&viewActive&&!hidden;},[suspended,viewActive,hidden]);
  const [wallet,setWallet]=useState<ShieldedWallet>(),[tick,setTick]=useState(0);
  const [coins,setCoins]=useState<ArkCoin[]>([]),[coinsRead,setCoinsRead]=useState(false),[arkAvailable,setArkAvailable]=useState<number>(),[arkAddress,setArkAddress]=useState(''),[rows,setRows]=useState<Activity[]>([]),[historyRead,setHistoryRead]=useState(false),[historyError,setHistoryError]=useState('');
- const [sheet,setSheet]=useState<StepState>(),[busy,setBusy]=useState(false),[revealed,setRevealed]=useState<Record<string,string>>({});
+ const [sheet,setSheet]=useState<SheetState>(),[busy,setBusy]=useState(false),[revealed,setRevealed]=useState<Record<string,string>>({});
  // Sealed, Lightning needs a server that carries it, which its status says; renewal and the on-chain exit need arkd's batch stream, which no sealed request carries.
  const lightningOn=nativeHost||!PRIVATE||initialPool?.privateLightning===true,batchStreams=nativeHost||!PRIVATE;
  const [tab,setTab]=useState<'home'|'receive'|'send'|'activity'>('home'),[chosenReceiveMode,setReceiveMode]=useState<ReceiveMode>(),[chosenRequestAsset,setRequestAsset]=useState(''),[assetId,setAssetId]=useState(''),[to,setTo]=useState(''),[amount,setAmount]=useState(''),[withSats,setWithSats]=useState('');
@@ -140,7 +141,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const pageNode=useRef<HTMLDivElement>(null);
  const panelNode=useRef<HTMLElement>(null),panelBody=useRef<HTMLDivElement>(null),dockNode=useRef<HTMLElement>(null),mainTabsNode=useRef<HTMLElement>(null),recipientNode=useRef<HTMLInputElement>(null),amountNode=useRef<HTMLInputElement>(null),handledPaymentRequest=useRef<number|undefined>(undefined);
  const dockLens=useRef<HTMLSpanElement>(null),mainLens=useRef<HTMLSpanElement>(null);
- const [listed,setListed]=useState(''),[restoreError,setRestoreError]=useState(''),[clearError,setClearError]=useState(''),[pullSyncError,setPullSyncError]=useState(''),[showView,setShowView]=useState(false),[showFull,setShowFull]=useState(false),[securityView,setSecurityView]=useState<WalletSecurityView|null>(null),[restoreStarted,setRestoreStarted]=useState(false),[aboutOpen,setAboutOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[phraseChecked,setPhraseChecked]=useState(false);
+ const [listed,setListed]=useState(''),[restoreError,setRestoreError]=useState(''),[clearError,setClearError]=useState(''),[pullSyncError,setPullSyncError]=useState(''),[retrying,setRetrying]=useState(false),[renewNote,setRenewNote]=useState(false),[showView,setShowView]=useState(false),[showFull,setShowFull]=useState(false),[securityView,setSecurityView]=useState<WalletSecurityView|null>(null),[restoreStarted,setRestoreStarted]=useState(false),[aboutOpen,setAboutOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[phraseChecked,setPhraseChecked]=useState(false);
  const [listingError,setListingError]=useState<{id:string;message:string}>();
  const [invoice,setInvoice]=useState<Invoice>(),[lnAmount,setLnAmount]=useState(''),[lnAmountFor,setLnAmountFor]=useState(''),[unifiedAddress,setUnifiedAddress]=useState(''),[lnBusy,setLnBusy]=useState(false),[lnError,setLnError]=useState(''),[payoutWatchError,setPayoutWatchError]=useState(''),[unifiedStage,setUnifiedStage]=useState('Reading your saved receiver'),[unifiedStalled,setUnifiedStalled]=useState(false),[lnBounds,setLnBounds]=useState<InvoiceBounds>();
  const [documentVisible,setPageVisible]=useState(()=>!document.hidden),[nativeActive,setNativeActive]=useState(true);
@@ -264,9 +265,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const run=async(start:()=>Promise<PaymentHandle|undefined>,title:string,failed?:(error:unknown)=>void,settled?:()=>boolean|void)=>{
   if(busyRef.current||restoring.current||!wallet)return false;
   busyRef.current=true;setBusy(true);
-  let owner=sheetOwner.begin(title);
+  let owner=sheetOwner.begin(title),handle:PaymentHandle|undefined;
   try{
-   let handle:PaymentHandle|undefined;
     handleBusy.current=true;
     try{handle=await start();}finally{if(!handle)handleBusy.current=false;}
    if(!handle)return false;
@@ -276,7 +276,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    const kept=settled?.()===false;
    if(!kept&&mounted.current&&!restoring.current)setAmount('');
    return true;
-  }catch(error){owner.fail(error);failed?.(error);return false;}
+  }catch(error){owner.fail(error,outcomeUnknown(error,!!handle));failed?.(error);return false;}
   finally{if(mounted.current&&!restoring.current){busyRef.current=false;setBusy(false);setTick(t=>t+1);}}
  };
 
@@ -290,8 +290,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
 
  const renew=async()=>{
   if(busyRef.current||restoring.current||!wallet)return;
-  busyRef.current=true;setBusy(true);quotes.clear();
-  try{const txid=await renewPageCoins(()=>wallet.renew(),sheetOwner);if(!txid&&mounted.current&&!restoring.current)setPoolError('Nothing needed renewing.');}
+  busyRef.current=true;setBusy(true);quotes.clear();setRenewNote(false);
+  try{const txid=await renewPageCoins(()=>wallet.renew(),sheetOwner);if(!txid&&mounted.current&&!restoring.current)setRenewNote(true);}
   catch{}
   finally{if(mounted.current&&!restoring.current){busyRef.current=false;setBusy(false);fundsRef.current?.watch.update();setTick(t=>t+1);}}
  };
@@ -563,18 +563,16 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(!wallet||!nativeHost&&!PRIVATE)return;
   let live=true;
   void (nativeHost?reconcileNativeJournal(sessionFetch??fetch,POOL_ORIGIN,wallet):PRIVATE!.reconcile(wallet))
-   .then(pending=>{if(live){setNativePending(pending);setJournalError('');}},error=>{if(live){setNativePending(true);setJournalError(errorText(error));}});
+   .then(pending=>({pending,releasable:nativeHost?releasableNativeJournal(POOL_ORIGIN):PRIVATE!.journal.releasable(PRIVATE!.poolOrigin)}))
+   .then(({pending,releasable})=>{if(live){setNativePending(pending);setJournalError('');setReleasable(releasable);}},error=>{if(live)setJournalError(errorText(error));});
   return()=>{live=false;};
   },[wallet,tick,nativeHost,sessionFetch]);
  const releaseReserved=()=>{
   setConfirmRelease(false);
   try{
-   const {released,payments,waiting}=nativeHost?forceReleaseNativeJournal(POOL_ORIGIN):PRIVATE!.journal.forceRelease(PRIVATE!.poolOrigin);
-   setReleaseNote([released?`Released ${released===1?'one reserved shield':`${released} reserved shields`}.`:'No shield was released.',
-    waiting?'A shield sent in the last 15 minutes stays reserved while it may still reach the pool.':'',
-    payments?'A payment stays reserved until this wallet can prove the pool will not include it, which it rechecks every minute.':''].filter(Boolean).join(' '));
+   setReleaseNote(releaseLine(nativeHost?forceReleaseNativeJournal(POOL_ORIGIN):PRIVATE!.journal.forceRelease(PRIVATE!.poolOrigin)));setReleasable(0);
    setTick(t=>t+1);
-  }catch(error){setJournalError(errorText(error));}
+  }catch(error){setReleaseError(errorText(error));}
  };
  useEffect(()=>{
   const service=lnurlRef.current;if(!wallet||!unifiedAddress||!service||!receiveCurrent(service))return;
@@ -689,6 +687,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const walletBusy=busy||handleBusy.current||!!actions.current?.busy;
  // Reconnect shuts the wallet down, so like the old balance-card retry it waits out a payment or exit in flight.
  useEffect(()=>{if(!viewActive)return;onConnection?.({problem:connectionProblem,busy:walletBusy,reconnect:()=>{if(!busyRef.current&&!handleBusy.current&&!actions.current?.busy)reload();}});return()=>onConnection?.(undefined);},[connectionProblem,walletBusy,viewActive,onConnection,reload]);
+ const readProblem=ready?[...new Set([startupError,refreshError,pullSyncError].filter(Boolean))].join(' '):'';
+ const readRetry=startupError||refreshFailed.current?(nativeHost||walletBusy?undefined:()=>{if(busyRef.current||handleBusy.current||actions.current?.busy)return;reload();}):()=>{const refresh=refreshRef.current;if(!refresh)return;setRetrying(true);void retryReads({sync:wallet&&pullSyncError?()=>wallet.syncIfMoved():undefined,refresh:()=>refresh.request(true)}).then(error=>{if(mounted.current){setRetrying(false);setPullSyncError(error);}});};
  useEffect(()=>{invoiceTried.current=undefined;setInvoiceError('');setInvoice(keptInvoice);},[lnAmount]);
  // Typing settles before an invoice is made; a failed amount is not retried until it changes.
  useEffect(()=>{
@@ -792,7 +792,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   else if(target.amount!==undefined){setAssetId('');setAmount(String(target.amount));}
  };
  useEffect(()=>{if(pendingLink&&holdingsKnown)fill(pendingLink.code,pendingLink.replace);},[pendingLink,holdingsKnown,assetRevision]);
- const paste=async()=>{try{fill(await readWalletClipboard());}catch{recipientNode.current?.focus();}};
+ const paste=async()=>{let text='';try{text=await readWalletClipboard();}catch(error){const message=error instanceof Error?error.message:'';if(message===NO_PAYMENT_TEXT||message===TOO_LONG_TEXT)setCodeError(message===TOO_LONG_TEXT?'That text is too long to be an address or an invoice.':'Nothing to paste.');recipientNode.current?.focus();return;}if(text.trim())fill(text);else{setCodeError('Nothing to paste.');recipientNode.current?.focus();}};
  const selectTab=(name:'home'|'activity'|'receive'|'send')=>{if(name!==tab){if((name==='receive'||name==='send')&&(tab==='receive'||tab==='send'))setTo('');setTab(name);}if(name!=='home'){phrasePrompt.current.cancel();setPasskeyPhrase('');setSecurityView(null);setReveal(false);setShowView(false);setShowFull(false);setSettingsOpen(false);}};
  const openPanel=(name:'activity'|'receive'|'send')=>{selectTab(name);setSheetOpen(true);};
  useEffect(()=>{
@@ -891,7 +891,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
     {revealFor(item,link=>open({kind:'reveal',value:link}))}
    </dl></details></li>;
  });
- const historyContent=(items:typeof historyItems)=>!rows.length?<ActivityEmpty read={historyRead} error={historyError} onRetry={()=>refreshRef.current?.request(true)}/>:<ul>{items}</ul>;
+ const historyContent=(items:typeof historyItems)=>!rows.length?<ActivityEmpty read={historyRead} error={historyError}/>:<ul>{items}</ul>;
   const unshielded=arkAvailable??0;
  useEffect(()=>{
   if(!onResumeSnapshot||!balanceHidden&&(!synced||!ready)||!pageVisible||!viewActive||suspended||hidden)return;
@@ -902,7 +902,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   })});
  },[onResumeSnapshot,synced,ready,pageVisible,viewActive,suspended,hidden,balance,unshielded,rows,metadata,assetRevision,balanceHidden]);
   const balanceCard=()=> <section className="stock-card stock-balance">
-   <div className="stock-balance-main"><div className="stock-balance-head"><small>Your private balance</small><button type="button" className="stock-balance-eye" aria-pressed={balanceHidden} aria-label="Hide balance" onClick={toggleBalance}><Icon name={balanceHidden?'eye-off':'eye'}/></button></div><strong className={balanceHidden?'is-hidden':undefined} aria-hidden={balanceHidden||undefined}><span>{maskAmount(sats(balance),balanceHidden,'•••••')}</span> <em>sats</em></strong>{balanceHidden&&<span className="visually-hidden">Balance hidden</span>}<WalletSyncStatus privateReady={synced} error={startupError||refreshError||refreshBusy} onRetry={nativeHost?undefined:startupError||refreshFailed.current?(busy||handleBusy.current||actions.current!.busy?undefined:()=>{if(!busyRef.current&&!handleBusy.current&&!actions.current!.busy)reload();}):()=>refreshRef.current?.request(true)}/></div>
+   <div className="stock-balance-main"><div className="stock-balance-head"><small>Your private balance</small><button type="button" className="stock-balance-eye" aria-pressed={balanceHidden} aria-label="Hide balance" onClick={toggleBalance}><Icon name={balanceHidden?'eye-off':'eye'}/></button></div><strong className={balanceHidden?'is-hidden':undefined} aria-hidden={balanceHidden||undefined}><span>{maskAmount(sats(balance),balanceHidden,'•••••')}</span> <em>sats</em></strong>{balanceHidden&&<span className="visually-hidden">Balance hidden</span>}<WalletSyncStatus privateReady={synced} error={startupError||refreshError||pullSyncError||refreshBusy} retrying={retrying}/></div>
    {(unshielded>0||held.length>0)&&<div className="stock-balance-side">{unshielded>0&&<div><small>Unshielded</small><b>{maskAmount(`${sats(unshielded)} sats`,balanceHidden)}</b></div>}
    {held.map(h=>{const meta=metadata?.get(h.assetId);return <div key={h.assetId}><small>{assetTitle(h.assetId,meta)} · {KIND_TEXT[holdingKind(h)]} · {UNVERIFIED}</small><b>{maskAmount(`${formatAssetAmount(h.shielded+h.unshielded,meta?.decimals??0)} ${markedUnit(meta)}`,balanceHidden)}</b></div>;})}</div>}
   </section>;
@@ -910,13 +910,15 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   const saveOffer=offer&&offer===to.trim()&&contactNameOf(names,offer)===undefined&&<SaveContactOffer address={offer} storage={storage} onSaved={()=>{setContactsRevision(n=>n+1);setOffer('');}} onDismiss={()=>setOffer('')}/>;
 
   const inactive=hidden||suspended||!viewActive;
-  if(!secret||!wallet)return <div hidden={inactive} style={inactive?{display:'none'}:undefined} inert={suspended||!viewActive}><WalletOnboarding transport={nativeHost?'tor':'browser'} setup={!secret&&!restoring.current} opening={opening} busy={busy||restoreStarted||opening} phase={opening?poolWaitLine(pool?.phase)??startupStage:startupFailure?'Wallet could not open':restoring.current?'Reload to continue restoring your wallet.':'Create or restore your wallet'} error={restoreError||startupError||startupFailure} phrase={restore} onPhraseChange={setRestore} onCreate={createWallet} onRestore={()=>void restoreWallet()} onReconnect={reload} passkey={offersPasskeys(prf)&&!passkeyOff?{onCreate:wordCount=>void createWithPasskey(wordCount),onRestore:()=>void restoreWallet(true)}:undefined} unlock={lockName&&!secret?{label:lockName,onUnlock:()=>void unlockWallet(),onUsePhrase:()=>setRestoreError('')}:undefined} confirm={passkeyConfirm&&!secret?{onConfirm:()=>void confirmPasskey(),onStartOver:()=>setPasskeyConfirm(undefined)}:undefined} onShowPhrase={earlyPhraseOffered({secret,restoring:restoring.current,error:startupError||startupFailure,phase:pool?.phase})?()=>{phraseEarly.current=true;openSettings('phrase');}:undefined}>{settingsOpen&&securityView==='phrase'&&viewActive&&!suspended&&!hidden&&<div className="stock-page stock-phrase-host"><WalletSettings view="phrase" title="Recovery phrase" returnTo="[data-show-phrase]" onClose={closeSettings}>{phrasePanel()}</WalletSettings></div>}{fallbackName&&<PasskeyFallbackSheet platform="browser" windowsWarning={isWindowsBrowser()} passkeyName={fallbackName} busy={busy} onContinue={()=>void continueFallback()} onCancel={cancelFallback}/>}</WalletOnboarding></div>;
+  if(!secret||!wallet)return <div hidden={inactive} style={inactive?{display:'none'}:undefined} inert={suspended||!viewActive}><WalletOnboarding transport={nativeHost?'tor':'browser'} setup={!secret&&!restoring.current} opening={opening} stalled={!!startupError||pool?.phase==='blocked'} busy={busy||restoreStarted||opening} phase={opening?startupError?OPEN_RETRY_LINE:poolWaitLine(pool?.phase)??startupStage:startupFailure?'Wallet could not open':restoring.current?'Reload to continue restoring your wallet.':'Create or restore your wallet'} error={restoreError||startupError||startupFailure} phrase={restore} onPhraseChange={setRestore} onCreate={createWallet} onRestore={()=>void restoreWallet()} onReconnect={reload} onReload={restoreError.startsWith(WALLET_EXISTS)?reload:undefined} passkey={offersPasskeys(prf)&&!passkeyOff?{onCreate:wordCount=>void createWithPasskey(wordCount),onRestore:()=>void restoreWallet(true)}:undefined} unlock={lockName&&!secret?{label:lockName,onUnlock:()=>void unlockWallet(),onUsePhrase:()=>setRestoreError('')}:undefined} confirm={passkeyConfirm&&!secret?{onConfirm:()=>void confirmPasskey(),onStartOver:()=>setPasskeyConfirm(undefined)}:undefined} onShowPhrase={earlyPhraseOffered({secret,restoring:restoring.current,error:startupError||startupFailure,phase:pool?.phase})?()=>{phraseEarly.current=true;openSettings('phrase');}:undefined}>{settingsOpen&&securityView==='phrase'&&viewActive&&!suspended&&!hidden&&<div className="stock-page stock-phrase-host"><WalletSettings view="phrase" title="Recovery phrase" returnTo="[data-show-phrase]" onClose={closeSettings}>{phrasePanel()}</WalletSettings></div>}{fallbackName&&<PasskeyFallbackSheet platform="browser" windowsWarning={isWindowsBrowser()} passkeyName={fallbackName} busy={busy} onContinue={()=>void continueFallback()} onCancel={cancelFallback}/>}</WalletOnboarding></div>;
   return <WalletEntrance enabled={animateEntrance}><div ref={pageNode} hidden={inactive} style={inactive?{display:'none'}:undefined} inert={suspended||!viewActive} className={'stock-page'+(docked?' has-dock':'')+(docked&&sheetOpen?' has-sheet':'')+(docked&&sheetOpen&&tab==='activity'?' has-activity':'')}><div className="wallet-pull-refresh" role="status" aria-live="polite" aria-hidden={pullRefresh.distance===0&&!pullRefresh.refreshing}><span><Icon name="reset" size={16}/>{pullRefresh.refreshing?'Syncing wallet…':pullRefresh.ready?'Release to sync':'Pull to sync'}</span></div>{notice&&<WalletBalanceNotice notice={notice} masked={balanceHidden} onDismiss={dismissNotice}/>}<div className="wallet-glass-field" aria-hidden="true"><svg viewBox="0 0 640 900" preserveAspectRatio="xMidYMid slice"><defs><pattern id="wallet-contours" width="96" height="96" patternUnits="userSpaceOnUse"><path d="M-24 48Q24 0 72 48T168 48M-24 64Q24 16 72 64T168 64M-24 80Q24 32 72 80T168 80M-24 96Q24 48 72 96T168 96" fill="none" stroke="currentColor" strokeWidth=".6"/></pattern></defs><path d="M320 76Q442 130 542 130V394Q542 610 320 752Q98 610 98 394V130Q198 130 320 76Z" fill="url(#wallet-contours)" stroke="currentColor"/></svg></div><main className="stock-shell"><header className="stock-header"><h1 className="visually-hidden">Shielded wallet</h1><WalletBrand native={nativeHost} onAbout={()=>setAboutOpen(true)}/><div className="app-header-status">{headerControls}<AppUpdateNotice/><button type="button" className="stock-settings-open" aria-label="Settings" aria-haspopup="dialog" onClick={()=>openSettings()}><Icon name="gear"/></button></div></header>
-   {nativePending&&<section className="stock-warning" role="status"><span>Some payments have unresolved outcomes. Their inputs stay reserved until this wallet can prove they cannot land, which it rechecks every minute; a dropped status alone is no proof.</span>
-    {confirmRelease
-     ?<p><span>Releasing a shield is safe: its coin can be spent only once, so a retry cannot pay what the first attempt did. A payment is never released here, since a retry with other notes could pay its recipient twice.</span><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Release reserved shields</button><button type="button" className="stock-ghost stock-mini" onClick={()=>setConfirmRelease(false)}>Keep them reserved</button></p>
-     :<p><button type="button" className="stock-ghost stock-mini" onClick={()=>{setReleaseNote('');setConfirmRelease(true);}}>Release reserved shields</button></p>}</section>}
+   {journalError&&<section className="stock-warning" role="status"><span>The wallet can’t check its unconfirmed payments.</span>{!SEND_PATH_ONLY.test(journalError)&&<details><summary>Details</summary>{journalError}</details>}</section>}
+   {nativePending&&<section className="stock-warning" role="status"><strong>Some payments aren’t confirmed yet</strong><span>The money they used stays set aside until the wallet can tell whether they went through. It checks about every minute.</span>
+    {releasable>0&&(confirmRelease
+     ?<><p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button type="button" className="stock-ghost stock-mini" onClick={()=>setConfirmRelease(false)}>Keep waiting</button></p></>
+     :<p><button type="button" className="stock-ghost stock-mini" onClick={()=>{setReleaseNote('');setReleaseError('');setConfirmRelease(true);}}>Stop waiting</button></p>)}</section>}
    {releaseNote&&<section className="stock-warning" role="status"><span>{releaseNote}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseNote('')}>Dismiss</button></p></section>}
+   {releaseError&&<section className="stock-warning" role="status"><span>Couldn’t stop waiting. Nothing changed.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseError('')}>Dismiss</button></p>{!SEND_PATH_ONLY.test(releaseError)&&<details><summary>Details</summary>{releaseError}</details>}</section>}
    {restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className="stock-warning" role="status"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{try{storage.setItem(EMPTY_RESTORE_DISMISSED,'1');}catch{}setEmptyDismissed(true);}}>Dismiss</button></p></section>}
    <details className="stock-warning stock-network"><summary><strong>Mutinynet</strong><span>Test funds only.</span></summary><p>{NETWORK_NOTE}</p></details>
   {pool?.pool?.notice&&<section className="stock-warning"><strong>The pool is waiting</strong><span>{pool.pool.notice}</span></section>}
@@ -924,11 +926,9 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   {wallet&&feePaused&&<section className="stock-warning" role="alert"><strong>{PAUSED_TITLE}</strong><span>{depositFeeBanner(feePaused,wallet.acceptedDepositFee)}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>acceptFee(wallet,feePaused)}>{ACCEPT_FEE}</button></p></section>}
   {feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted.</section>}
    {ready&&poolError&&<p className="stock-blocked">{poolError}</p>}
-   {ready&&journalError&&<p className="stock-blocked">{journalError}</p>}
-   {ready&&pullSyncError&&<p className="stock-blocked" role="alert">{pullSyncError}</p>}
+   {ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setRenewNote(false)}>Dismiss</button></p></section>}
    {ready&&feeNotice&&<p className="stock-blocked" role="alert">{feeNotice}</p>}
-   {ready&&startupError&&<p className="stock-blocked">{startupError}</p>}
-   {ready&&refreshError&&<p className="stock-blocked">{refreshError}</p>}
+   {readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}
   {!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped':'The pool is being set up':'Connecting to the pool'}</h2><p className="stock-muted">{startupError||poolError||pool?.message}</p></div></section>}
   {ready&&<>
    {claim&&<section className="stock-card"><h2>{claimView&&'mine' in claimView&&claimView.mine?'Your claim link':'A claim link for you'}</h2>
@@ -1006,7 +1006,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
        <section className="stock-security-key"><h4>Full viewing key · sees spends</h4>{showFull?<><Copyable value={wallet.fullViewingKey()}/><p className="stock-muted">Shows every note this wallet received and which ones it spent, so also how much each payment out sent, forever. It cannot spend and cannot freeze your notes. <a className="stock-txlink" href={`/watch#${wallet.fullViewingKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={()=>setShowFull(true)}>Show full viewing key</button>}</section></>:<p className="stock-muted">Viewing access is available when the wallet is ready.</p>}</>}
       {securityView==='clear'&&<><p className="stock-blocked"><strong>This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.</strong> If you have not saved the recovery phrase, you will not be able to recover these funds here.</p>
        <p className="stock-muted">Pending Lightning swaps and payouts may still need their saved recovery records. Finish or recover them before clearing the wallet.</p>
-       {clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type="button" className="stock-ghost" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type="button" className="stock-danger" disabled={busy||handleBusy.current||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}
+       {clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type="button" className="stock-ghost" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type="button" className="stock-danger" disabled={walletBusy||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}
        {clearError&&<p className="stock-blocked" role="alert">{clearError}</p>}</>}
     {securityView==='details'&&ready&&<><p className="stock-muted">Pool activity: {wallet?.batchCount()??0} batches</p>
     {((wallet?.shieldedNotes().length??0)>0||reserves.some(id=>assetUnits(id)>0n))&&<div className="stock-notes">

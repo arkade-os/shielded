@@ -13,7 +13,9 @@ import type {OwnedNote} from '../packages/protocol/src/rollup/account.ts';
 import type {EpochHistoryEntry,EpochOwnedNote} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
-import {soundbarItem} from '../app/src/wallet-soundbar.tsx';
+import {Soundbar,soundbarItem} from '../app/src/wallet-soundbar.tsx';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 import {shieldTitle} from '../src/shielded/wallet.ts';
 
 const note=(amount:bigint,nullifier:bigint):OwnedNote=>({amount,asset:0n,rho:1n,index:0,nullifier});
@@ -341,9 +343,41 @@ test('the soundbar shows actions and recovery, leaving passive sync in the walle
  assert.equal(soundbarItem(idle),undefined);
  assert.deepEqual(soundbarItem({...idle,sheet,recovering:true,inFlight:true}),{title:'Shielding 3,000 sats',line:'Step 2 of 2: Prove the deposit on this device',state:'active',steps:sheet});
  assert.equal(soundbarItem({...idle,sheet:{...sheet,done:true}})?.state,'done');
- assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,done:true,error:'The pool dropped this spend.'}}),{title:'Shielding 3,000 sats',line:'The pool dropped this spend. It tries again in a minute.',state:'failed',steps:{...sheet,done:true,error:'The pool dropped this spend.'}});
+ assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}}),{title:'Shielding 3,000 sats didn’t go through.',line:'The pool dropped this spend.',state:'failed',steps:{...sheet,done:true,error:'The pool dropped this spend.',unknown:false}});
+ assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'The pool dropped this spend.',unknown:false,retries:true}})?.line,'The pool dropped this spend. It tries again in a minute.','only the wallet\'s own shielding, proven not to have gone in, is retried');
  assert.deepEqual(soundbarItem({...idle,recovering:true,inFlight:true}),{title:'Recovering',line:'Recovering notes.',state:'active'});
- assert.equal(soundbarItem({...idle,inFlight:true})?.title,'Notes in flight');
+ assert.equal(soundbarItem({...idle,inFlight:true})?.title,'Payments in progress');
+});
+
+test('a failed action is red only on the run\'s proof that nothing was sent; without it, it may still go through',()=>{
+ const idle={recovering:false,inFlight:false,recoveryLine:''},sheet={title:'Sending privately',steps:['Pick notes','Submit to the pool'],current:1};
+ assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,error:'The spend did not settle in time; the pool may still include it.',unknown:true}}),{title:'Not confirmed yet',line:'Sending privately may still go through. Check Activity.',state:'unknown',steps:{...sheet,error:'The spend did not settle in time; the pool may still include it.',unknown:true}});
+ assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'Failed to fetch'}})?.state,'unknown','a handle the wallet started has no run to prove it, so it is not called a failure');
+ assert.deepEqual(soundbarItem({...idle,sheet:{...sheet,error:'Not a shielded address.',unknown:false}}),{title:'Sending privately didn’t go through.',line:'Not a shielded address.',state:'failed',steps:{...sheet,error:'Not a shielded address.',unknown:false}});
+ assert.equal(soundbarItem({...idle,sheet:{...sheet,title:'Shielding 3,000 sats',error:PAUSED_ERROR}})?.state,'failed','the paused line says itself that the deposit did not go through');
+});
+
+test('the bar keeps the raw text under its steps, never as the main line',()=>{
+ const sheet={title:'Sending privately',steps:['Pick notes','Submit to the pool'],current:1,error:'The pool answered 503.',unknown:true};
+ const html=renderToStaticMarkup(createElement(Soundbar,{item:soundbarItem({sheet,recovering:false,inFlight:false,recoveryLine:''}),onDismiss(){}}));
+ assert.match(html,/<ol class="stock-steps" id="stock-soundbar-steps">.*<li>The pool answered 503\.<\/li><\/ol>/);
+ assert.match(html,/class="stock-soundbar is-unknown is-idle|class="stock-soundbar is-unknown"/);
+ assert.match(html,/<b>Not confirmed yet<\/b><span>Sending privately may still go through\. Check Activity\.<\/span>/,'the words the Send result uses, and one bold line');
+ assert.equal(soundbarItem({sheet:{...sheet,title:'Shielding 3,000 sats'},recovering:false,inFlight:false,recoveryLine:''})?.line,'Shielding 3,000 sats may still go through. Check Activity.','a coin whose attempt is unresolved stays out until the wallet reopens');
+ assert.doesNotMatch(html,/class="error"/,'no red step under an amber bar');
+ assert.match(renderToStaticMarkup(createElement(Soundbar,{item:soundbarItem({sheet:{...sheet,unknown:false},recovering:false,inFlight:false,recoveryLine:''}),onDismiss(){}})),/<li class="error"><i><\/i>Submit to the pool<\/li>/);
+});
+
+test('amber mirrors the failed bar\'s rules, each right after its sibling',()=>{
+ const stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ for(const [css,pair] of [[stock,['.stock-soundbar.is-failed{box-shadow:inset 0 0 0 1px rgba(240,138,162,.8),0 22px 44px -20px rgba(16,53,84,.7)}','.stock-soundbar.is-unknown{box-shadow:inset 0 0 0 1px rgba(228,196,108,.8),0 22px 44px -20px rgba(16,53,84,.7)}']],[stock,['.stock-soundbar.is-failed .stock-eq i{animation:none;background:#f08aa2;transform:scaleY(.32)}','.stock-soundbar.is-unknown .stock-eq i{animation:none;background:var(--or-light);transform:scaleY(.32)}']],[glass,['.stock-page .stock-soundbar.is-failed{--soundbar-accent:var(--gules);border-color:rgba(143,29,58,.3)}','.stock-page .stock-soundbar.is-unknown{--soundbar-accent:var(--or);border-color:rgba(184,134,43,.32)}']],[glass,[' .stock-page .stock-sheet-status-dot.is-failed+span{white-space:normal;overflow:visible}',' .stock-page .stock-sheet-status-dot.is-unknown+span{white-space:normal;overflow:visible}']],[glass,[' .stock-page .stock-sheet-status-dot.is-failed{background:var(--gules)}',' .stock-page .stock-sheet-status-dot.is-unknown{background:var(--or)}']]] as const)assert.ok(css.includes(pair[0]+'\n'+pair[1]),pair[1]);
+ assert.ok(stock.includes('.stock-soundbar.is-open .stock-soundbar-text span,.stock-soundbar.is-failed .stock-soundbar-text span,.stock-soundbar.is-unknown .stock-soundbar-text span{white-space:normal}'));
+});
+
+test('the run hands the bar failedSend\'s own verdict',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('}catch(error){owner.fail(error,outcomeUnknown(error,!!handle));failed?.(error);return false;}'));
+ assert.ok(wallet.includes('let owner=sheetOwner.begin(title),handle:PaymentHandle|undefined;'),'the handle outlives the try, so the catch knows whether the payment exists');
 });
 
 test('a scanned or pasted payment code becomes a destination, and a payment link\'s amount comes with it',()=>{
@@ -445,7 +479,7 @@ test('a paused deposit reads in the page\'s words wherever the pause sits in the
  assert.ok(PAUSED_ERROR.includes(PAUSED_LINE),'it says what the banner and the funding card say');
  const idle={recovering:false,inFlight:false,syncing:false,recoveryLine:''},sheet={title:'Shielding 3,000 sats',steps:['Prepare the deposit coin'],current:0};
  assert.equal(soundbarItem({...idle,sheet:{...sheet,error:PAUSED_ERROR}})?.line,PAUSED_ERROR,'a paused deposit waits for the user, not for a minute');
- assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'The pool dropped this spend.'}})?.line,'The pool dropped this spend. It tries again in a minute.');
+ assert.equal(soundbarItem({...idle,sheet:{...sheet,error:'The pool dropped this spend.'}})?.line,'Shielding 3,000 sats may still go through. Check Activity.');
 });
 
 test('the amount line states the fee a deposit pays and what reaches the pool, and nothing when it pays none',()=>{

@@ -71,6 +71,7 @@
 .wallet-onboarding-privacy-menu>p {margin:0;font-size:12px;line-height:1.75;color:#c1cfda}
 .wallet-onboarding-phase {display:flex;align-items:center;gap:9px;margin:22px 0 0;font-size:13px;line-height:1.6;color:#d8c29e}
 .wallet-onboarding-spinner {width:14px;height:14px;border:1.5px solid #d2ae7540;border-top-color:#d2ae75;border-radius:50%;animation:wallet-onboarding-spin 1s linear infinite;flex:none}
+.wallet-onboarding-spinner.is-still {animation:none}
 .wallet-onboarding-opening-phase {min-height:26px}
 .wallet-onboarding-opening .wallet-onboarding-art {position:relative}
 .wallet-onboarding-opening .wallet-onboarding-art::before,

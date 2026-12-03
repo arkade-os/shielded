@@ -133,7 +133,7 @@ test('a native wallet whose vault lost its key offers Try again, restore and era
  assert.doesNotMatch(html,/Create wallet|Use a passkey instead|Create with a passkey|I already have a wallet|<textarea/);
  buttons(props)['Try again']!();assert.equal(retried,1);
  const restoring=flow(props,['Restore with recovery phrase']);
- assert.ok(restoring.includes('This replaces the missing wallet on this device. Your funds are safe if this is its recovery phrase.'));assert.doesNotMatch(restoring,/<textarea/);
+ assert.ok(restoring.includes('This replaces the missing wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning payments still in progress on this device may need the old data.'));assert.doesNotMatch(restoring,/<textarea/);
  assert.match(flow(props,['Restore with recovery phrase','Enter recovery phrase']),/<textarea[^>]*placeholder="Enter your recovery phrase"[\s\S]*>Restore wallet<\/button>/);
  const erasing=flow(props,['Erase this device’s wallet data']);
  assert.ok(erasing.includes('Without the recovery phrase this wallet cannot be recovered, and pending Lightning swaps kept only on this device are lost.'));
@@ -303,4 +303,36 @@ test('Start over says the passkey just made is unused, until the next action',()
   live.confirm={onConfirm:()=>{},onStartOver:()=>{live.confirm=undefined;}};
   assert.ok(!drive(['Start over',next]).includes(LEFT_OVER),next);
  }
+});
+
+test('an opening that waits says why beside a still indicator, keeps the raw text under Details, and offers no button it would disable',()=>{
+ const html=render({setup:false,opening:true,busy:true,stalled:true,phase:'Can’t reach the wallet’s servers. The wallet keeps trying, at most about a minute apart.',error:'The pool did not answer (network error).'});
+ assert.match(html,/<p class="wallet-onboarding-phase wallet-onboarding-opening-phase" role="status" aria-live="polite"><span class="wallet-onboarding-spinner is-still" aria-hidden="true"><\/span><span>Can’t reach the wallet’s servers\. The wallet keeps trying, at most about a minute apart\.<\/span><\/p>/);
+ assert.match(html,/<details class="wallet-onboarding-options"><summary>Details<\/summary>The pool did not answer \(network error\)\.<\/details>/);
+ assert.doesNotMatch(html,/wallet-onboarding-error|<button[^>]*disabled[^>]*>|Please wait/);
+ assert.doesNotMatch(render({setup:false,opening:true,busy:true,phase:'Reading private pool history'}),/is-still/,'work in progress keeps its spinner');
+ assert.ok(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8').includes('.wallet-onboarding-spinner.is-still {animation:none}'));
+});
+
+test('a busy button names its action instead of "Please wait…"',()=>{
+ assert.match(render({setup:false,opening:true,busy:true,error:'Tor stopped'}),/<button class="wallet-onboarding-primary" type="button" disabled="">Opening…<\/button>/);
+ assert.match(render({transport:'tor',setup:false,busy:true}),/>Reconnecting…<\/button>/);
+ assert.match(render({setup:false,busy:true}),/>Opening…<\/button>/);
+ assert.match(render({transport:'tor',setup:true,busy:true,lost:{detail:'gone',onErase(){}}}),/>Opening…<\/button>/);
+ assert.doesNotMatch(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8'),/Please wait/);
+});
+
+test('replacing a locked or missing wallet promises what the phrase restores, not that every fund is safe',()=>{
+ const html=render({unlock:{label:'Shielded wallet',onUnlock(){},onUsePhrase(){}}});
+ assert.doesNotMatch(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8'),/Your funds are safe/);
+ assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('{`This replaces the ${unlock?\'locked\':\'missing\'} wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning payments still in progress on this device may need the old data.`}'));
+ assert.match(html,/Use recovery phrase instead/);
+});
+
+test('"A wallet already exists in this browser. Reload to open it." comes with Reload, in a row of its own',async()=>{
+ const {WALLET_EXISTS}=await import('../app/src/shielded-page.ts');
+ const html=render({error:WALLET_EXISTS,onReload(){}});
+ assert.match(html,/<p id="[^"]*" class="wallet-onboarding-error" role="alert">A wallet already exists in this browser\. Reload to open it\.<\/p><div class="wallet-onboarding-actions"><button class="wallet-onboarding-secondary" type="button">Reload<\/button><\/div>/);
+ assert.doesNotMatch(render({error:WALLET_EXISTS}),/>Reload<\/button>/);
+ assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes('onReload={restoreError.startsWith(WALLET_EXISTS)?reload:undefined}'),'the suffixed passkey variant too');
 });

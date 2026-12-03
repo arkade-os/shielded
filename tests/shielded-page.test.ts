@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {ActivityRegistry,FetchError,makeHandle,ProviderUnavailableError,TxType,Wallet,type Activity,type ArkTransaction,type RouteQuote} from '@arkade-os/sdk';
 import type {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
@@ -134,7 +135,7 @@ test('a rate limit on one page reader pauses them all and resumes once after the
  },(_values,errors)=>seen.push({...errors}),{retry:true,delayMs:1});
  refresh.request();await flush();
  assert.deepEqual([balances,histories],[1,1],'each reader asked once');
- assert.equal(seen.at(-1)!.balance,`${page.PAGE_BUSY_NOTICE} Showing your saved balance; retrying in 30 s.`);
+ assert.equal(seen.at(-1)!.balance,'Showing your saved balance. The wallet’s servers are busy; trying again within a minute.');assert.equal(refresh.waitingMs,page.PAGE_BUSY_MS);
  refresh.request();await flush();
  assert.deepEqual([balances,histories],[1,1],'the sibling read that succeeded did not lift the pause, and nothing fired inside it');
  t.mock.timers.tick(page.PAGE_BUSY_MS-1);await flush();
@@ -166,7 +167,7 @@ test('a refusal the native transport already recorded as a rate limit pauses the
  const refresh=page.pageRefresh({balance:async()=>{reads++;throw new Error('Failed to fetch UTXOs: ');}},(_values,errors)=>seen.push({...errors}),{retry:true,delayMs:1});
  refresh.request();await flush();
  assert.equal(reads,1);
- assert.equal(seen.at(-1)!.balance,`${page.PAGE_BUSY_NOTICE} Showing your saved balance; retrying in 45 s.`,'it waits out the Retry-After the transport recorded, not its own shorter floor');
+ assert.equal(seen.at(-1)!.balance,page.pageBusyText(45_000));assert.equal(refresh.waitingMs,45_000,'it waits out the Retry-After the transport recorded, not its own shorter floor');
  t.mock.timers.tick(45_000);await flush();assert.equal(reads,2);
  await refresh.close();
 });
@@ -178,7 +179,7 @@ test('a paced page read gives up inside one round rather than retrying a refusal
  refresh.request();await flush();
  for(let i=0;i<12;i++){t.mock.timers.tick(page.PAGE_BUSY_MAX_MS);await flush();}
  assert.equal(reads,page.PAGE_READ_ATTEMPTS);
- assert.match(seen.at(-1)!.balance!,/Wallet services are busy/);
+ assert.equal(seen.at(-1)!.balance,'Showing your saved balance. The wallet’s servers are busy; trying again within 5 minutes.','the longest pause, named once');
  await refresh.close();
 });
 
@@ -227,6 +228,13 @@ test('a stored read cannot reset the pause a network refusal set',async t=>{
  t.mock.timers.tick(1_000);await flush();
  assert.equal(refresh.waitingMs,2*page.PAGE_BUSY_MS,'the second refusal doubled rather than restarting from a stored success');
  await refresh.close();
+});
+
+test('the busy line names its bound once: within a minute, or the minutes rounded up',()=>{
+ const line=(ms:number)=>page.pageBusyText(ms).slice('Showing your saved balance. The wallet’s servers are busy; trying again '.length);
+ assert.deepEqual([30_000,60_000,60_001,150_000,300_000].map(line),['within a minute.','within a minute.','within 2 minutes.','within 3 minutes.','within 5 minutes.']);
+ for(const ms of [30_000,300_000])assert.ok(page.isPageBusy(page.pageBusyText(ms)));
+ assert.equal(page.isPageBusy('Showing your saved balance.'),false);
 });
 
 test('a busy wait and a real failure are reported apart, never as one classified string',()=>{
@@ -482,6 +490,43 @@ test('a shielded handle that fails on a paused deposit shows the page\'s words o
   await handle.settled().catch(()=>{});await flush();
   assert.equal((states.at(-1) as {error:string}).error,text);assert.equal(states.length,updates,'the start, the handle\'s own failure, and a rewording only when there is one');
  }
+});
+
+test('the run\'s verdict stays on the sheet when the handle\'s own watcher reports again, and without one the sheet carries none',()=>{
+ const states:any[]=[];let update:(state:any)=>void=()=>{};
+ const handle={subscribe:(fn:typeof update)=>{update=fn;fn({status:'pending'});return()=>{};}} as never;
+ const owner=pageSheet(s=>states.push(s)).watch(handle,'Sending');
+ owner.fail(new Error('Not a shielded address.'),false);
+ assert.equal(states.at(-1).unknown,false);assert.equal(states.at(-1).error,'Not a shielded address.');
+ update({status:'failed',error:'late'});assert.equal(states.at(-1).unknown,false,'a later watcher state keeps the proof');
+ const other:any[]=[];pageSheet(s=>other.push(s)).begin('Renewing your coins').fail(new Error('x'));
+ assert.equal('unknown' in other.at(-1),false,'no proof, no verdict');
+});
+
+test('the retry hint belongs only to the wallet\'s own shielding whose failure is proven: never to a user\'s Shielding again, never to an unresolved one',async()=>{
+ const failing=(release:boolean)=>shieldedHandle({title:'Shielding 500 sats',steps:['Prepare','Included'],railId:page.AUTO_SHIELD_RAIL},async()=>{throw Object.assign(new Error('refused'),{release});});
+ const last=async(o:{release:boolean;wallet:boolean})=>{const states:any[]=[],sheet=pageSheet(s=>states.push(s)),handle=failing(o.release);if(o.wallet)sheet.announce(handle,handle.title,false);else sheet.watch(handle,'Shielding again');await handle.settled().catch(()=>{});await flush();return states.at(-1);};
+ assert.deepEqual([(await last({release:true,wallet:true})).unknown,(await last({release:true,wallet:true})).retries],[false,true]);
+ assert.equal((await last({release:false,wallet:true})).retries,undefined,'unresolved: amber, no hint');
+ assert.equal((await last({release:true,wallet:false})).retries,undefined,'a user action is not retried by the wallet');
+ assert.equal(page.AUTO_SHIELD_RAIL,'shielded-deposit');
+ assert.ok(readFileSync('src/shielded/wallet.ts','utf8').includes("shieldedHandle({title:shieldTitle(plan,this.depositFeeOnPlan(plan)),steps:shieldedSteps.shield,railId:'shielded-deposit'}"),'the rail id the wallet gives its shield() handle, which auto-shield runs');
+});
+
+test('any action the wallet started, proven not sent, is a failure; unproven it stays unconfirmed; the hint stays the auto-shield\'s',async()=>{
+ const {soundbarItem}=await import('../app/src/wallet-soundbar.tsx');
+ const merge=async(release:boolean)=>{const states:any[]=[],handle=shieldedHandle({title:'Merging two notes',steps:['Pick two notes','Included'],railId:'shielded-merge'},async()=>{throw Object.assign(new Error('refused'),{release});});pageSheet(s=>states.push(s)).announce(handle,handle.title,false);await handle.settled().catch(()=>{});await flush();return soundbarItem({sheet:states.at(-1),recovering:false,inFlight:false,recoveryLine:''});};
+ const proven=await merge(true);assert.deepEqual([proven?.title,proven?.line,proven?.state],['Merging two notes didn’t go through.','refused','failed']);
+ const unproven=await merge(false);assert.deepEqual([unproven?.title,unproven?.state],['Not confirmed yet','unknown']);
+});
+
+test('Try again after a failed pull redoes its private sync, and its error clears only when that sync succeeds',async()=>{
+ const calls:string[]=[],run=(sync?:()=>Promise<unknown>,refresh=async()=>{calls.push('refresh');})=>page.retryReads({sync,refresh});
+ assert.equal(await run(async()=>{calls.push('sync');throw new Error('Failed to fetch');}),page.OFFLINE_TEXT,'failing again, the notice stays with the new error');
+ assert.equal(await run(async()=>{calls.push('sync');}),'');
+ assert.equal(await run(),'','no failed pull, nothing to redo');
+ assert.deepEqual(calls,['sync','refresh','sync','refresh','refresh'],'the sync first, then the reads, every time');
+ assert.equal(await run(undefined,async()=>{throw new Error('closed');}),'','a read that throws cannot leave Trying… behind');
 });
 
 test('a plain failed handle retains its string error when the page catches settlement',async()=>{

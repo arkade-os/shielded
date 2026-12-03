@@ -92,9 +92,10 @@ export function pageCache(source:ShieldedNoteRepository){
 }
 
 export const PAGE_BUSY_MS=30_000,PAGE_BUSY_MAX_MS=300_000,PAGE_READ_ATTEMPTS=5;
-export const PAGE_BUSY_NOTICE='Wallet services are busy.';
-export const pageBusyText=(ms:number)=>`${PAGE_BUSY_NOTICE} Showing your saved balance; retrying in ${Math.max(1,Math.round(ms/1000))} s.`;
-export const isPageBusy=(text:string)=>text.startsWith(PAGE_BUSY_NOTICE);
+const PAGE_BUSY_LEAD='Showing your saved balance. The wallet’s servers are busy; trying again within ';
+// A bound, not a countdown: the text is written once at the refusal and nothing re-renders it while the pause runs down.
+export const pageBusyText=(ms:number)=>`${PAGE_BUSY_LEAD}${ms<=60_000?'a minute':`${Math.ceil(ms/60_000)} minutes`}.`;
+export const isPageBusy=(text:string)=>text.startsWith(PAGE_BUSY_LEAD);
 /** An explicit status names its own outcome, so a 403 is never read off someone else's cooldown; only a statusless failure falls back to the message and to the transport's record of a 429. */
 const pageRateLimited=(error:unknown)=>{
  const status=(error as {status?:number})?.status;
@@ -295,7 +296,9 @@ export async function readUntilReady<T extends {phase?:string}>(read:()=>Promise
   if(signal.aborted||o.stopped?.())return;
  }
 }
-export const poolWaitLine=(phase?:string)=>phase===undefined||phase==='ready'?undefined:phase==='blocked'?'The pool is stopped. Your wallet opens when it is back.':'The pool is starting. Your wallet opens when it is ready.';
+export const poolWaitLine=(phase?:string)=>phase===undefined||phase==='ready'?undefined:phase==='blocked'?'The pool is stopped, so your wallet can’t open yet. It checks every 5 seconds and opens when the pool is back.':'The pool is starting. Your wallet opens when it is ready.';
+// retryPageRead's ladder: 5 s doubling to a 60 s cap, plus up to 25% jitter.
+export const OPEN_RETRY_LINE='Can’t reach the wallet’s servers. The wallet keeps trying, at most about a minute apart.';
 /** A stored wallet that cannot open yet: a startup error, or a pool that answers but is not ready while readUntilReady waits for it. */
 export const earlyPhraseOffered=(o:{secret:string;restoring:boolean;error:string;phase?:string})=>!!o.secret&&!o.restoring&&(!!o.error||(o.phase!==undefined&&o.phase!=='ready'));
 export const passkeyUserName=(at:number)=>`Shielded wallet · ${new Date(at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}`;
@@ -394,22 +397,27 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
  o.storage.removeItem(SENT);reload();
 }
 
-export function pageSheet(render:(state:StepState|undefined)=>void){
- type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
- let generation=0,active:Owner|undefined,state:StepState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
+/** `unknown` is the run's verdict on a failure; without one (a handle the wallet started) nothing proves the payment did not go in. */
+export type SheetState=StepState&{unknown?:boolean;retries?:boolean};
+// The rail id wallet.ts gives shield(), which is what auto-shield runs; its handle has no title constant to match.
+export const AUTO_SHIELD_RAIL='shielded-deposit';
+export function pageSheet(render:(state:SheetState|undefined)=>void){
+ type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown,unknown?:boolean,retries?:boolean)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
+ let generation=0,active:Owner|undefined,state:SheetState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
  const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
  // Only the newest that has not succeeded: a running or failed one is watched (so announce's empty rejection handler is deliberate: a failure stays not-done).
- function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title);}
+ function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title,true);}
  function begin(title:string):Owner{
-  let off=()=>{},dismissed=false;active?.attach(()=>{});const mine=++generation;
-  const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=next;render(next);};
+  let off=()=>{},dismissed=false,verdict:boolean|undefined,retries=false;active?.attach(()=>{});const mine=++generation;
+  // Kept apart from the state: a handle's watcher replaces the state wholesale and knows nothing of the run's proof.
+  const publish=(next:StepState,terminal:boolean)=>{if(dismissed&&!terminal)return;state=verdict===undefined?next:{...next,unknown:verdict,...(retries?{retries}:{})};render(state);};
   const update=(change:(current:StepState)=>StepState)=>{
    if(mine!==generation)return;
    const next=change(state??{title,steps:['Start','Done'],current:0});
    publish(next,!!next.done||!!next.error);
   };
   state=undefined;
-  const owner:Owner={current:()=>mine===generation,update,fail:(error:unknown)=>update(s=>({...s,error:errorText(error)})),
+  const owner:Owner={current:()=>mine===generation,update,fail:(error:unknown,unknown?:boolean,retry=false)=>{verdict=unknown;retries=retry;update(s=>({...s,error:errorText(error)}));},
    dismiss(){if(mine!==generation)return;dismissed=true;state=undefined;render(undefined);if(!owned)flush();},
    attach(next){off();off=next;}};
   active=owner;
@@ -419,21 +427,23 @@ export function pageSheet(render:(state:StepState|undefined)=>void){
   begin,
   /** While a user action owns the sheet, a wallet-announced handle waits: run() watches it if it is its own, release() otherwise. */
   announce(next:PaymentHandle,title:string,userOwned:boolean){
-   if(!userOwned){api.watch(next,title);return;}
+   if(!userOwned){api.watch(next,title,true);return;}
    owned=true;announced.set(next,title);
    const entry={handle:next,title,done:false};deferred.push(entry);
    void Promise.resolve().then(()=>next.settled()).then(()=>{entry.done=true;},()=>{});
   },
   /** The user action that owned the sheet has ended: a deferred handle shows once nothing else is on the sheet. */
   release(){owned=false;if(state===undefined)flush();},
-  watch(next:PaymentHandle,title:string){
+  /** `wallet`: the wallet started it, so no run() owns its failure. */
+  watch(next:PaymentHandle,title:string,wallet=false){
    const previous=watched.get(next);if(previous)return previous;
    deferred=deferred.filter(entry=>entry.handle!==next);
    title=announced.get(next)??title;
    const selected=begin(title);watched.set(next,selected);
    selected.attach(watchHandle(next,title,s=>selected.update(()=>s)));
    // StepState keeps only the message, and a handle the wallet started (auto-shield) has no run() to word its failure.
-   if(isShieldedHandle(next))void next.settled().catch(error=>{if(pausedErrorText(error))selected.fail(error);});
+   // Of those, only a proven not-sent auto-shield releases its coins and is retried (RETRY_MS); an unresolved one stays out until reopen.
+   if(isShieldedHandle(next))void next.settled().catch(error=>{if(pausedErrorText(error))selected.fail(error);else if(wallet&&!outcomeUnknown(error,true))selected.fail(error,false,next.id.startsWith(AUTO_SHIELD_RAIL+':'));});
    return selected;
   },
   clear(){active?.dismiss();},
@@ -487,6 +497,14 @@ export async function pageQuoteRoute<T>(route:()=>Promise<T>,pending:()=>Promise
  // Any error, not only "no rail": a Bitcoin address fails differently before Lightning attaches, and route() only reads.
  try{return await route();}
  catch(error){const start=pending();if(!start)throw error;await start.catch(()=>{});return route();}
+}
+
+/** "Try again" after a failed pull redoes that pull's private sync; the error it returns is what the notice keeps. */
+export async function retryReads(o:{sync?:()=>Promise<unknown>;refresh:()=>Promise<void>}){
+ let error='';
+ if(o.sync)try{await o.sync();}catch(cause){error=readErrorText(cause);}
+ await o.refresh().catch(()=>{});
+ return error;
 }
 
 export async function renewPageCoins(renew:()=>Promise<string|undefined>,sheet:ReturnType<typeof pageSheet>){

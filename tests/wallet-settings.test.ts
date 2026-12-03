@@ -152,8 +152,9 @@ test('Clear wallet asks for the recovery phrase first until it is saved or seen 
  assert.equal(clearNeedsBackup(true,true,false),false,'backed up');
  assert.equal(clearNeedsBackup(false,false,false),false,'nothing in this browser to back up');
  const wallet=page();
- assert.ok(wallet.includes("{clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type=\"button\" className=\"stock-ghost\" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type=\"button\" className=\"stock-danger\" disabled={busy||handleBusy.current||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}"));
+ assert.ok(wallet.includes("{clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type=\"button\" className=\"stock-ghost\" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<button type=\"button\" className=\"stock-danger\" disabled={walletBusy||receiveBlocked} onClick={()=>void clearWallet()}>{busy?'Clearing wallet…':'Clear wallet permanently'}</button>}"));
  assert.ok(wallet.includes('useEffect(()=>{if(reveal)setPhraseSeen(true);},[reveal]);'));
+ assert.ok(wallet.includes('const walletBusy=busy||handleBusy.current||!!actions.current?.busy;')&&wallet.includes("if(busyRef.current||handleBusy.current||actions.current?.busy)throw new Error('Wait for the current wallet operation to finish before clearing it.');"),"the button is off on the guard's own condition, an auto-shield included, so a press never meets the silent throw");
  assert.doesNotMatch(wallet.slice(wallet.indexOf('const leaveSecurity='),wallet.indexOf('const openSettings=')),/setPhraseSeen/,'leaving the phrase keeps what was seen');
 });
 

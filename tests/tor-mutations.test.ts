@@ -197,6 +197,17 @@ test('the reader\'s own release frees a shield past its grace and never a paymen
  assert.deepEqual(journal.pendingPoolNullifiers(origin),[23n]);
 });
 
+test('the banner can count what a release would free before anyone presses it, and counting frees nothing',()=>{
+ let at=1_000_000;const journal=makeNativeMutationJournal(storage(),{graceMs:NATIVE_GRACE_MS,now:()=>at});
+ journal.beforeNativeMutation(shield());journal.beforeNativeMutation(mutation(other,['23']));
+ assert.equal(journal.releasable(origin),0,'a shield within its grace is not offered');
+ at+=NATIVE_GRACE_MS;
+ assert.equal(journal.releasable(origin),1);assert.equal(journal.releasable('https://other.test'),0);
+ assert.deepEqual(journal.pendingPoolOutpoints(origin),[OUTPOINT]);
+ assert.deepEqual(journal.forceRelease(origin).released,1,'the count is what the release then frees');
+ assert.equal(journal.releasable(origin),0,'and never a payment');
+});
+
 test('a payment is left to the settle rule the reader cannot stand in for',()=>{
  for(const age of [0,NATIVE_BOUND,NATIVE_BOUND+1,24*3_600_000]){
   let at=1_000_000;const journal=makeNativeMutationJournal(storage(),{graceMs:NATIVE_GRACE_MS,now:()=>at});

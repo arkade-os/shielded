@@ -3,6 +3,7 @@ import {existsSync,readFileSync,statSync} from 'node:fs';
 import {dirname,relative,resolve} from 'node:path';
 import {test} from 'node:test';
 import {parseAst} from 'vite';
+import {releaseLine} from '../app/src/rollup-client.ts';
 
 const read=(path:string)=>readFileSync(path,'utf8');
 type Node={type:string;start:number;end:number;name?:string;[key:string]:unknown};
@@ -151,9 +152,11 @@ const TICK_EFFECT=/useEffect\(\(\)=>\{\s*if\(!wallet\|\|!nativeHost&&!PRIVATE\)r
 test('a private wallet reconciles its journal on every tick and caps its shields',()=>{
  const wallet=read('app/src/RollupWallet.tsx'),effect=TICK_EFFECT.exec(wallet),body=effect?.[1]??'';
  assert.match(body,/nativeHost\?reconcileNativeJournal\([^\n]*POOL_ORIGIN,wallet\):PRIVATE!\.reconcile\(wallet\)/);
- assert.match(body,/setNativePending\(pending\);setJournalError\(''\)[^\n]*setNativePending\(true\);setJournalError\(errorText\(error\)\)/,'a failed reconcile keeps the unresolved line and its own error; a later success clears only that');
+ assert.match(body,/\.then\(\(\{pending,releasable\}\)=>\{if\(live\)\{setNativePending\(pending\);setJournalError\(''\);setReleasable\(releasable\);\}\},error=>\{if\(live\)setJournalError\(errorText\(error\)\);\}\)/,'a failed check is its own state and claims no unresolved payment; a later success clears it');
+ assert.doesNotMatch(body,/setNativePending\(true\)/);
+ assert.match(body,/\.then\(pending=>\(\{pending,releasable:nativeHost\?releasableNativeJournal\(POOL_ORIGIN\):PRIVATE!\.journal\.releasable\(PRIVATE!\.poolOrigin\)\}\)\)/,'counted after every check, inside its catch, so a journal that cannot load never throws from render');
  assert.doesNotMatch(body,/setPoolError/,'a journal error never replaces a startup error');
- assert.match(wallet,/\{ready&&journalError&&<p className="stock-blocked">\{journalError\}<\/p>\}/);
+ assert.doesNotMatch(wallet,/\{ready&&journalError&&/);
  assert.match(effect?.[2]??'',/\btick\b/);
  assert.match(wallet,/:PRIVATE\?\{[^\n]*maxShieldCoins:PRIVATE_SHIELD_COINS/);
 });
@@ -164,11 +167,13 @@ test('every tick hands the journal the wallet itself, on the native path as much
  assert.match(effect?.[2]??'',/\bwallet\b/);
 });
 
-test('the unresolved-outcomes banner offers a release behind a confirm, on either private path',()=>{
+test('the pending banner offers to stop waiting only when a shielding past its grace waits, behind a confirm of its own, on either private path',()=>{
  const wallet=read('app/src/RollupWallet.tsx'),banner=/\{nativePending&&<section className="stock-warning" role="status">([\s\S]*?)<\/section>\}/.exec(wallet)?.[1]??'';
- assert.match(banner,/\{confirmRelease\s*\?/,'the action asks before it releases');
- assert.match(banner,/coin can be spent only once[\s\S]*?A payment is never released here/,'the confirm says why a shield is safe and a payment is not offered');
- assert.equal((banner.match(/>Release reserved shields<\/button>/g)??[]).length,2,'one button opens the confirm, one does the release');
+ assert.ok(banner.startsWith('<strong>Some payments aren’t confirmed yet</strong><span>The money they used stays set aside until the wallet can tell whether they went through. It checks about every minute.</span>'),banner.slice(0,200));
+ assert.match(banner,/\{releasable>0&&\(confirmRelease\s*\?/,'no button that could do nothing, and the action asks before it releases');
+ assert.ok(banner.includes('<p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button type="button" className="stock-ghost stock-mini" onClick={()=>setConfirmRelease(false)}>Keep waiting</button></p>'),'the confirm is its own block, its buttons in a row of their own');
+ assert.equal((banner.match(/>Stop waiting<\/button>/g)??[]).length,2,'one button opens the confirm, one does the release');
+ assert.doesNotMatch(banner,/Shield again|reserved|inputs/,'a released coin can stay in this session\'s used set, so nothing promises it is shielded again');
  assert.match(banner,/onClick=\{releaseReserved\}/);
  assert.doesNotMatch(banner,/releaseNote&&/);
  assert.match(wallet,/<\/section>\}\s*\{releaseNote&&<section className="stock-warning" role="status"><span>\{releaseNote\}<\/span>[\s\S]*?onClick=\{\(\)=>setReleaseNote\(''\)\}>Dismiss</,'the result outlives the banner, which unmounts once nothing is reserved');
@@ -176,6 +181,32 @@ test('the unresolved-outcomes banner offers a release behind a confirm, on eithe
  assert.match(handler,/nativeHost\?forceReleaseNativeJournal\(POOL_ORIGIN\):PRIVATE!\.journal\.forceRelease\(PRIVATE!\.poolOrigin\)/,'both paths release through the journal, never the component');
  assert.doesNotMatch(handler,/settledNullifiers/,'a payment is never released by hand, whatever the wallet would say');
  assert.match(handler,/setTick/,'the banner is recomputed from the journal, not assumed');
+ assert.match(handler,/setReleaseNote\(releaseLine\(nativeHost\?forceReleaseNativeJournal[^\n]*\)\)\);setReleasable\(0\);/,'what it freed is gone, so "Stop waiting" does not come back until the next check counts again');
+});
+
+test('a release says what changed for the money, in the wallet\'s words',()=>{
+ assert.equal(releaseLine({released:1,payments:0,waiting:0}),'Stopped waiting for one shielding. If an earlier attempt went through, that money is already in your private balance.');
+ assert.equal(releaseLine({released:2,payments:1,waiting:1}),'Stopped waiting for 2 shieldings. If an earlier attempt went through, that money is already in your private balance.');
+ assert.equal(releaseLine({released:0,payments:0,waiting:1}),'Nothing changed. Shieldings from the last 15 minutes may still go through, so they stay set aside.');
+ assert.equal(releaseLine({released:0,payments:2,waiting:0}),'Nothing changed. Payments stay set aside until the wallet can tell whether they went through.');
+ assert.equal(releaseLine({released:0,payments:1,waiting:1}),'Nothing changed. Shieldings from the last 15 minutes may still go through, so they stay set aside. Payments stay set aside until the wallet can tell whether they went through.');
+ assert.equal(releaseLine({released:0,payments:0,waiting:0}),'Nothing changed. Nothing was waiting.');
+});
+
+test('a failed check says only that it failed, never the send path\'s "no payment was sent"',()=>{
+ const wallet=read('app/src/RollupWallet.tsx');
+ assert.ok(wallet.includes('{journalError&&<section className="stock-warning" role="status"><span>The wallet can’t check its unconfirmed payments.</span>{!SEND_PATH_ONLY.test(journalError)&&<details><summary>Details</summary>{journalError}</details>}</section>}\n   {nativePending&&<section className="stock-warning" role="status">'),'side by side: a failed check does not hide money the last good check found set aside');
+ assert.doesNotMatch(wallet,/right now/,'a damaged journal fails every time');
+ assert.ok(wallet.includes('const SEND_PATH_ONLY=/no payment was sent/;'));
+ for(const thrown of [read('src/native/mutations.ts').match(/'The native payment journal is unavailable; no payment was sent\.'/)?.[0],read('src/native/mutations.ts').match(/'The native payment journal is full; no payment was sent\.'/)?.[0]])assert.ok(thrown&&/no payment was sent/.test(thrown),'the journal still throws the send path\'s sentence these Details hide');
+});
+
+test('a release that throws is not a failed check: it says so in the release note\'s place and leaves the check alone',()=>{
+ const wallet=read('app/src/RollupWallet.tsx'),handler=/const releaseReserved=\(\)=>\{([\s\S]*?)\n \};/.exec(wallet)?.[1]??'';
+ assert.match(handler,/\}catch\(error\)\{setReleaseError\(errorText\(error\)\);\}$/);
+ assert.doesNotMatch(handler,/setJournalError/);
+ assert.ok(wallet.includes('{releaseNote&&<section className="stock-warning" role="status"><span>{releaseNote}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseNote(\'\')}>Dismiss</button></p></section>}\n   {releaseError&&<section className="stock-warning" role="status"><span>Couldn’t stop waiting. Nothing changed.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseError(\'\')}>Dismiss</button></p>{!SEND_PATH_ONLY.test(releaseError)&&<details><summary>Details</summary>{releaseError}</details>}</section>}'));
+ assert.ok(wallet.includes("onClick={()=>{setReleaseNote('');setReleaseError('');setConfirmRelease(true);}}"),'a new attempt starts without the last one\'s line');
 });
 
 const PREFETCH_EFFECT=/useEffect\(\(\)=>\{\s*if\(!pool\)return;([\s\S]*?)\},\[([^\]]*)\]\);/;

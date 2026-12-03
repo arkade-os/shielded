@@ -1,6 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 
 type Call=(command:string,args?:Record<string,unknown>)=>Promise<unknown>;
+export const NO_PAYMENT_TEXT='The clipboard holds no usable payment text.',TOO_LONG_TEXT='The clipboard holds more text than any payment code.';
 export function createWalletClipboard(
  native=()=>typeof __NATIVE_BUILD__!=='undefined'&&__NATIVE_BUILD__,
  call:Call=invoke,
@@ -11,7 +12,8 @@ export function createWalletClipboard(
   async readText(){
    const command=platform().startsWith('android')?'plugin:shielded-platform|clipboard_text':'plugin:clipboard-manager|read_text';
    const text=native()?await call(command):await browser().readText();
-   if(typeof text!=='string'||text.length>8192)throw new Error('The clipboard holds no usable payment text.');
+   if(typeof text!=='string')throw new Error(NO_PAYMENT_TEXT);
+   if(text.length>8192)throw new Error(TOO_LONG_TEXT);
    return text;
   },
   async writeText(text:string){

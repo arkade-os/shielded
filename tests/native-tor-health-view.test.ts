@@ -126,7 +126,9 @@ test('a wallet-data problem reaches the connection panel, which owns the one Rec
  const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.match(native,/<NativeTorHealth health=\{torHealth\}[^>]*onReconnect=\{walletConnection\?\.reconnect\} reconnectBusy=\{walletConnection\?\.busy\} problem=\{walletConnection\?\.problem\}/);
  assert.match(native,/onConnection=\{setWalletConnection\}/);
- assert.match(wallet,/<WalletSyncStatus [^>]*onRetry=\{nativeHost\?undefined:/,'the app keeps no second reconnect in the balance card');
+ assert.match(wallet,/<WalletSyncStatus [^>]*retrying=\{retrying\}\/>/);assert.doesNotMatch(wallet,/<WalletSyncStatus [^>]*onRetry/,'the balance card holds no button');
+ assert.match(wallet,/const readRetry=startupError\|\|refreshFailed\.current\?\(nativeHost\|\|walletBusy\?undefined:\(\)=>\{if\(busyRef\.current\|\|handleBusy\.current\|\|actions\.current\?\.busy\)return;reload\(\);\}\):/,'where the browser would reload, native shows the notice without a button: the panel holds the one Reconnect');
+ assert.doesNotMatch(/const readRetry=([^\n]*)/.exec(wallet)?.[1]?.split('):()=>')[1]??'x',/nativeHost/,'where the browser re-reads, native re-reads too');
  assert.match(wallet,/reconnect:\(\)=>\{if\(!busyRef\.current&&!handleBusy\.current&&!actions\.current\?\.busy\)reload\(\);\}/,'a payment or exit in flight keeps the wallet open');
  const busy=renderToStaticMarkup(createElement(NativeTorHealth,{health:{status:{phase:'ready',generation:1},check:'ok'},onReconnect:()=>{},reconnectBusy:true}));
  assert.match(busy,/<button class="native-tor-switch native-tor-reconnect" type="button" disabled=""><span>Reconnect<\/span><span class="native-tor-reconnect-hint">After the payment in progress<\/span>/);
