@@ -507,9 +507,10 @@ export async function retryReads(o:{sync?:()=>Promise<unknown>;refresh:()=>Promi
  return error;
 }
 
-export async function renewPageCoins(renew:()=>Promise<string|undefined>,sheet:ReturnType<typeof pageSheet>){
- const owner=sheet.begin('Renewing your coins');
+// `started` plays the handle's part in run(): before it, nothing of the renewal exists yet.
+export async function renewPageCoins(renew:(started:()=>void)=>Promise<string|undefined>,sheet:ReturnType<typeof pageSheet>){
+ const owner=sheet.begin('Renewing your coins');let started=false;
  owner.update(()=>({title:'Renewing your coins',steps:['Join the next batch swap','Renewed'],current:0}));
- try{const txid=await renew();owner.update(s=>({...s,current:1,done:true}));return txid;}
- catch(error){owner.fail(error);throw error;}
+ try{const txid=await renew(()=>{started=true;});owner.update(s=>({...s,current:1,done:true}));return txid;}
+ catch(error){owner.fail(error,outcomeUnknown(error,started));throw error;}
 }

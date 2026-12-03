@@ -495,7 +495,7 @@ export class ShieldedWallet extends Wallet {
   const held:bigint[]=[];
   const handle=shieldedHandle({title:'Creating a claim link',steps:shieldedSteps.link,railId:'shielded-link'},async step=>{
    step(0);this.assertOpen();
-   if(amount<=0n)throw new Error('A claim link needs an amount above zero.');
+   if(amount<=0n)throw new ReservationFailure(new Error('A claim link needs an amount above zero.'),true);
    const bearer=(nullifier:bigint)=>{const keys=bearerKeysOf(bearerOf(this.master,nullifier));return rollupRecipientOf(this.hash,keys.ask,keys.nk,keys.viewSecret);};
    const field=asset?assetFieldOfId(asset):BTC_ASSET,legs=(inFlight:ReadonlySet<bigint>)=>this.account.pay(bearer,amount,this.self,inFlight,field,{join:this.prover.joinReady?.()??false});
    const {spends}=await this.notes.pick(()=>legs(this.inFlight),chosen=>chosen.spends.flatMap(s=>s.witness.slot.nullifiers));
@@ -518,7 +518,7 @@ export class ShieldedWallet extends Wallet {
    step(0);this.assertOpen();
    const claim=async()=>{
     const link=await bearerAccount(this.hash,decoded,this.claimApi??this.api,this.mergeableAssets());
-    if(!link.notes.length)throw new Error('This link is empty or already claimed.');
+    if(!link.notes.length)throw new ReservationFailure(new Error('This link is empty or already claimed.'),true);
     const spends=await claimRecovery(this.hash,link,this.self);this.assertOpen();
     return spends.map(built=>({built}));
    };
@@ -815,7 +815,7 @@ export class ShieldedWallet extends Wallet {
      this.assertOpen();
      const available=await this.getSpendableVtxos();
      const selectedVtxos=plan.coins.map(c=>available.find(v=>v.txid===c.txid&&v.vout===c.vout));
-     if(selectedVtxos.some(v=>!v))throw new Error('A selected deposit coin is no longer spendable.');
+     if(selectedVtxos.some(v=>!v))throw new ReservationFailure(new Error('A selected deposit coin is no longer spendable.'),true);
      this.assertOpen();const address=await this.getAddress();this.assertOpen();
      try{txid=await super.send({recipients:[{address,amount:plan.amount}],selectedVtxos:selectedVtxos.map(v=>v!)});}
      catch(error){throw new ReservationFailure(error,false);}
@@ -901,9 +901,9 @@ export class ShieldedWallet extends Wallet {
      const [payout,carrier]=await this.account.withdrawAsset(assetFieldOfId(opts.asset),amount,program,this.self,inFlight,opts.sats??BigInt(DUST));
      return [{built:payout,extra:{program,asset:opts.asset}},{built:carrier,extra:{program}}] as SubmitMember[];
     }
-    if(amount<BigInt(DUST))throw new Error(`Withdraw at least ${DUST} sats.`);
+    if(amount<BigInt(DUST))throw new ReservationFailure(new Error(`Withdraw at least ${DUST} sats.`),true);
     const input=pickNote(this.account.spendableNotes(),amount,inFlight);
-    if(!input)throw new Error('No single note covers this amount.');
+    if(!input)throw new ReservationFailure(new Error('No single note covers this amount.'),true);
     return [{built:await this.account.spend({input,withdraw:amount,program},this.self),extra:{program}}] as SubmitMember[];
    };
    const members=await this.notes.pick(()=>legs(this.inFlight),chosen=>chosen.flatMap(m=>m.built.witness.slot.nullifiers));
@@ -924,7 +924,7 @@ export class ShieldedWallet extends Wallet {
   return this.announce(shieldedHandle({title,steps:shieldedSteps.exit,railId:'shielded-exit'},async step=>{
    this.assertOpen();
    const reserve=this.swaps?.exitPayout;
-   if(!reserve)throw new Error('A private on-chain exit needs the recoverable companion wallet, which is not open. Reload and try again.');
+   if(!reserve)throw new ReservationFailure(new Error('A private on-chain exit needs the recoverable companion wallet, which is not open. Reload and try again.'),true);
    // Holds auto-shield and renewal off, which would otherwise spend the coin this exit is counting on.
    this.nativeOperations++;
    let payout:ExitPayout|undefined,spent=false;
@@ -932,7 +932,7 @@ export class ShieldedWallet extends Wallet {
     step(0);
     payout=await reserve(this.ownPoolAddress);
     const key=ArkAddress.decode(payout.address),pool=ArkAddress.decode(this.ownPoolAddress);
-    if(key.hrp!==pool.hrp||hex.encode(key.serverPubKey)!==hex.encode(pool.serverPubKey))throw new Error('The exit payout key belongs to another Arkade server.');
+    if(key.hrp!==pool.hrp||hex.encode(key.serverPubKey)!==hex.encode(pool.serverPubKey))throw new ReservationFailure(new Error('The exit payout key belongs to another Arkade server.'),true);
     const record:SentRecord={to:dest.to,onchainSats:dest.sats};
     await this.withdrawal(payout.address,BigInt(amount),{record}).settled();
     step(1);
@@ -952,11 +952,11 @@ export class ShieldedWallet extends Wallet {
   }));
  }
  /** The pool refuses coins near expiry; a batch swap renews them, after which auto-shield picks them up. */
- async renew():Promise<string|undefined>{
+ async renew(started?:()=>void):Promise<string|undefined>{
   if(this.nativeOperations||this.selfSending)return undefined;
   const pending=this.pendingOutpoints?.(),coins=(await this.coins()).filter(coin=>!pending?.has(`${coin.txid}:${coin.vout}`));
   if(this.nativeOperations||this.selfSending||!needsRenewal(coins,Date.now(),SHIELD_FLOOR_MS))return undefined;
-  const txid=await this.settle();
+  started?.();const txid=await this.settle();
   this.retryAt=0;await this.sync();this.changed();
   return txid;
  }

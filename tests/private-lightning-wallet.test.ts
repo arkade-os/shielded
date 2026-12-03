@@ -18,7 +18,7 @@ import {PAYOUT_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
 import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shielded/lightning-exit-witness.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
-import {pageActivityHistory} from '../app/src/shielded-page.ts';
+import {outcomeUnknown,pageActivityHistory} from '../app/src/shielded-page.ts';
 import {NO_SWAP_LINE,noSwapErrorText} from '../app/src/rollup-client.ts';
 import {receiveBranch,receiveDestination} from '../src/shielded/lnurl-receive.ts';
 import {PRIVATE_PAYOUT_WINDOW} from '../src/shielded/network-privacy.ts';
@@ -1321,7 +1321,7 @@ test('an exit payout keyed to another server is refused before it is saved, watc
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey()),body=new Uint8Array(32).fill(7);
  const service=await exitService(f,journal),contracts=f.contracts.length,held=f.live.size;
  try{
-  await assert.rejects(service.exitPayout(new ArkAddress(await root.xOnlyPublicKey(),body,'tark').encode()),/another Arkade server/);
+  await assert.rejects(service.exitPayout(new ArkAddress(await root.xOnlyPublicKey(),body,'tark').encode()),error=>/another Arkade server/.test((error as Error).message)&&outcomeUnknown(error,true),'a public service method is not marked released');
   const [refused]=await journal.artifacts(ownerKey,pool);
   assert.deepEqual([refused?.kind,refused?.state,refused?.descriptor],['exit','ended',undefined]);
   assert.deepEqual([await journal.payouts(ownerKey,pool),f.contracts.length,f.live.size],[[],contracts,held]);
