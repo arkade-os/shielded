@@ -299,7 +299,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const acceptFee=(target:ShieldedWallet,shown:DepositFeeSchedule)=>{
   setFeeNotice('');setFeeError('');setFeeConfirmed(false);
   const settle=(held:boolean,notice='',failed='')=>{if(mounted.current&&!restoring.current){setFeeConfirmed(held);setFeeNotice(notice);setFeeError(failed);}};
-  void target.acceptDepositFee(shown).then(()=>settle(true),error=>{if(acceptsDepositFee(shown,target.acceptedDepositFee))settle(true,'Accepted for this session, but this browser could not save it.');else settle(false,'',errorText(error));});
+  void target.acceptDepositFee(shown).then(()=>settle(true),error=>{if(acceptsDepositFee(shown,target.acceptedDepositFee))settle(true,'Accepted for this session, but it couldn’t be saved.');else settle(false,'',errorText(error));});
  };
 
  const lnFail=(error:unknown)=>{
@@ -680,7 +680,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  // The banner renders and accepts this one value, so a fee raised after this render stays paused.
  const feePaused=wallet?.depositFeePaused,payoutFee=fee?` A single payout moves back into the pool without the deposit fee, and two or more together would pay it, so Shield again moves one payout at a time.${feePaused?' Accept the new fee above to move payouts back.':''}`:'';
  const fundingFee=fee?[feeLine,feePaused&&PAUSED_LINE,wallet&&nextPlan?.kind==='btc'?depositFeeAmountLine(wallet.depositFeeOnPlan(nextPlan),nextPlan.amount):'',depositFeeOutsideLine(coins.filter(c=>!wallet?.isPoolPayout(c)),fee,Date.now(),SHIELD_FLOOR_MS)].filter(Boolean).join(' '):'';
- useEffect(()=>{if(feePaused)setFeeConfirmed(false);},[!!feePaused]);
+ useEffect(()=>{if(feePaused)setFeeConfirmed(false);else setFeeError('');},[!!feePaused]);
  const requestedAmount=receiveAmount(amountNow),invoiceAmount=invoiceRequestAmount(amountNow,lnBounds);
  const ready=pool?.phase==='ready'&&!!secret,connectionProblem=ready?startupError||refreshError:'',unit=assetId?markedUnit(sendMeta):'sats',amountError=!amount||(!assetId&&invoiceCarriesAmount(to))?'':assetId?units===undefined?assetAmountError(decimals,unit):'':sendSats===undefined?SATS_AMOUNT_ERROR:'',lnOutside=requestedAmount!==undefined&&!!lnBounds&&!invoiceInRange(lnBounds,requestedAmount);
  const receiveOpen=tab==='receive'&&(!docked||sheetOpen)&&viewActive&&!suspended;
@@ -923,11 +923,11 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    <details className="stock-warning stock-network"><summary><strong>Mutinynet</strong><span>Test funds only.</span></summary><p>{NETWORK_NOTE}</p></details>
   {pool?.pool?.notice&&<section className="stock-warning"><strong>The pool is waiting</strong><span>{pool.pool.notice}</span></section>}
   {wallet?.operatorDown&&<section className="stock-warning" role="alert"><strong>Pool status is delayed</strong><span>We haven't refreshed the pool status recently. Checks retry automatically. If the operator stops renewing the pool, its head and payouts expire {wallet.operatorDown.headExpiresAt?`on the last observed deadline, ${when(wallet.operatorDown.headExpiresAt)}`:'within a week of its last renewal'}. To withdraw without the operator, see <a href="https://github.com/arkade-os/shielded#if-the-operator-stops">If the operator stops</a>.</span></section>}
-  {wallet&&feePaused&&<section className="stock-warning" role="alert"><strong>{PAUSED_TITLE}</strong><span>{depositFeeBanner(feePaused,wallet.acceptedDepositFee)}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>acceptFee(wallet,feePaused)}>{ACCEPT_FEE}</button></p></section>}
-  {feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is back on.</section>}
+  {wallet&&feePaused&&<section className="stock-warning" role="alert"><strong>{PAUSED_TITLE}</strong><span>{depositFeeBanner(feePaused,wallet.acceptedDepositFee)}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>acceptFee(wallet,feePaused)}>{ACCEPT_FEE}</button></p></section>}{feeError&&feePaused&&<section className="stock-warning" role="alert"><span>The new fee couldn’t be accepted.</span><details><summary>Details</summary>{feeError}</details></section>}
+  {feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is no longer paused.</section>}
    {ready&&poolError&&<p className="stock-blocked">{poolError}</p>}
    {ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setRenewNote(false)}>Dismiss</button></p></section>}
-   {ready&&feeNotice&&<p className="stock-blocked" role="alert">{feeNotice}</p>}{ready&&feeError&&feePaused&&<section className="stock-warning" role="alert"><span>The new fee couldn’t be accepted. Try again.</span><details><summary>Details</summary>{feeError}</details></section>}
+   {ready&&feeNotice&&<p className="stock-blocked" role="alert">{feeNotice}</p>}
    {readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}
   {!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped':'The pool is being set up':'Connecting to the pool'}</h2><p className="stock-muted">{startupError||poolError||pool?.message}</p></div></section>}
   {ready&&<>
