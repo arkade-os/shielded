@@ -2439,7 +2439,7 @@ test('the mark reaches only the first choice: a failure before it, and a rebuild
   const before=await open();
   try{
    await fundPrivate(before,[{amount:40n,asset:assetFieldOfId(TOKEN)},{amount:400n},{amount:500n}]);
-   // The journal read, not the unchecked guard: 2b marks that one in these three flows, and it is pinned where Lightning shares it.
+   // The journal read, not the unchecked guard: these three flows mark that one, and it is pinned where Lightning shares it.
    (before as any).lightningStore={list:async()=>{throw new Error('the Lightning journal is unreadable');}};
    const error=await failureOf(await run(before));
    assert.deepEqual([error.message,outcomeUnknown(error,true)],['the Lightning journal is unreadable',true],`what runs before the choice keeps today's verdict, instead of: ${text}`);
