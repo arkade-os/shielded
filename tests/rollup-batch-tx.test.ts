@@ -3,7 +3,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {asset,CSVMultisigTapscript,Extension,MultisigTapscript,scriptFromTapLeafScript,SingleKey,TapTreeCoder,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
+import {arkade,asset,CSVMultisigTapscript,Extension,MultisigTapscript,scriptFromTapLeafScript,SingleKey,TapTreeCoder,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
 import {base64,hex} from '@scure/base';
 import {TAP_LEAF_VERSION} from '@scure/btc-signer/payment.js';
 import {offlineNativeFixture} from './fixtures/native.ts';
@@ -115,4 +115,20 @@ test('readEpochBatchTx refuses a spend transaction presented as a recover one',a
 
 test('an epoch spec needs a 2-public recover key',async()=>{
  await assert.rejects(world({epoch:true,batchRecoverKey:'batch.json'}),/recover batch key/);
+});
+
+test('a single-key pool tree is [X, T(X, s)] on every collaborative leaf, weighs the same, and leaves the two-key tree where it was',async()=>{
+ const {leaves}=await world();
+ const [server,emulator]=await Promise.all(['01','02'].map(b=>SingleKey.fromHex(b.repeat(32)).xOnlyPublicKey()));
+ const exitDelay={type:'seconds' as const,value:2048};
+ const single=rollupEpochPoolTree(server!,server!,leaves,exitDelay),two=rollupEpochPoolTree(server!,emulator!,leaves,exitDelay);
+ for(const name of ['batch','batchJoin','batchRecover','reserve','renew'] as const){
+  assert.deepEqual(MultisigTapscript.decode(single[name]).params.pubkeys.map(hex.encode),[hex.encode(server!),hex.encode(arkade.computeArkadeScriptPublicKey(server!,leaves[name]))],name);
+  assert.equal(single[name].length,two[name].length,`${name} weighs what the two-key leaf weighs`);
+ }
+ const exit=CSVMultisigTapscript.encode({timelock:{type:'seconds',value:2048n},pubkeys:[arkade.computeArkadeScriptPublicKey(server!,leaves.batch)]}).script;
+ assert.ok(single.tree.findLeaf(hex.encode(exit)),'the exit leaf is the tweaked batch key alone, under the same CSV');
+ assert.equal(hex.encode(single.tree.pkScript),'5120fb0b718abc922e37da6d96975b7c630d2ab6e0c582fe929a5768c26ae047ba31');
+ // The live pool is two-key: its script is what every funded coin is locked to.
+ assert.equal(hex.encode(two.tree.pkScript),'5120aaa42fb812e1e5c8ecb73cf5276ec09818b0d4122dc294493a907e2e13c6161d');
 });

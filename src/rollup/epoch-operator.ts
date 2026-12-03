@@ -12,7 +12,7 @@ import {assetFieldOfId,destinationFieldOf,groupIdOf,noteOf,statementOf,type Hash
 import {RollupNullifiers} from '../../packages/protocol/src/rollup/nullifiers.ts';
 import {ctDigestOf,openRollupNotes,ROLLUP_RECORD_BYTES,viewEcdh} from '../../packages/protocol/src/rollup/wallet.ts';
 import {openStockJournal,type StockReleasePin} from '../stock/journal.ts';
-import {stockCustomerSigned,stockSignedWeights,verifyStockCustomerSignatures,type StockNativeReceipt,type StockWireRequest} from '../stock/transport.ts';
+import {stockCustomerSigned,stockSignedWeights,verifyStockCustomerSignatures,type StockNativeReceipt,type StockSignedResponse,type StockWireRequest} from '../stock/transport.ts';
 import {BATCH_WAIT_MS,JOIN_BATCH_WAIT_MS,selectRollupBatch,type RollupSelection,type RollupSpend} from './batcher.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupWitness,type RollupCoin,type RollupEpochLeaves} from './covenant.ts';
 import {encodeEpochNfArchive,epochNfArchivePath,readEpochNfArchive} from './epoch-archive-file.ts';
@@ -27,6 +27,8 @@ export interface RollupDepositFacts {txid:string;vout:number;value:number;script
 export interface RollupTransport {
  submit(request:StockWireRequest,firstDeposit:number):Promise<StockNativeReceipt>;
  lookup(request:StockWireRequest):Promise<StockNativeReceipt|undefined>;
+ /** The operator route alone has one: it finalizes a transaction arkd already holds, since on that route nobody else will. */
+ finish?(request:StockWireRequest):Promise<StockSignedResponse|undefined>;
  verify(request:StockWireRequest,receipt:StockNativeReceipt):void;
  unspent(coin:{txid:string;vout:number}):Promise<boolean>;
  /** The transaction that spent a coin, when the network shows it spent. */
