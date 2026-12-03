@@ -205,7 +205,7 @@ test('durable funding holds are refreshed before ordinary private note selection
   await fund(first);second.account=first.account;
   first.api=(async()=>{throw new Error('network unknown');}) as PoolApi;
   await assert.rejects(first.fundLightning('held',PAYMENT,destination,700n,store),/network unknown/);
-  const handle=await second.withdraw(destination,700n);await assert.rejects(handle.settled(),/No single note/);
+  const handle=await second.withdraw(destination,700n);await assert.rejects(handle.settled(),/notes are held by an earlier payment/);
  }finally{await first.dispose();await second.dispose();}
 });
 
