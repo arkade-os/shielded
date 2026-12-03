@@ -2560,10 +2560,12 @@ const anyReleased=(error:unknown)=>{for(let e=error,n=0;typeof e==='object'&&e!=
 test('a wallet the pool has not checked refuses in its own words, and says nothing was sent',async()=>{
  const seen:unknown[]=[];
  for(const run of [(w:ShieldedWallet)=>w.pay(recipient.address,100n),(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,400n),(w:ShieldedWallet)=>w.mintLink(100n),(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,100n)]){
-  const paths:string[]=[],{wallet}=await offlineWallet(false,path=>paths.push(path));
+  const {wallet}=await offlineWallet();let posts=0;
+  // Wrapped outside the fixture's fetcher, which throws before it reports the path, so an attempted post still counts.
+  const down=wallet.api;wallet.api=(async(path:string,body?:unknown)=>{if(path==='/spends')posts++;return down(path,body);}) as PoolApi;
   try{
    const error=await failureOf(await run(wallet));
-   seen.push([error.message,(error as {release?:unknown}).release,outcomeUnknown(error,true),failedSend(error,true),wallet.inFlight.size,paths.filter(p=>p==='/spends').length]);
+   seen.push([error.message,(error as {release?:unknown}).release,outcomeUnknown(error,true),failedSend(error,true),wallet.inFlight.size,posts]);
   }finally{await wallet.dispose();}
  }
  assert.deepEqual(seen,seen.map(()=>[UNCHECKED,true,false,{unknown:false,error:UNCHECKED},0,0]),'the dust floor never wins over it either');
