@@ -934,7 +934,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    {claim&&<section className="stock-card"><h2>{claimView&&'mine' in claimView&&claimView.mine?'Your claim link':'A claim link for you'}</h2>
     {claimProblem?<p className="stock-blocked">{claimProblem}</p>
      :!claimView?<p className="stock-muted">Reading the link…</p>
-     :'error' in claimView?<section className="stock-warning"><span>This link couldn’t be read.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setClaimRead(n=>n+1)}>Try again</button></p><details><summary>Details</summary>{claimView.error}</details></section>
+     :'error' in claimView?<section className="stock-warning" role="alert"><span>This link couldn’t be read.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setClaimRead(n=>n+1)}>Try again</button></p><details><summary>Details</summary>{claimView.error}</details></section>
      :!claimView.notes.length?<p className="stock-muted">This link is empty or already claimed.</p>
      :<><p><b>{holdingsText(claimView.notes,field=>wallet?.assetIdOf(field),assetLabel)}</b></p>
       <p className="stock-muted">{claimView.mine?'You created this link and nobody has claimed it yet. Taking it back returns it to your shielded balance.':'Claiming moves it privately into this wallet. Onlookers see neither the amount nor who claimed it; whoever made the link sees only that it was claimed.'}</p>

@@ -227,5 +227,5 @@ test('the phrase panel says what the words restore without naming a browser, sin
 });
 
 test('a claim link that could not be read says so, offers Try again in its own row, and keeps the raw text under Details',()=>{
- assert.ok(page().includes(":'error' in claimView?<section className=\"stock-warning\"><span>This link couldn’t be read.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>setClaimRead(n=>n+1)}>Try again</button></p><details><summary>Details</summary>{claimView.error}</details></section>"));
+ assert.ok(page().includes(":'error' in claimView?<section className=\"stock-warning\" role=\"alert\"><span>This link couldn’t be read.</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>setClaimRead(n=>n+1)}>Try again</button></p><details><summary>Details</summary>{claimView.error}</details></section>"));
 });
