@@ -144,7 +144,7 @@ const HELD_NOTES='Some of your notes are held by an earlier payment or wallet ta
  * is offered every note once: it building then is the only test of that, and it keeps the criteria the account's own.
  */
 const choosing=<T,>(legs:(held:ReadonlySet<bigint>)=>Promise<T>,holds:()=>ReadonlySet<bigint>)=>async()=>{
- // Copied: without pendingNullifiers the getter hands back the live set, and the choice may release a hold before its size is read.
+ // Copied: without pendingNullifiers the getter hands back the live set, and a hold released while the choice runs would be gone before its size is read.
  const held=new Set(holds());
  try{return await legs(held);}
  catch(error){
