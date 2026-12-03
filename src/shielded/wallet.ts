@@ -134,8 +134,25 @@ class ReservationFailure extends Error {
  constructor(error:unknown,readonly release:boolean){super(reasonOf(error),{cause:error});}
 }
 const canRelease=(error:unknown)=>!(error instanceof ReservationFailure)||error.release;
-/** A flow's first choice of notes: the account only reads and builds, so its refusal proves nothing was submitted. Wraps the thunk, never the pick, which also runs beforePick. */
-const choosing=<T,>(choose:()=>Promise<T>)=>async()=>{try{return await choose();}catch(error){throw error instanceof ReservationFailure?error:new ReservationFailure(error,true);}};
+const released=(error:unknown)=>error instanceof ReservationFailure?error:new ReservationFailure(error,true);
+// Bounded, as the page's own walk is: a cause chain can point back up itself.
+const openVerdict=(error:unknown,depth=0):boolean=>depth<16&&typeof error==='object'&&error!==null&&((error as {release?:unknown}).release===false||openVerdict((error as {cause?:unknown}).cause,depth+1));
+const HELD_NOTES='Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.';
+/**
+ * A flow's first choice of notes: the account only reads and builds, so its refusal proves nothing was submitted. Wraps the thunk,
+ * never the pick, which also runs beforePick. Held notes make the account refuse for a shortfall that is not one, so the same choice
+ * is offered every note once: it building then is the only test of that, and it keeps the criteria the account's own.
+ */
+const choosing=<T,>(legs:(held:ReadonlySet<bigint>)=>Promise<T>,holds:()=>ReadonlySet<bigint>)=>async()=>{
+ const held=holds();
+ try{return await legs(held);}
+ catch(error){
+  if(openVerdict(error))throw error;
+  if(!held.size)throw released(error);
+  try{await legs(new Set());}catch{throw released(error);}
+  throw new ReservationFailure(new Error(HELD_NOTES,{cause:error}),true);
+ }
+};
 // The journal's own refusal lists; double-spend is not one, since another pending spend still holds that note.
 const refusedBeforeAdmission=(error:unknown)=>{const e=error as {status?:unknown;code?:unknown;message?:unknown}|undefined;return e?.status===400&&(e.code===undefined?REFUSED_BODY.has(String(e.message)):REFUSED_CODES.has(String(e.code)))||e?.status===429&&e.code==='admission-rate-limit';};
 const uncertainAnswer=(error:unknown)=>{const e=error as {transient?:unknown;status?:unknown;message?:unknown}|undefined;return e?.transient===true||e?.status===400&&e.message==='Duplicate rollup spend id.';};
@@ -500,7 +517,7 @@ export class ShieldedWallet extends Wallet {
    if(amount<=0n)throw new ReservationFailure(new Error('A claim link needs an amount above zero.'),true);
    const bearer=(nullifier:bigint)=>{const keys=bearerKeysOf(bearerOf(this.master,nullifier));return rollupRecipientOf(this.hash,keys.ask,keys.nk,keys.viewSecret);};
    const field=asset?assetFieldOfId(asset):BTC_ASSET,legs=(inFlight:ReadonlySet<bigint>)=>this.account.pay(bearer,amount,this.self,inFlight,field,{join:this.prover.joinReady?.()??false});
-   const {spends}=await this.notes.pick(choosing(()=>legs(this.inFlight)),chosen=>chosen.spends.flatMap(s=>s.witness.slot.nullifiers));
+   const {spends}=await this.notes.pick(choosing(legs,()=>this.inFlight),chosen=>chosen.spends.flatMap(s=>s.witness.slot.nullifiers));
    held.push(...spends.flatMap(s=>s.witness.slot.nullifiers));this.assertOpen();
    return this.submit(spends.map(built=>({built})),step,undefined,async()=>(await legs(this.others(held,[field]))).spends.map(built=>({built})));
   });
@@ -885,7 +902,7 @@ export class ShieldedWallet extends Wallet {
     await this.persist();
     return spends.map(built=>({built}));
    };
-   const chosen=await this.notes.pick(choosing(()=>legs(this.inFlight)),chosen=>chosen.spends.flatMap(s=>s.witness.slot.nullifiers));
+   const chosen=await this.notes.pick(choosing(legs,()=>this.inFlight),chosen=>chosen.spends.flatMap(s=>s.witness.slot.nullifiers));
    held.push(...chosen.spends.flatMap(s=>s.witness.slot.nullifiers));this.assertOpen();
    return this.submit(await recorded(chosen),step,undefined,async()=>recorded(await legs(this.others(held,[field]))));
   });
@@ -908,7 +925,7 @@ export class ShieldedWallet extends Wallet {
     if(!input)throw new ReservationFailure(new Error('No single note covers this amount.'),true);
     return [{built:await this.account.spend({input,withdraw:amount,program},this.self),extra:{program}}] as SubmitMember[];
    };
-   const members=await this.notes.pick(choosing(()=>legs(this.inFlight)),chosen=>chosen.flatMap(m=>m.built.witness.slot.nullifiers));
+   const members=await this.notes.pick(choosing(legs,()=>this.inFlight),chosen=>chosen.flatMap(m=>m.built.witness.slot.nullifiers));
    held.push(...members.flatMap(m=>m.built.witness.slot.nullifiers));this.assertOpen();
    this.recordSent(members.map(m=>[m.built.witness.slot.nullifiers[0]!,opts.record??{to}] as [bigint,SentRecord]));
    await this.persist();

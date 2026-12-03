@@ -1253,7 +1253,7 @@ test('a joined payment holds both inputs against a queued payment and records on
   const first=await wallet.pay(recipient.address,800n),built=await started.promise;
   assert.equal(wallet.inFlight.size,2);assert.deepEqual(new Set(built.witness.slot.nullifiers),wallet.inFlight);
   assert.equal(wallet.maxPrivatePayment(),0n);assert.equal(wallet.canWithdraw(330n),false);
-  const second=await wallet.pay(recipient.address,300n);await assert.rejects(second.settled(),/No three notes/);
+  const second=await wallet.pay(recipient.address,300n);await assert.rejects(second.settled(),/notes are held by an earlier payment/);
   assert.equal(wallet.inFlight.size,2,'the rejected second action must not release the first action inputs');
   const stored=(await repository.getAccount(TOKEN))!,[firstNf,secondNf]=built.witness.slot.nullifiers;
   assert.deepEqual(Object.keys(stored.sent),[String(firstNf)]);assert.equal(wallet.sentOf(secondNf!),undefined);
@@ -1863,7 +1863,7 @@ test('withdrawal availability is total and respects asset and carrier reservatio
   assert.equal(wallet.canWithdraw(40n,{asset:TOKEN,sats:501n}),false);
   wallet.notes.inFlight.add(wallet.account.notes()[0]!.nullifier);
   assert.equal(wallet.canWithdraw(40n,{asset:TOKEN}),false);
-  const handle=await wallet.withdraw(POOL_ADDRESS,40n,{asset:TOKEN});await assert.rejects(handle.settled(),/BTC note/);
+  const handle=await wallet.withdraw(POOL_ADDRESS,40n,{asset:TOKEN});await assert.rejects(handle.settled(),/notes are held by an earlier payment/);
   assert.equal(handle.stepState().current,0);
  }finally{await wallet.dispose();}
 });
