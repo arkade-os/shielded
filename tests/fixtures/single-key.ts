@@ -63,7 +63,7 @@ export function fakeArkd(secrets:readonly Uint8Array[]){
   },
  };
  return {arkd,indexer,control,accept,finalize,finalizeCalls,
-  /** A copy with one leaf signature dropped, as an indexed transaction arkd never accepted would read. */
+  /** A copy that lacks the operator's signatures. */
   halfSigned:(tx:Transaction)=>{
    const copy=Transaction.fromPSBT(tx.toPSBT()),entries=copy.getInput(0).tapScriptSig;
    if(entries&&entries.length>1)(copy as unknown as {inputs:{tapScriptSig:unknown}[]}).inputs[0]!.tapScriptSig=entries.slice(1);

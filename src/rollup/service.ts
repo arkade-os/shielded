@@ -560,8 +560,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     if(!slots)throw new Error("That transaction has not spent this pool's head.");
     return await follow(()=>operator.enrich(txid,slots));
    }
-   // Only the operator route has a finish, and on it this transaction's outputs -- the next head, and any reserve it moved -- exist once the pool
-   // finishes what Arkade already holds, so that comes before they are read and before anything is followed, and a final transaction costs one call.
+   // Only the operator route has a finish: there the transaction is finished first and its outputs are read after.
    if(transport.finish&&!await transport.finish({arkTx:base64.encode(tx.toPSBT()),checkpoints:(checkpoints as Transaction[]).map(c=>base64.encode(c.toPSBT()))}))throw new Error('Arkade does not hold complete signed copies of that transaction.');
    const second=checkpoints[1]?.getInput(0),moved=second&&Object.entries(archive.reserves).find(([,c])=>c.txid===hex.encode(second.txid!)&&c.vout===second.index)?.[0];
    const outs=(await indexer.getVtxos({outpoints:[{txid,vout:0},{txid,vout:1}]})).vtxos,created=outs.find(v=>v.vout===0)?.createdAt;

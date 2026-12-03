@@ -27,7 +27,7 @@ export interface RollupDepositFacts {txid:string;vout:number;value:number;script
 export interface RollupTransport {
  submit(request:StockWireRequest,firstDeposit:number):Promise<StockNativeReceipt>;
  lookup(request:StockWireRequest):Promise<StockNativeReceipt|undefined>;
- /** The operator route alone has one: it finalizes a transaction arkd already holds, since on that route nobody else will. */
+ /** The operator route alone has one: it finalizes the transaction arkd holds. */
  finish?(request:StockWireRequest):Promise<StockSignedResponse|undefined>;
  verify(request:StockWireRequest,receipt:StockNativeReceipt):void;
  unspent(coin:{txid:string;vout:number}):Promise<boolean>;
@@ -76,7 +76,7 @@ export type RollupTick={txid:string;batch:number;timings?:RollupTimings}|{blocke
 export const ROLLUP_RESEND_GRACE_MS=120_000;
 /** A follow of the operator's own batch waits this long after it landed for the network to confirm its plan, then gives up the plan's note records rather than block the pool for good. */
 export const OWN_FOLLOW_GRACE_MS=30*60_000;
-/** A refusal this quick is the emulator's own answer, not a finalize that hung: its grace only covers indexer lag. */
+/** A refusal this quick is the co-signer's own answer, not a finalize that hung: its grace only covers indexer lag. */
 export const ROLLUP_QUICK_REFUSAL_MS=15_000;
 /** How long the first member of a group waits for the rest before the group is dropped. */
 export const ROLLUP_GROUP_WAIT_MS=120_000;

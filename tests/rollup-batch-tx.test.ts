@@ -129,6 +129,6 @@ test('a single-key pool tree is [X, T(X, s)] on every collaborative leaf, weighs
  const exit=CSVMultisigTapscript.encode({timelock:{type:'seconds',value:2048n},pubkeys:[arkade.computeArkadeScriptPublicKey(server!,leaves.batch)]}).script;
  assert.ok(single.tree.findLeaf(hex.encode(exit)),'the exit leaf is the tweaked batch key alone, under the same CSV');
  assert.equal(hex.encode(single.tree.pkScript),'5120fb0b718abc922e37da6d96975b7c630d2ab6e0c582fe929a5768c26ae047ba31');
- // The live pool is two-key: its script is what every funded coin is locked to.
+ // A two-key pool's script must not move: every coin it holds is locked to it.
  assert.equal(hex.encode(two.tree.pkScript),'5120aaa42fb812e1e5c8ecb73cf5276ec09818b0d4122dc294493a907e2e13c6161d');
 });

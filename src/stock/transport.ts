@@ -113,7 +113,7 @@ function restoreIndexed(raw:Transaction,expected:Transaction):Transaction {
  }
  return result;
 }
-/** The indexer's complete signed copies of this exact transaction: an operator signature exists only once arkd accepted it, so anything less is not held. */
+/** The indexer's complete signed copies of this exact transaction, or nothing. */
 export async function stockHeldTransaction(request:StockWireRequest,indexer:Pick<RestIndexerProvider,'getVirtualTxs'>):Promise<StockSignedResponse|undefined> {
  const expected=Transaction.fromPSBT(base64.decode(request.arkTx)),checkpoints=request.checkpoints.map(encoded=>Transaction.fromPSBT(base64.decode(encoded)));
  const raw=(await indexer.getVirtualTxs([expected.id,...checkpoints.map(tx=>tx.id)])).txs.map(decodeStockIndexerTransaction);
