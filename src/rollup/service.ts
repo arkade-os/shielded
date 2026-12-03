@@ -41,7 +41,7 @@ export const EPOCH_KEY_FILES:readonly string[]=['manifest.json',...EPOCH_CIRCUIT
 const ARCHIVE_FILE=/^epoch-(0|[1-9][0-9]*)\.nf$/;
 export const EPOCH_LEN_FLOOR=64;
 // A batch closes as soon as a spend is admitted, and a lone spend takes ten pads, so two batches' worth stay ready.
-const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000,PADDING_TARGET=2*BATCH_SLOTS;
+const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000,OUTPUTS_WAIT_MS=5_000,PADDING_TARGET=2*BATCH_SLOTS;
 // The batch-join setup alone peaked at 4.11 GiB single-threaded; the server process needs room beside it.
 const SETUP_MEMORY_BYTES=6*1024**3,SETUP_ATTEMPTS=3,SETUP_RETRY_MS=10*60_000;
 // arkd sweeps a pool coin at its batch expiry, so the pool moves to a fresh round well before. A batch inherits its
@@ -563,8 +563,12 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    // Only the operator route has a finish: there the transaction is finished first and its outputs are read after.
    if(transport.finish&&!await transport.finish({arkTx:base64.encode(tx.toPSBT()),checkpoints:(checkpoints as Transaction[]).map(c=>base64.encode(c.toPSBT()))}))throw new Error('Arkade does not hold complete signed copies of that transaction.');
    const second=checkpoints[1]?.getInput(0),moved=second&&Object.entries(archive.reserves).find(([,c])=>c.txid===hex.encode(second.txid!)&&c.vout===second.index)?.[0];
-   const outs=(await indexer.getVtxos({outpoints:[{txid,vout:0},{txid,vout:1}]})).vtxos,created=outs.find(v=>v.vout===0)?.createdAt;
-   if(transport.finish&&(!outs.some(v=>v.vout===0)||(moved&&!outs.some(v=>v.vout===1))))throw new Error("The indexer does not list that transaction's outputs.");
+   const read=async()=>(await indexer.getVtxos({outpoints:[{txid,vout:0},{txid,vout:1}]})).vtxos;
+   let outs=await read();const listed=()=>outs.some(v=>v.vout===0)&&(!moved||outs.some(v=>v.vout===1));
+   // The indexer lists a finished transaction's outputs a moment after the finish that creates them.
+   if(transport.finish)for(let i=0;i<OUTPUTS_WAIT_MS/250&&!listed();i++){await sleep(250);outs=await read();}
+   const created=outs.find(v=>v.vout===0)?.createdAt;
+   if(transport.finish&&!listed())throw new Error("The indexer does not list that transaction's outputs.");
    const reserveAmount=moved?String(outs.find(v=>v.vout===1)?.assets?.find(a=>a.assetId===moved)?.amount??0):undefined;
    if(spender?.txid!==txid)spender={txid,at:Date.now()};
    // The SDK turns an empty or garbled time into the epoch or an Invalid Date, and a transaction cannot land after this process saw it spend the head.

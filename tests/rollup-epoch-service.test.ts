@@ -1031,6 +1031,7 @@ test('a finish that brings no signed copies back, and outputs still missing afte
  try{
   state.txid=blind.txid;
   await assert.rejects(blind.service.external(blind.txid),/does not list that transaction's outputs/);
+  assert.equal(order.filter(o=>o==='outputs').length,21,'one read, then twenty, bounded by their count and not by the clock');
   assert.equal(blind.service.status().pool!.batches,0,'a landing time and a reserve amount are never recorded unread');
  }finally{blind.service.close();}
 });
@@ -1099,5 +1100,26 @@ test('a followed batch that moves a reserve is refused while the indexer does no
   assert.deepEqual(await service.external(txid),{batch:0,txid});
   const moved=(await net.indexer.getVtxos({outpoints:[{txid,vout:1}]})).vtxos.find(v=>v.vout===1);
   assert.equal(service.status().pool!.reserves[listing.assetId],String(moved!.assets!.find(a=>a.assetId===listing.assetId)!.amount),'the amount the indexer shows');
+ }finally{service.close();}
+});
+
+test('a followed batch whose outputs the indexer lists a moment after the finish is followed by the first call',async()=>{
+ const net=offline({finish:true}),listing={assetId:asset.AssetId.create('ee'.repeat(32),0).toString(),amount:4000n};
+ const state={txid:'',reads:0};
+ const indexer={
+  getVirtualTxs:net.indexer.getVirtualTxs,
+  getVtxos:async(q:{outpoints?:{txid:string;vout:number}[];scripts?:string[];spendableOnly?:boolean})=>{
+   const answer=await net.indexer.getVtxos(q);
+   if(!state.txid||!q.outpoints?.some(p=>p.txid===state.txid))return answer;
+   return ++state.reads>2?answer:{vtxos:answer.vtxos.filter(v=>v.txid!==state.txid)};
+  },
+ };
+ const {txid,service}=await foreignBatch(net,scratch('rollup-epoch-outputs-late-'),{singleKey:true,providers:{...net.providers,indexer:indexer as never}},listing);
+ try{
+  state.txid=txid;
+  assert.deepEqual(await service.external(txid),{batch:0,txid},'the first call follows it');
+  assert.equal(state.reads,3,'the outputs are read again until the indexer lists them');
+  const moved=(await net.indexer.getVtxos({outpoints:[{txid,vout:1}]})).vtxos.find(v=>v.vout===1);
+  assert.deepEqual([service.status().pool!.batches,service.status().pool!.reserves[listing.assetId]],[1,String(moved!.assets!.find(a=>a.assetId===listing.assetId)!.amount)],'followed once, with the amount the indexer shows');
  }finally{service.close();}
 });
