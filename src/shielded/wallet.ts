@@ -167,7 +167,7 @@ export class ShieldedWallet extends Wallet {
  // Unchecked notes may anchor on a stale or drifted root, so nothing is built from them until tick() checks the wallet.
  /** Notes of a landed spend whose sync failed: the next sync that succeeds frees them, as hold() would have. */
  private heldUntilSync?:Set<bigint>;
- readonly notes=new NoteReservation(async()=>{if(this.offline)throw new Error(this.repositoryError??'The pool has not checked this wallet yet.');await this.restoreLightningSpends();});
+ readonly notes=new NoteReservation(async()=>{if(this.offline)throw this.uncheckedError();await this.restoreLightningSpends();});
  repository?:ShieldedNoteRepository;
  /** Set by the page once the wallet exists (the client needs it); adds the Lightning rails, and is disposed first. */
  swaps?:PrivateLightningService;
@@ -517,6 +517,7 @@ export class ShieldedWallet extends Wallet {
    if(amount<=0n)throw new ReservationFailure(new Error('A claim link needs an amount above zero.'),true);
    const bearer=(nullifier:bigint)=>{const keys=bearerKeysOf(bearerOf(this.master,nullifier));return rollupRecipientOf(this.hash,keys.ask,keys.nk,keys.viewSecret);};
    const field=asset?assetFieldOfId(asset):BTC_ASSET,legs=(inFlight:ReadonlySet<bigint>)=>this.account.pay(bearer,amount,this.self,inFlight,field,{join:this.prover.joinReady?.()??false});
+   this.assertChecked();
    const {spends}=await this.notes.pick(choosing(legs,()=>this.inFlight),chosen=>chosen.spends.flatMap(s=>s.witness.slot.nullifiers));
    held.push(...spends.flatMap(s=>s.witness.slot.nullifiers));this.assertOpen();
    return this.submit(spends.map(built=>({built})),step,undefined,async()=>(await legs(this.others(held,[field]))).spends.map(built=>({built})));
@@ -780,6 +781,9 @@ export class ShieldedWallet extends Wallet {
   void handle.settled().then(result=>{if(!(result as {unsynced?:unknown}|undefined)?.unsynced)return release();for(const n of nullifiers)(this.heldUntilSync??=new Set()).add(n);release(nullifiers.filter(n=>!this.account.owns(n)));},error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
  }
  private assertOpen(){if(this.stopped)throw new Error('The wallet was closed.');}
+ /** One text for both readers: beforePick throws it plain, since prepareLightning shares that guard and a resumed record may already be posted. */
+ private uncheckedError(){return new Error(this.repositoryError??'The pool has not checked this wallet yet.');}
+ private assertChecked(){if(this.offline)throw new ReservationFailure(this.uncheckedError(),true);}
  assertBatchSwaps(){if(this.batchSwaps===false)throw new Error('Renewal and on-chain exits need Arkade\'s live batch stream, which this private transport cannot carry.');}
  private reserved(coin:{txid:string;vout:number},pending=this.pendingOutpoints?.()){const outpoint=`${coin.txid}:${coin.vout}`;return this.used.has(outpoint)||this.usedTxids.has(coin.txid)||pending?.has(outpoint)===true;}
  private async nativeSpend(inputs:readonly {txid:string;vout:number}[]|undefined,run:()=>Promise<string>){
@@ -902,6 +906,7 @@ export class ShieldedWallet extends Wallet {
     await this.persist();
     return spends.map(built=>({built}));
    };
+   this.assertChecked();
    const chosen=await this.notes.pick(choosing(legs,()=>this.inFlight),chosen=>chosen.spends.flatMap(s=>s.witness.slot.nullifiers));
    held.push(...chosen.spends.flatMap(s=>s.witness.slot.nullifiers));this.assertOpen();
    return this.submit(await recorded(chosen),step,undefined,async()=>recorded(await legs(this.others(held,[field]))));
@@ -925,6 +930,7 @@ export class ShieldedWallet extends Wallet {
     if(!input)throw new ReservationFailure(new Error('No single note covers this amount.'),true);
     return [{built:await this.account.spend({input,withdraw:amount,program},this.self),extra:{program}}] as SubmitMember[];
    };
+   this.assertChecked();
    const members=await this.notes.pick(choosing(legs,()=>this.inFlight),chosen=>chosen.flatMap(m=>m.built.witness.slot.nullifiers));
    held.push(...members.flatMap(m=>m.built.witness.slot.nullifiers));this.assertOpen();
    this.recordSent(members.map(m=>[m.built.witness.slot.nullifiers[0]!,opts.record??{to}] as [bigint,SentRecord]));
