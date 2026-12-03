@@ -136,7 +136,7 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-invoice-waiting','Waiting for a payment of 2,123 sats. The Lightning service keeps 23 sats and the deposit fee takes 200.'],
  ['receive-invoice-paid','Paid. Receiving the sats…'],
  ['receive-invoice-received','Received.'],
- ['receive-invoice-limits-failed','Lightning invoices aren’t available right now.','Lightning invoices aren’t available right now.Try againDetailsNo Lightning swap is taking this amount right now.'],
+ ['receive-invoice-limits-failed','No invoice to show.','Lightning invoices aren’t available right now.Try againDetailsNo Lightning swap is taking this amount right now.'],
  ['receive-invoice-no-swap','No invoice for this amount.','No Lightning swap is taking this amount right now.'],
  ['receive-invoice-failed','No invoice for this amount.','A Lightning invoice couldn’t be made for this amount.DetailsFailed to fetch'],
  ['receive-loading','Preparing your shielded address…'],

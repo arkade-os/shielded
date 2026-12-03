@@ -750,7 +750,7 @@ test('a History row shows its contact name and one To row',()=>{
 test('Receive says what failed in its own words, keeps the raw text under Details, and puts each action in its own row',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('{wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={readLnBounds}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}'),'no amount is involved, so NO_SWAP_LINE goes under Details');
- assert.ok(wallet.includes('lnBoundsError?INVOICES_OFF'),'the code area says the same');assert.equal(INVOICES_OFF,'Lightning invoices aren’t available right now.');
+ assert.ok(wallet.includes("lnBoundsError?'No invoice to show.'"),'the notice below already says why');assert.equal(INVOICES_OFF,'Lightning invoices aren’t available right now.');
  assert.ok(wallet.includes('{wantsInvoice&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>A Lightning invoice couldn’t be made for this amount.</span><details><summary>Details</summary>{invoiceError}</details></section>)}'),'the wallet\'s own sentence stands alone');
  assert.ok(wallet.includes("invoiceError?'No invoice for this amount.'"));
  assert.ok(wallet.includes('`Waiting for a payment of ${sats(i.pays)} sats. The Lightning service keeps ${sats(i.fee)} sats${invoiceFeeClause(fee,i.pays,i.fee)}.`'));
