@@ -431,7 +431,9 @@ test('once the pool answers, an offline wallet whose saved previous-epoch root d
   pool.down=false;await (wallet as any).tick();
   assert.match(wallet.repositoryError!,/drifted across a rotation/);
   assert.equal(wallet.account,unchecked);
-  await assert.rejects((await wallet.pay(shieldedKeysOf(hash,'22'.repeat(32)).address,100n)).settled(),/drifted across a rotation/);
+  const drifted=await failureOf(await wallet.pay(shieldedKeysOf(hash,'22'.repeat(32)).address,100n));
+  assert.match(drifted.message,/drifted across a rotation/);
+  assert.equal((drifted as {release?:unknown}).release,true,'nothing was chosen, so nothing was sent');
   assert.equal(wallet.inFlight.size,0);
  }finally{await wallet.dispose();}
 });
@@ -2548,6 +2550,31 @@ test('the withdrawal\'s own build is marked whatever it says, and a synchronous 
   const error=await failureOf(await sync.pay(recipient.address,400n));
   assert.deepEqual([error.message,(error as {release?:unknown}).release],['join flag unreadable',true]);
  }finally{await sync.dispose();}
+});
+
+const UNCHECKED='Opened without the pool, so the saved notes are unchecked: The pool did not answer.';
+const anyReleased=(error:unknown)=>{for(let e=error,n=0;typeof e==='object'&&e!==null&&n<16;e=(e as {cause?:unknown}).cause,n++)if((e as {release?:unknown}).release===true)return true;return false;};
+
+test('a wallet the pool has not checked refuses in its own words, and says nothing was sent',async()=>{
+ const seen:unknown[]=[];
+ for(const run of [(w:ShieldedWallet)=>w.pay(recipient.address,100n),(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,400n),(w:ShieldedWallet)=>w.mintLink(100n),(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,100n)]){
+  const paths:string[]=[],{wallet}=await offlineWallet(false,path=>paths.push(path));
+  try{
+   const error=await failureOf(await run(wallet));
+   seen.push([error.message,(error as {release?:unknown}).release,outcomeUnknown(error,true),failedSend(error,true),wallet.inFlight.size,paths.filter(p=>p==='/spends').length]);
+  }finally{await wallet.dispose();}
+ }
+ assert.deepEqual(seen,seen.map(()=>[UNCHECKED,true,false,{unknown:false,error:UNCHECKED},0,0]),'the dust floor never wins over it either');
+});
+
+test('the unchecked guard the Lightning funding shares stays plain',async()=>{
+ const {wallet}=await offlineWallet(),p=ArkAddress.decode(POOL_ADDRESS);
+ const htlc=new ArkAddress(p.serverPubKey,new Uint8Array(32).fill(9),p.hrp).encode();
+ const journal={get:async()=>undefined,list:async()=>[],create:async(r:unknown)=>r,finish:async()=>{}} as never;
+ try{
+  const error=await wallet.fundLightning('ln-2','33'.repeat(32),htlc,330n,journal).then(()=>assert.fail('expected a refusal'),(e:unknown)=>e);
+  assert.deepEqual([outcomeUnknown(error,true),anyReleased(error)],[true,false],'a resumed record may already have been posted, so its refusal stays open');
+ }finally{await wallet.dispose();}
 });
 
 test('renew says it started only right before it settles, and passes every error through as it came',async t=>{
