@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {basename,join} from 'node:path';
 import {after} from 'node:test';
 import express from 'express';
-import {ArkAddress,asset,CSVMultisigTapscript,Transaction,UnknownPacket} from '@arkade-os/sdk';
+import {ArkAddress,asset,CSVMultisigTapscript,Extension,Transaction,UnknownPacket} from '@arkade-os/sdk';
 import {secp256k1} from '@noble/curves/secp256k1.js';
 import {base64,hex} from '@scure/base';
 import {buildPoseidon} from 'circomlibjs';
@@ -101,9 +101,10 @@ export function offline(options:{finish?:boolean}={}){
     txs.set(c.id,c);const {txid,index}=c.getInput(0),coin=coins.find(v=>v.txid===hex.encode(txid!)&&v.vout===index);
     if(coin){
      coin.isSpent=true;coin.arkTxId=tx.id;
-     // A batch that spends a reserve pays it back at output 1, which the indexer lists with the asset it carried.
+     // A batch that spends a reserve pays it back at output 1, which the indexer lists with the amounts the transaction's own asset packet assigns there.
      const moved=coin.assets.filter(a=>a.assetId!==token);
-     if(moved.length&&tx.outputsLength>1)coins.push({txid:tx.id,vout:1,value:Number(tx.getOutput(1).amount),script:hex.encode(tx.getOutput(1).script!),assets:moved,isSpent:false,expiresAt:new Date(Date.now()+30*86400_000)});
+     const assigned=(Extension.fromTx(tx).getAssetPacket()?.groups??[]).flatMap(g=>g.assetId?g.outputs.filter(o=>o.vout===1).map(o=>({assetId:g.assetId!.toString(),amount:o.amount})):[]);
+     if(moved.length&&tx.outputsLength>1)coins.push({txid:tx.id,vout:1,value:Number(tx.getOutput(1).amount),script:hex.encode(tx.getOutput(1).script!),assets:assigned,isSpent:false,expiresAt:new Date(Date.now()+30*86400_000)});
     }
    }
    return {txid:tx.id,checkpointTxids:request.checkpoints.map(c=>Transaction.fromPSBT(base64.decode(c)).id),signedArkTx:request.arkTx,signedCheckpointTxs:request.checkpoints,weights:{ark:0,checkpoints:[]},network:'mutinynet',finality:'operator-preconfirmed'};

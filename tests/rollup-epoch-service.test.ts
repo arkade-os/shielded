@@ -1099,7 +1099,7 @@ test('a followed batch that moves a reserve is refused while the indexer does no
   state.held=false;
   assert.deepEqual(await service.external(txid),{batch:0,txid});
   const moved=(await net.indexer.getVtxos({outpoints:[{txid,vout:1}]})).vtxos.find(v=>v.vout===1);
-  assert.equal(service.status().pool!.reserves[listing.assetId],String(moved!.assets!.find(a=>a.assetId===listing.assetId)!.amount),'the amount the indexer shows');
+  assert.deepEqual([service.status().pool!.reserves[listing.assetId],String(moved!.assets!.find(a=>a.assetId===listing.assetId)!.amount)],[String(2n*listing.amount),String(2n*listing.amount)],'the listed reserve plus the deposit the batch carried, which is what the indexer shows');
  }finally{service.close();}
 });
 
@@ -1123,7 +1123,7 @@ test('a followed batch whose outputs the indexer lists a moment after the finish
   const spaced=state.times[2]!-state.times[0]!;
   assert.ok(spaced>=400,`the reads are spaced, so the wait covers the indexer's lag (${Math.round(spaced)} ms)`);
   const moved=(await net.indexer.getVtxos({outpoints:[{txid,vout:1}]})).vtxos.find(v=>v.vout===1);
-  assert.deepEqual([service.status().pool!.batches,service.status().pool!.reserves[listing.assetId]],[1,String(moved!.assets!.find(a=>a.assetId===listing.assetId)!.amount)],'followed once, with the amount the indexer shows');
+  assert.deepEqual([service.status().pool!.batches,service.status().pool!.reserves[listing.assetId],String(moved!.assets!.find(a=>a.assetId===listing.assetId)!.amount)],[1,String(2n*listing.amount),String(2n*listing.amount)],'followed once, with the listed reserve plus the deposit the batch carried, which is what the indexer shows');
   assert.equal(batchesOf(service,0,1)[0]!.at,dated,'the landing time comes from the read that listed the outputs');
  }finally{service.close();}
 });
