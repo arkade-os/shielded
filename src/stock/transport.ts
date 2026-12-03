@@ -113,8 +113,16 @@ function restoreIndexed(raw:Transaction,expected:Transaction):Transaction {
  }
  return result;
 }
+/** The indexer's complete signed copies of this exact transaction: an operator signature exists only once arkd accepted it, so anything less is not held. */
+export async function stockHeldTransaction(request:StockWireRequest,indexer:Pick<RestIndexerProvider,'getVirtualTxs'>):Promise<StockSignedResponse|undefined> {
+ const expected=Transaction.fromPSBT(base64.decode(request.arkTx)),checkpoints=request.checkpoints.map(encoded=>Transaction.fromPSBT(base64.decode(encoded)));
+ const raw=(await indexer.getVirtualTxs([expected.id,...checkpoints.map(tx=>tx.id)])).txs.map(decodeStockIndexerTransaction);
+ const ark=raw.find(tx=>tx.id===expected.id);if(!ark||checkpoints.some(tx=>!raw.some(found=>found.id===tx.id)))return;
+ try{return {signedArkTx:base64.encode(restoreIndexed(ark,expected).toPSBT()),signedCheckpointTxs:checkpoints.map(tx=>base64.encode(restoreIndexed(raw.find(found=>found.id===tx.id)!,tx).toPSBT()))};}
+ catch{return;}
+}
 export function createStockMutinynetTransport(network:StockNetworkInfo,providers:{emulator?:Pick<RestEmulatorProvider,'submitTx'>;indexer?:Pick<RestIndexerProvider,'getVirtualTxs'|'getVtxos'>}={}){
- const emulator=providers.emulator??new RestEmulatorProvider(network.emulatorUrl),indexer=providers.indexer??new RestIndexerProvider(network.indexerUrl??network.arkUrl);
+ const emulator=providers.emulator??(network.emulatorUrl===undefined?undefined:new RestEmulatorProvider(network.emulatorUrl)),indexer=providers.indexer??new RestIndexerProvider(network.indexerUrl??network.arkUrl);
  const lookup=async(request:StockWireRequest):Promise<StockNativeReceipt|undefined>=>{
   const expected=Transaction.fromPSBT(base64.decode(request.arkTx)),checkpoints=request.checkpoints.map(encoded=>Transaction.fromPSBT(base64.decode(encoded)));
   const raw=(await indexer.getVirtualTxs([expected.id,...checkpoints.map(tx=>tx.id)])).txs.map(decodeStockIndexerTransaction);
@@ -128,6 +136,7 @@ export function createStockMutinynetTransport(network:StockNetworkInfo,providers
   return verifyStockResponse(request,{signedArkTx:base64.encode(restoreIndexed(ark,expected).toPSBT()),signedCheckpointTxs:checkpoints.map(tx=>base64.encode(restoreIndexed(raw.find(found=>found.id===tx.id)!,tx).toPSBT()))},network);
  };
  return {lookup,submit:async(request:StockWireRequest)=>{
+  if(!emulator)throw new Error('This stock pool has no emulator; its Arkade operator co-signs.');
   assertStockWeightBudget(network,stockSignedWeights(request,true));
   verifyStockCustomerSignatures(request,network.serverKey);
   return verifyStockResponse(request,await emulator.submitTx(request.arkTx,request.checkpoints),network);

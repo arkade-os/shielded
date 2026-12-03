@@ -1,11 +1,12 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 export const MUTINY_ARK_URL = 'https://mutinynet.arkade.sh';
 export const MUTINY_EMULATOR_URL = 'https://emulator.mutinynet.arkade.sh';
-export interface StockNetworkEndpoints {arkUrl:string;emulatorUrl:string;indexerUrl?:string}
+export interface StockNetworkEndpoints {arkUrl:string;emulatorUrl?:string;indexerUrl?:string}
 export interface StockNetworkInfo {
  network: 'mutinynet';
  arkUrl: string;
- emulatorUrl: string;
+ /** Absent on a single-key pool, which has no emulator to read. */
+ emulatorUrl?: string;
  indexerUrl?:string;
  serverKey: string;
  emulatorKey: string;
@@ -13,7 +14,7 @@ export interface StockNetworkInfo {
  weightLimit: number;
  dust: number;
  exitDelay: {type:'blocks'|'seconds';value:number};
- emulatorVersion: string;
+ emulatorVersion?: string;
  nativeAdmission: 'unverified';
 }
 function fail(message:string):never{throw new Error('Stock Mutinynet preflight failed: '+message);}
@@ -34,20 +35,24 @@ function xonly(value:unknown,label:string):string {
  try{secp256k1.Point.fromHex(value);}catch{return fail(label+' is not a secp256k1 point.');}
  return value.slice(2);
 }
-export function parseStockNetworkInfo(ark:any,emulator:any,expected?:{serverKey:string;emulatorKey:string},endpoints:StockNetworkEndpoints={arkUrl:MUTINY_ARK_URL,emulatorUrl:MUTINY_EMULATOR_URL}):StockNetworkInfo {
+/** A saved genesis decides by its own keys; only a pool asked for at creation is single-key, so the Arkade operator is its only co-signer. */
+export const stockTwoKeyPool=(expected?:{serverKey:string;emulatorKey:string},singleKey?:boolean):boolean=>expected?expected.serverKey!==expected.emulatorKey:!singleKey;
+export function parseStockNetworkInfo(ark:any,emulator:any,expected?:{serverKey:string;emulatorKey:string},endpoints:StockNetworkEndpoints={arkUrl:MUTINY_ARK_URL,emulatorUrl:MUTINY_EMULATOR_URL},singleKey?:boolean):StockNetworkInfo {
  if(!ark||ark.network!=='mutinynet')fail('the operator is on a different network.');
- const serverKey=xonly(ark.signerPubkey,'Arkade signer key'),emulatorKey=xonly(emulator?.signerPubkey,'emulator signer key');
- if(serverKey===emulatorKey)fail('Arkade and emulator signer keys must be distinct.');
+ const pair=stockTwoKeyPool(expected,singleKey),serverKey=xonly(ark.signerPubkey,'Arkade signer key');
+ const emulatorKey=pair?xonly(emulator?.signerPubkey,'emulator signer key'):serverKey;
+ if(pair&&serverKey===emulatorKey)fail('Arkade and emulator signer keys must be distinct.');
  if(expected&&(expected.serverKey!==serverKey||expected.emulatorKey!==emulatorKey))fail('signer keys changed; the funded immutable profile cannot be replaced.');
  const operatorMaxWeight=integer(ark.maxTxWeight,'operator weight limit'),dust=integer(ark.dust,'operator dust');
  const delay=integer(ark.unilateralExitDelay,'operator unilateral exit delay');
  if(delay>=512&&(delay%512!==0||delay/512>65535))fail('operator exit delay is not a canonical BIP68 duration.');
  const exitDelay={type:delay<512?'blocks' as const:'seconds' as const,value:delay};
  if(dust>330)fail('operator dust exceeds the immutable 330-sat pool carrier.');
- if(typeof emulator?.version!=='string'||emulator.version.length>128||!emulator.version)fail('emulator version is missing.');
- const arkUrl=parseStockEndpoint(endpoints.arkUrl,'Arkade URL'),emulatorUrl=parseStockEndpoint(endpoints.emulatorUrl,'emulator URL');
+ if(pair&&(typeof emulator?.version!=='string'||emulator.version.length>128||!emulator.version))fail('emulator version is missing.');
+ const arkUrl=parseStockEndpoint(endpoints.arkUrl,'Arkade URL');
+ const emulatorUrl=pair?parseStockEndpoint(endpoints.emulatorUrl??MUTINY_EMULATOR_URL,'emulator URL'):undefined;
  const indexerUrl=endpoints.indexerUrl===undefined?arkUrl:parseStockEndpoint(endpoints.indexerUrl,'indexer URL');
- return {network:'mutinynet',arkUrl,emulatorUrl,...(endpoints.indexerUrl===undefined?{}:{indexerUrl}),serverKey,emulatorKey,operatorMaxWeight,weightLimit:Math.min(operatorMaxWeight,4000),dust,exitDelay,emulatorVersion:emulator.version,nativeAdmission:'unverified'};
+ return {network:'mutinynet',arkUrl,...(pair?{emulatorUrl:emulatorUrl!}:{}),...(endpoints.indexerUrl===undefined?{}:{indexerUrl}),serverKey,emulatorKey,operatorMaxWeight,weightLimit:Math.min(operatorMaxWeight,4000),dust,exitDelay,...(pair?{emulatorVersion:emulator.version as string}:{}),nativeAdmission:'unverified'};
 }
 async function info(url:string,fetcher:typeof fetch):Promise<unknown> {
  const response=await fetcher(new URL('/v1/info',url),{signal:AbortSignal.timeout(15_000),redirect:'error'});
@@ -59,12 +64,12 @@ async function info(url:string,fetcher:typeof fetch):Promise<unknown> {
  const data=new Uint8Array(size);let offset=0;for(const chunk of chunks){data.set(chunk,offset);offset+=chunk.length;}
  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(data));}catch{return fail('public info endpoint returned invalid JSON.');}
 }
-export async function preflightStockMutinynet(options:{fetcher?:typeof fetch;expected?:{serverKey:string;emulatorKey:string};arkUrl?:string;emulatorUrl?:string;indexerUrl?:string}={}):Promise<StockNetworkInfo> {
- const fetcher=options.fetcher??fetch;
- const endpoints={arkUrl:parseStockEndpoint(options.arkUrl??MUTINY_ARK_URL,'Arkade URL'),emulatorUrl:parseStockEndpoint(options.emulatorUrl??MUTINY_EMULATOR_URL,'emulator URL'),...(options.indexerUrl===undefined?{}:{indexerUrl:parseStockEndpoint(options.indexerUrl,'indexer URL')})};
- const results=await Promise.allSettled([info(endpoints.arkUrl,fetcher),info(endpoints.emulatorUrl,fetcher)]);
+export async function preflightStockMutinynet(options:{fetcher?:typeof fetch;expected?:{serverKey:string;emulatorKey:string};arkUrl?:string;emulatorUrl?:string;indexerUrl?:string;singleKey?:boolean}={}):Promise<StockNetworkInfo> {
+ const fetcher=options.fetcher??fetch,pair=stockTwoKeyPool(options.expected,options.singleKey);
+ const endpoints={arkUrl:parseStockEndpoint(options.arkUrl??MUTINY_ARK_URL,'Arkade URL'),...(pair?{emulatorUrl:parseStockEndpoint(options.emulatorUrl??MUTINY_EMULATOR_URL,'emulator URL')}:{}),...(options.indexerUrl===undefined?{}:{indexerUrl:parseStockEndpoint(options.indexerUrl,'indexer URL')})};
+ const results=await Promise.allSettled([info(endpoints.arkUrl,fetcher),...(pair?[info(endpoints.emulatorUrl!,fetcher)]:[])]);
  const failure=results.find(result=>result.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
- return parseStockNetworkInfo((results[0] as PromiseFulfilledResult<unknown>).value,(results[1] as PromiseFulfilledResult<unknown>).value,options.expected,endpoints);
+ return parseStockNetworkInfo((results[0] as PromiseFulfilledResult<unknown>).value,(results[1] as PromiseFulfilledResult<unknown>|undefined)?.value,options.expected,endpoints,options.singleKey);
 }
 export function assertStockWeightBudget(network:StockNetworkInfo,weights:{ark:number;checkpoints:number[]}):void {
  if(!Number.isSafeInteger(weights.ark)||weights.ark<1||!Array.isArray(weights.checkpoints)||!weights.checkpoints.length||weights.checkpoints.some(weight=>!Number.isSafeInteger(weight)||weight<1))fail('missing signed transaction weights.');
