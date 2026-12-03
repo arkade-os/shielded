@@ -2492,6 +2492,16 @@ test('a hold the journal alone reports still reads as held, through the getter t
  }finally{await wallet.dispose();}
 });
 
+test('a refusal only freeing both holds would fix still says the notes are held',async()=>{
+ const wallet=await open();
+ try{
+  await fundPrivate(wallet,[{amount:200n},{amount:200n},{amount:200n}]);
+  for(const note of wallet.account.notes().slice(0,2))wallet.notes.inFlight.add(note.nullifier);
+  const error=await failureOf(await wallet.pay(recipient.address,500n));
+  assert.deepEqual([error.message,wallet.notes.inFlight.size,causes(error).includes('No three notes together cover this amount.')],[HELD_TEXT,2,true]);
+ }finally{await wallet.dispose();}
+});
+
 test('two payments started together never choose one note, and the second says the note is held',async()=>{
  const wallet=await open(),proof=deferred<void>(),reached=deferred<void>();
  let proofs=0,posts=0;
