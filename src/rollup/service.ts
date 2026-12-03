@@ -561,6 +561,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     return await follow(()=>operator.enrich(txid,slots));
    }
    // Only the operator route has a finish: there the transaction is finished first and its outputs are read after.
+   // What it brings back is not verified again, because on both routes it is the indexer's word that this transaction spent the head.
    if(transport.finish&&!await transport.finish({arkTx:base64.encode(tx.toPSBT()),checkpoints:(checkpoints as Transaction[]).map(c=>base64.encode(c.toPSBT()))}))throw new Error('Arkade does not hold complete signed copies of that transaction.');
    const second=checkpoints[1]?.getInput(0),moved=second&&Object.entries(archive.reserves).find(([,c])=>c.txid===hex.encode(second.txid!)&&c.vout===second.index)?.[0];
    const read=async()=>(await indexer.getVtxos({outpoints:[{txid,vout:0},{txid,vout:1}]})).vtxos;
