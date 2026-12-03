@@ -132,13 +132,13 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
  ['receive-arkade-details','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
  ['receive-arkade-expiring','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','Renew expiring sats'],
- ['receive-arkade-private','12,000 sats expire within 25 hours, so they can’t move into your private balance.Renewing needs private networking off.How to turn it offTo renew them, turn private networking off: remove shielded-private-transport-v1 from this site\'s local storage, then open this page again without ?private=1 in its address. The wallet\'s requests then go direct, so the services it uses see this browser\'s address.'],
- ['receive-invoice-waiting','Waiting for a payment of 2,123 sats. The Lightning service keeps 23 sats and the deposit fee takes 200.'],
+ ['receive-arkade-private','12,000 sats expire within 25 hours, so they can’t move into your private balance.Renewing expiring sats needs private networking off.How to turn it offTo renew them, turn private networking off: remove shielded-private-transport-v1 from this site\'s local storage, then open this page again without ?private=1 in its address. The wallet\'s requests then go direct, so the services it uses see this browser\'s address.'],
+ ['receive-invoice-waiting','Waiting for a payment of 2,123 sats. The Lightning service keeps 23 sats and the deposit fee takes 200 sats.'],
  ['receive-invoice-paid','Paid. Receiving the sats…'],
  ['receive-invoice-received','Received.'],
- ['receive-invoice-limits-failed','No invoice to show.','Lightning invoices aren’t available right now.Try againDetailsNo Lightning swap is taking this amount right now.'],
- ['receive-invoice-no-swap','No invoice for this amount.','No Lightning swap is taking this amount right now.'],
- ['receive-invoice-failed','No invoice for this amount.','The invoice couldn’t be made.Try againDetailsFailed to fetch'],
+ ['receive-invoice-limits-failed','No invoice to show.','Lightning invoices aren’t available right now.Try againDetailsNo Lightning invoice limits are available.'],
+ ['receive-invoice-no-swap','No invoice to show.','No Lightning swap is taking this amount right now.'],
+ ['receive-invoice-failed','No invoice to show.','The invoice couldn’t be made.Try againDetailsFailed to fetch'],
  ['receive-loading','Preparing your shielded address…'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');

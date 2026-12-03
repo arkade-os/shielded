@@ -623,13 +623,13 @@ test('the banner says raised only when no part of the fee fell',()=>{
 
 test('a waiting invoice names the deposit fee the pool takes from what arrives',()=>{
  assert.equal(invoiceFeeClause(undefined,5_050n,50n),'');
- assert.equal(invoiceFeeClause(flat,5_050n,50n),' and the deposit fee takes 100');
- assert.equal(invoiceFeeClause({fixedSats:0,bps:100},10_100n,100n),' and the deposit fee takes 100','1% of the 10,000-sat payout, not of the 10,100 paid');
+ assert.equal(invoiceFeeClause(flat,5_050n,50n),' and the deposit fee takes 100 sats');
+ assert.equal(invoiceFeeClause({fixedSats:0,bps:100},10_100n,100n),' and the deposit fee takes 100 sats','1% of the 10,000-sat payout, not of the 10,100 paid');
 });
 
 test('a waiting invoice names no deposit fee for a payout too small to enter the pool',()=>{
  assert.equal(invoiceFeeClause({fixedSats:2500,bps:0},1_050n,50n),'','a flat 2,500 on a 1,000-sat payout');
- assert.deepEqual([479n,480n].map(pays=>invoiceFeeClause(flat,pays,50n)),['',' and the deposit fee takes 100'],'429 sats would keep 329; 430 keep the minimum');
+ assert.deepEqual([479n,480n].map(pays=>invoiceFeeClause(flat,pays,50n)),['',' and the deposit fee takes 100 sats'],'429 sats would keep 329; 430 keep the minimum');
 });
 
 test('a count of one reads as 1 sat',()=>{
@@ -749,13 +749,14 @@ test('a History row shows its contact name and one To row',()=>{
 
 test('Receive says what failed in its own words, keeps the raw text under Details, and puts each action in its own row',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('{wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={readLnBounds}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}'),'no amount is involved, so NO_SWAP_LINE goes under Details');
+ assert.ok(wallet.includes('{wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={readLnBounds}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}'));
+ assert.ok(wallet.includes(".catch(error=>{if(current())setLnBoundsError(errorText(error));});"),'the limits read involves no amount, so it keeps its own text');
  assert.ok(wallet.includes("lnBoundsError?'No invoice to show.'"),'the notice below already says why');assert.equal(INVOICES_OFF,'Lightning invoices aren’t available right now.');
- assert.ok(wallet.includes('{wantsInvoice&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{invoiceTried.current=undefined;setInvoiceError(\'\');setInvoiceRetry(n=>n+1);}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}'),'the wallet\'s own sentence stands alone');
- assert.ok(wallet.includes("invoiceError?'No invoice for this amount.'"));
+ assert.ok(wallet.includes('{wantsInvoice&&invoiceAmount!==undefined&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{invoiceTried.current=undefined;setInvoiceError(\'\');setInvoiceRetry(n=>n+1);}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}'),'the wallet\'s own sentence stands alone');
+ assert.ok(wallet.includes("invoiceError?'No invoice to show.'"),'the notice below says why');
  assert.ok(wallet.includes("},[wantsInvoice,invoiceAmount,wallet?.swaps,invoiceBusy,receiveOpen,receiveBlocked,invoice,invoiceRetry]);"),'Try again goes through the settle and the invoiceBusy guard, never straight to createInvoice');
  assert.ok(wallet.includes('`Waiting for a payment of ${sats(i.pays)} sats. The Lightning service keeps ${sats(i.fee)} sats${invoiceFeeClause(fee,i.pays,i.fee)}.`'));
- assert.equal(`The Lightning service keeps 23 sats${invoiceFeeClause({fixedSats:200,bps:50},2123n,23n)}.`,'The Lightning service keeps 23 sats and the deposit fee takes 200.');
+ assert.equal(`The Lightning service keeps 23 sats${invoiceFeeClause({fixedSats:200,bps:50},2123n,23n)}.`,'The Lightning service keeps 23 sats and the deposit fee takes 200 sats.');
  assert.ok(wallet.includes("{funding:'Paid. Receiving the sats…',funded:'Paid. Receiving the sats…',claimed:'Received.',lapsed:'It expired unpaid.'}"),'a payout below the minimum, or one while shielding is paused, does not move in');
 });
 
@@ -763,7 +764,7 @@ test('expiring sats say when, from the shielding floor itself, and offer renewin
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.equal(SHIELD_FLOOR_MS/3_600_000,25);
  assert.ok(wallet.includes("{expiring>0&&` ${sats(expiring)} sats expire within ${SHIELD_FLOOR_MS/3_600_000} hours, so they can’t move into your private balance.${batchStreams?' Renew them before they expire.':''}`}"));
- assert.ok(wallet.includes(':<><p className="stock-muted">Renewing needs private networking off.</p><details className="stock-more"><summary>How to turn it off</summary><p className="stock-muted">To renew them, turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address. The wallet&apos;s requests then go direct, so the services it uses see this browser&apos;s address.</p></details></>)}'));
+ assert.ok(wallet.includes(':<><p className="stock-muted">Renewing expiring sats needs private networking off.</p><details className="stock-more"><summary>How to turn it off</summary><p className="stock-muted">To renew them, turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address. The wallet&apos;s requests then go direct, so the services it uses see this browser&apos;s address.</p></details></>)}'));
  assert.ok(wallet.includes('<p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p>')&&wallet.includes('<p className="stock-muted">These units are outside your private balance until you move them back.{payoutFee}</p>'));
  assert.ok(wallet.includes('` A single payout moves back into the pool without the deposit fee, and two or more together would pay it, so Shield again moves one payout at a time.${feePaused?\' Accept the new fee above to move payouts back.\':\'\'}`'),'kept: a refused exemption makes even one payout pay the fee');
 });
