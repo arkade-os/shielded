@@ -215,6 +215,12 @@ test('only that explanation offers Combine notes, which merges the selected asse
  assert.equal(wallet.match(/Combine notes/g)?.length,1,'no other path shows the link');
 });
 
+test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.equal(wallet.match(/renewPageCoins\(/g)?.length,1,'one renewal call site');
+ assert.match(wallet,/renewPageCoins\((\w+)=>wallet\.renew\(\1\),sheetOwner\)/,'the callback renewPageCoins gives is the one wallet.renew receives');
+});
+
 const walletPage=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
 test('metadata comes from the wallet\'s own indexer, and its arrival re-renders without a network refresh',()=>{
  const wallet=walletPage(),assets=readFileSync(new URL('../app/src/wallet-assets.ts',import.meta.url),'utf8');

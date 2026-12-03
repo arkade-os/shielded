@@ -2389,10 +2389,13 @@ test('an exit refused before its withdrawal reads as not sent; one whose withdra
   assert.deepEqual([key.message,outcomeUnknown(key,true),withdrawn,foreign.log],['The exit payout key belongs to another Arkade server.',false,[],['reserve 0','release 0 false']]);
   const unanswered=exitPayouts();wallet.swaps=unanswered.swaps;
   (wallet as any).withdrawal=()=>({settled:async()=>{throw Object.assign(new Error('no answer'),{release:false});}});
-  assert.equal(outcomeUnknown(await failureOf(wallet.exitFromPool(1002,'Unanswered',async()=>exitHandle(),DEST)),true),true,'the withdrawal\'s own verdict passes through');
+  const lost=await failureOf(wallet.exitFromPool(1002,'Unanswered',async()=>exitHandle(),DEST));
+  assert.deepEqual([lost.message,outcomeUnknown(lost,true)],['no answer',true],'the withdrawal\'s own verdict passes through');
   const paid=exitPayouts();wallet.swaps=paid.swaps;
   (wallet as any).withdrawal=()=>{paid.pay();return {settled:async()=>({railId:'shielded-withdraw'})};};
-  assert.equal(outcomeUnknown(await failureOf(wallet.exitFromPool(1002,'Paid',async()=>{throw new Error('batch swap failed');},DEST)),true),true);
+  const after=await failureOf(wallet.exitFromPool(1002,'Paid',async()=>{throw new Error('batch swap failed');},DEST));
+  assert.match(after.message,/^The exit failed after the pool paid 1,002 sats to a fresh single-use key: batch swap failed\. /);
+  assert.equal(outcomeUnknown(after,true),true);
  }finally{await wallet.dispose();}
 });
 
