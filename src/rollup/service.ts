@@ -41,7 +41,7 @@ export const EPOCH_KEY_FILES:readonly string[]=['manifest.json',...EPOCH_CIRCUIT
 const ARCHIVE_FILE=/^epoch-(0|[1-9][0-9]*)\.nf$/;
 export const EPOCH_LEN_FLOOR=64;
 // A batch closes as soon as a spend is admitted, and a lone spend takes ten pads, so two batches' worth stay ready.
-const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000,OUTPUTS_WAIT_MS=5_000,PADDING_TARGET=2*BATCH_SLOTS;
+const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000,OUTPUTS_READS=20,OUTPUTS_READ_SPACING_MS=250,PADDING_TARGET=2*BATCH_SLOTS;
 // The batch-join setup alone peaked at 4.11 GiB single-threaded; the server process needs room beside it.
 const SETUP_MEMORY_BYTES=6*1024**3,SETUP_ATTEMPTS=3,SETUP_RETRY_MS=10*60_000;
 // arkd sweeps a pool coin at its batch expiry, so the pool moves to a fresh round well before. A batch inherits its
@@ -566,7 +566,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const read=async()=>(await indexer.getVtxos({outpoints:[{txid,vout:0},{txid,vout:1}]})).vtxos;
    let outs=await read();const listed=()=>outs.some(v=>v.vout===0)&&(!moved||outs.some(v=>v.vout===1));
    // The indexer lists a finished transaction's outputs a moment after the finish that creates them.
-   if(transport.finish)for(let i=0;i<OUTPUTS_WAIT_MS/250&&!listed();i++){await sleep(250);outs=await read();}
+   if(transport.finish)for(let i=0;i<OUTPUTS_READS&&!listed();i++){await sleep(OUTPUTS_READ_SPACING_MS);outs=await read();}
    const created=outs.find(v=>v.vout===0)?.createdAt;
    if(transport.finish&&!listed())throw new Error("The indexer does not list that transaction's outputs.");
    const reserveAmount=moved?String(outs.find(v=>v.vout===1)?.assets?.find(a=>a.assetId===moved)?.amount??0):undefined;
