@@ -942,3 +942,114 @@ test("a stripped sign request is accepted, keeps only the depositor's signature,
  verifyStockCustomerSignatures(request,serverKey);
  assert.equal(stockSignedWeights(request,true).ark,stockSignedWeights({arkTx:base64.encode(fromFull.toPSBT()),checkpoints:signed},true).ark);
 });
+
+/** A batch from another prover on this pool's head, which Arkade holds and only the pool can finish. */
+async function foreignBatch(net:ReturnType<typeof offline>,directory:string,extra?:Parameters<ReturnType<typeof offline>['open']>[3]){
+ const keys=keySet('epoch');
+ (await ready(net,directory,keys,'64',extra)).close();
+ const saved=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8')) as {txid:string;serverKey:string;emulatorKey:string;archive:never};
+ const leaves=await loadRollupEpochLeaves(DEFAULT_VM_BINARY,join(directory,'spec.json')),stub={prove:async()=>proof};
+ const other=await openRollupEpochOperator({directory:scratch('rollup-epoch-foreign-'),epochLen:64,genesis:saved.archive,leaves,token,serverKey:hex.decode(saved.serverKey),emulatorKey:hex.decode(saved.emulatorKey),exitDelay,checkpoint,hash,
+  pin:rollupEpochPin({leaves,manifest:readFileSync(join(directory,'keys','manifest.json')),checkpoint:checkpoint.script,genesisTxid:saved.txid,serverKey:saved.serverKey,emulatorKey:saved.emulatorKey}),
+  clientKey:{spend:{},join:{},recover:{}},prover:{spend:stub,join:stub,recover:stub},transport:net.transport,signDeposits:async()=>undefined,verify:async()=>true,batchWaitMs:0});
+ after(()=>other.close());
+ await other.submit(epochSpend(deposit(other.state,0n)));
+ other.addPadding(Array.from({length:BATCH_SLOTS-1},()=>({...epochSpend(deposit(other.state,0n)) as object,receivedAt:Infinity}) as never));
+ assert.ok('txid' in (await other.tick())!);
+ return {txid:net.landed.at(-1)!.id,service:await ready(net,directory,keys,undefined,extra)};
+}
+/** Hides a chosen transaction's own outputs from the indexer, so a test can decide when they exist. */
+function withheldOutputs(net:ReturnType<typeof offline>,order:string[],state:{txid:string;held:boolean}){
+ return {
+  getVirtualTxs:net.indexer.getVirtualTxs,
+  getVtxos:async(q:{outpoints?:{txid:string;vout:number}[];scripts?:string[];spendableOnly?:boolean})=>{
+   const answer=await net.indexer.getVtxos(q);
+   if(!state.txid||!q.outpoints?.some(p=>p.txid===state.txid))return answer;
+   order.push('outputs');
+   return state.held?{vtxos:answer.vtxos.filter(v=>v.txid!==state.txid)}:answer;
+  },
+ };
+}
+
+test('a foreign batch Arkade holds is finished before it is followed, and a failed finish follows nothing',async()=>{
+ const net=offline({finish:true}),{txid,service}=await foreignBatch(net,scratch('rollup-epoch-foreign-finish-'),{singleKey:true});
+ try{
+  net.failFinish(new Error('Arkade could not finalize'));
+  await assert.rejects(service.external(txid),/Arkade could not finalize/);
+  assert.equal(service.status().pool!.batches,0,'nothing is followed over a transaction whose outputs may not exist');
+  net.failFinish();net.finished.length=0;
+  assert.deepEqual(await service.external(txid),{batch:0,txid});
+  assert.equal(net.finished.length,1,'finished once');
+  const request=net.finished[0]!,tx=Transaction.fromPSBT(base64.decode(request.arkTx));
+  assert.equal(tx.id,txid,'the transaction the caller named');
+  assert.deepEqual(request.checkpoints.map(c=>Transaction.fromPSBT(base64.decode(c)).id),Array.from({length:tx.inputsLength},(_,vin)=>hex.encode(tx.getInput(vin).txid!)),
+   'with the indexer\'s own copy of every checkpoint');
+  net.finished.length=0;
+  await assert.rejects(service.external('cc'.repeat(32)),/does not know that transaction/);
+  await assert.rejects(service.external(txid),/has not spent this pool's head/,'the head has moved on');
+  const slots=batchesOf(service,0,1)[0]!.slots as never;
+  const outcome=await service.external(txid,slots).then(()=>'enriched',()=>'refused');
+  assert.deepEqual(net.finished,[],`nothing that does not spend the head is ever finalized (${outcome})`);
+ }finally{service.close();}
+});
+
+test('a finish that brings no signed copies back, and outputs still missing after one, follow nothing',async()=>{
+ const net=offline({finish:true}),order:string[]=[],state={txid:'',held:true};
+ const transport={...net.transport,finish:async()=>{order.push('finish');return undefined;}};
+ const silent=await foreignBatch(net,scratch('rollup-epoch-no-copies-'),{singleKey:true,providers:{...net.providers,transport:transport as never}});
+ try{
+  await assert.rejects(silent.service.external(silent.txid),/does not hold complete signed copies/);
+  assert.equal(silent.service.status().pool!.batches,0);
+  assert.deepEqual(order,['finish']);
+ }finally{silent.service.close();}
+ const blind=await foreignBatch(net,scratch('rollup-epoch-no-outputs-'),{singleKey:true,providers:{...net.providers,indexer:withheldOutputs(net,order,state) as never}});
+ try{
+  state.txid=blind.txid;
+  await assert.rejects(blind.service.external(blind.txid),/does not list that transaction's outputs/);
+  assert.equal(blind.service.status().pool!.batches,0,'a landing time and a reserve amount are never recorded unread');
+ }finally{blind.service.close();}
+});
+
+test('the finish runs before the outputs are read, which on this route do not exist until it has',async()=>{
+ const net=offline({finish:true}),order:string[]=[],state={txid:'',held:true};
+ const indexer=withheldOutputs(net,order,state);
+ const transport={...net.transport,finish:async(request:Parameters<NonNullable<typeof net.transport.finish>>[0])=>{order.push('finish');state.held=false;return net.transport.finish!(request);}};
+ const {txid,service}=await foreignBatch(net,scratch('rollup-epoch-finish-order-'),{singleKey:true,providers:{...net.providers,indexer:indexer as never,transport:transport as never}});
+ try{
+  state.txid=txid;
+  assert.deepEqual(await service.external(txid),{batch:0,txid});
+  assert.deepEqual(order.slice(0,2),['finish','outputs'],'the outputs are read only once this route has created them');
+ }finally{service.close();}
+});
+
+test('a two-key pool follows a foreign batch with no call it did not make before',async()=>{
+ const net=offline(),{txid,service}=await foreignBatch(net,scratch('rollup-epoch-foreign-two-key-'));
+ try{
+  assert.equal(net.transport.finish,undefined,'a two-key transport has no finish');
+  assert.deepEqual(await service.external(txid),{batch:0,txid});
+  assert.deepEqual(net.finished,[]);
+ }finally{service.close();}
+});
+
+test('a pool created as single-key asks no emulator, while one created without that option stays two-key',async()=>{
+ const net=offline(),directory=scratch('rollup-epoch-single-key-'),keys=keySet('epoch');
+ const service=await ready(net,directory,keys,'64',{singleKey:true});
+ try{
+  assert.deepEqual(net.asked,['http://ark.test/v1/info'],'only the operator is read, though an emulator URL was configured');
+  const saved=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8')) as {serverKey:string;emulatorKey:string};
+  assert.equal(saved.emulatorKey,saved.serverKey,'the genesis records the operator key twice');
+  const {network}=service.status() as unknown as {network:Record<string,unknown>};
+  assert.equal(network.emulatorKey,network.serverKey);
+  assert.deepEqual([Object.hasOwn(network,'emulatorUrl'),Object.hasOwn(network,'emulatorVersion')],[false,false]);
+ }finally{service.close();}
+
+ const second=offline(),twoKey=scratch('rollup-epoch-two-key-');
+ const live=await ready(second,twoKey,keySet('epoch'),'64');
+ try{
+  assert.deepEqual(second.asked.sort(),['http://ark.test/v1/info','http://emulator.test/v1/info'],'without the option a new pool reads both, as it did');
+  const saved=JSON.parse(readFileSync(join(twoKey,'genesis.json'),'utf8')) as {serverKey:string;emulatorKey:string};
+  assert.deepEqual([saved.serverKey,saved.emulatorKey],[serverKey,emulatorKey]);
+  const {network}=live.status() as unknown as {network:Record<string,unknown>};
+  assert.deepEqual([network.emulatorUrl,network.emulatorVersion,network.emulatorKey],['http://emulator.test','test',emulatorKey]);
+ }finally{live.close();}
+});

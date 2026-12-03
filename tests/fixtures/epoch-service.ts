@@ -14,6 +14,7 @@ import {BATCH_SLOTS} from '../../packages/protocol/src/rollup/constants.ts';
 import type {RollupEpochRecord} from '../../packages/protocol/src/rollup/epoch-record.ts';
 import {ROLLUP_STATE_PACKET,type SnarkProof} from '../../src/rollup/covenant.ts';
 import type {RollupEpochSpend,RollupTransport} from '../../src/rollup/epoch-operator.ts';
+import type {StockWireRequest} from '../../src/stock/transport.ts';
 import {createRollupRouter} from '../../src/rollup/http.ts';
 import {DEFAULT_VM_BINARY} from '../../src/rollup/leaves.ts';
 import {EPOCH_KEY_FILES,openRollupService,type RollupService} from '../../src/rollup/service.ts';
@@ -78,14 +79,15 @@ export const keySet=(_kind?:'epoch')=>{
 const tokenPacket=asset.Packet.create([asset.AssetGroup.create(asset.AssetId.fromString(token),null,[asset.AssetInput.create(0,1n)],[asset.AssetOutput.create(0,1n)],[])]);
 
 /** The Arkade Service, indexer and operator wallet in memory; every batch it is sent lands, since stub proofs cannot pass the covenant. */
-export function offline(){
+export function offline(options:{finish?:boolean}={}){
  const txs=new Map<string,Transaction>(),landed:Transaction[]=[],sent:{payload:Uint8Array;script:string}[]=[],proved:string[]=[],logs:string[]=[];
  const coins:{txid:string;vout:number;value:number;script:string;assets:{assetId:string;amount:bigint}[];isSpent:boolean;arkTxId?:string;expiresAt:Date}[]=[];
  const head=(tx:Transaction)=>{
   for(const c of coins)c.isSpent||=c.txid===hex.encode(tx.getInput(0).txid!)&&c.vout===tx.getInput(0).index;
   txs.set(tx.id,tx);coins.push({txid:tx.id,vout:0,value:Number(tx.getOutput(0).amount),script:hex.encode(tx.getOutput(0).script!),assets:[{assetId:token,amount:1n}],isSpent:false,expiresAt:new Date(Date.now()+30*86400_000)});
  };
- let gate:{held:{reached:boolean;release():void};waiting:Promise<void>}|undefined,proveMs=0,checking:{reached:boolean;answer:Promise<boolean>}|undefined;
+ const finished:StockWireRequest[]=[];
+ let gate:{held:{reached:boolean;release():void};waiting:Promise<void>}|undefined,proveMs=0,checking:{reached:boolean;answer:Promise<boolean>}|undefined,finishError:Error|undefined;
  /** The next client proof checks wait until released; release(false) refuses the proof. */
  const holdCheck=()=>{let release=(_ok:boolean)=>{};const held={reached:false,answer:new Promise<boolean>(r=>{release=r;})};checking=held;return {get reached(){return held.reached;},release:(ok=true)=>{checking=undefined;release(ok);}};};
  /** The next batch sent holds at the transport until released, after the operator has already applied it to its state. */
@@ -102,6 +104,8 @@ export function offline(){
    return {txid:tx.id,checkpointTxids:request.checkpoints.map(c=>Transaction.fromPSBT(base64.decode(c)).id),signedArkTx:request.arkTx,signedCheckpointTxs:request.checkpoints,weights:{ark:0,checkpoints:[]},network:'mutinynet',finality:'operator-preconfirmed'};
   },
   lookup:async()=>undefined,verify:()=>{},unspent:async()=>true,spentBy:async()=>undefined,
+  // Only a single-key pool's transport has one, so a test that wants the operator route asks for it.
+  ...(options.finish?{finish:async(request:StockWireRequest)=>{finished.push(request);if(finishError)throw finishError;return {signedArkTx:request.arkTx,signedCheckpointTxs:request.checkpoints};}}:{}),
  };
  const wallet={address:'tark1operator',wallet:{getBalance:async()=>({available:5000}),assetManager:{issue:async()=>({assetId:token})},dispose:async()=>{},
   send:async({recipients:[r]}:{recipients:{address:string;amount:number;extensions:{payload:Uint8Array}[]}[]})=>{
@@ -125,10 +129,11 @@ export function offline(){
  const providers={wallet:async()=>wallet as never,info:async()=>({checkpointTapscript:hex.encode(checkpoint.script),forfeitPubkey:hex.encode(serverPub!)}),indexer:indexer as never,transport:transport as never,
   prover:(a:{zkey:string})=>({prove:async()=>{proved.push(basename(a.zkey,'.zkey'));if(proveMs)await new Promise(r=>setTimeout(r,proveMs));return proof;}}),verify:async(_key:unknown,_publics:unknown,p:SnarkProof)=>{const held=checking;if(held){held.reached=true;if(!await held.answer)return false;}return p.pi_a[0]!==badProof.pi_a[0];}};
  const answers:Record<string,unknown>={'http://ark.test/v1/info':{network:'mutinynet',signerPubkey:hex.encode(serverPub!),maxTxWeight:'40000',dust:'330',unilateralExitDelay:'2048'},'http://emulator.test/v1/info':{signerPubkey:hex.encode(emulatorPub!),version:'test'}};
- const fetcher=(async(url:URL|string)=>new Response(JSON.stringify(answers[String(url)]))) as typeof fetch;
+ const asked:string[]=[];
+ const fetcher=(async(url:URL|string)=>{asked.push(String(url));return new Response(JSON.stringify(answers[String(url)]));}) as typeof fetch;
  const open=(directory:string,keys:string,epochLen:number|string=128,extra:Partial<Parameters<typeof openRollupService>[0]>={})=>openRollupService({directory,circuits:directory,setupTool:directory,bundled:keys,vmBinary:DEFAULT_VM_BINARY,log:m=>logs.push(m),
   endpoints:{arkUrl:'http://ark.test',emulatorUrl:'http://emulator.test',fetcher},providers,epochLen,...extra});
- return {transport,indexer,landed,sent,proved,logs,open,hold,holdCheck,newHead,fund,delay:(ms:number)=>{proveMs=ms;}};
+ return {transport,indexer,providers,landed,sent,proved,logs,asked,open,hold,holdCheck,newHead,fund,finished,delay:(ms:number)=>{proveMs=ms;},failFinish:(error?:Error)=>{finishError=error;}};
 }
 export type Offline=ReturnType<typeof offline>;
 

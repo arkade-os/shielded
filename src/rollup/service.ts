@@ -166,7 +166,9 @@ export function rollupDepositFeeFromEnv(env:Record<string,string|undefined>):Rol
  * `circuits` holds the image's compiled spend and batch circuits; the one-time key setup runs from them unless
  * `bundled` already holds keys. Afterwards the volume's keys define the pool, whatever later images hold.
  */
-export async function openRollupService(o:{directory:string;circuits:string;setupTool:string;bundled?:string;vmBinary:string;rapidsnark?:string;endpoints:{arkUrl?:string;emulatorUrl?:string;indexerUrl?:string;fetcher?:typeof fetch};renewBeforeMs?:number;epochLen:number|string;depositFee?:RollupDepositFeeConfig;log?:(message:string)=>void;providers?:RollupServiceProviders}){
+export async function openRollupService(o:{directory:string;circuits:string;setupTool:string;bundled?:string;vmBinary:string;rapidsnark?:string;endpoints:{arkUrl?:string;emulatorUrl?:string;indexerUrl?:string;fetcher?:typeof fetch};renewBeforeMs?:number;epochLen:number|string;depositFee?:RollupDepositFeeConfig;log?:(message:string)=>void;providers?:RollupServiceProviders;
+ /** Read only when this directory has no genesis: it asks the pool being created to take the Arkade operator as its only co-signer. */
+ singleKey?:boolean}){
  if(o.epochLen==null)throw new Error('The rollup service needs an epoch length.');
  const log=o.log??((message:string)=>console.log('[rollup] '+message)),keys=join(o.directory,'keys'),p=o.providers??{};
  let fee:ReturnType<typeof rollupDepositFeeOf>,feeProblem:Error|undefined;
@@ -207,7 +209,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   status={...status,proving:rollupProvingOf(Object.assign({},...Object.values(manifest.circuits).map(c=>c.files)))};
   return manifest;
  }
- let live:{operator:RollupEpochOperator;network:StockNetworkInfo;genesis:Genesis;address:string;pool:ReturnType<typeof rollupEpochPoolTree>;leaves:RollupEpochLeaves;indexer:Pick<RestIndexerProvider,'getVtxos'|'getVirtualTxs'>}|undefined;
+ let live:{operator:RollupEpochOperator;network:StockNetworkInfo;genesis:Genesis;address:string;pool:ReturnType<typeof rollupEpochPoolTree>;leaves:RollupEpochLeaves;indexer:Pick<RestIndexerProvider,'getVtxos'|'getVirtualTxs'>;transport:RollupTransport}|undefined;
  // This opening's marker, drawn once restore() is done: within one opening the tracked ids are complete for an hour, so its 404 is a wallet's proof of never admitted.
  let stopped=false,kick=()=>{},instance:string|undefined;
  /** Set once the batch loop runs: a follow rewrites the head too, so it takes the same turn renewal and listing adoption do. */
@@ -357,7 +359,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    prover:{spend:prover('epoch-batch-spend'),join:prover('epoch-batch-join'),recover:prover('epoch-batch-recover')},transport,signDeposits,depositFloorMs:DEPOSIT_FLOOR_MS,dustSats:network.dust,batchWaitMs:BATCH_WAIT_MS,joinWaitMs:BATCH_WAIT_MS,
    onDrop,verify,...(fee?{depositFee:fee.operator}:{})});
   const address=new ArkAddress(hex.decode(network.serverKey),pool.tree.pkScript.subarray(2),'tark').encode();
-  live={operator,network,genesis:saved,address,pool,leaves,indexer};
+  live={operator,network,genesis:saved,address,pool,leaves,indexer,transport};
   await restore(operator);if(stopped)return;instance=randomBytes(8).toString('hex');
   status={...status,phase:'ready',message:'The rollup pool is open.',fundingAddress};
   run({spend:prover('epoch-spend'),join:prover('epoch-join')});
@@ -493,7 +495,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     const path=join(o.directory,'genesis.json'),known=existsSync(path)?readJson<Genesis>(path):undefined;
     const epochLen=rollupEpochLenOf({genesis:known,epochLen:o.epochLen});
     if(!ensureKeys())return;
-    const network=await preflightStockMutinynet({...o.endpoints,...(known?{expected:{serverKey:known.serverKey,emulatorKey:known.emulatorKey}}:{})});
+    const network=await preflightStockMutinynet({...o.endpoints,...(known?{expected:{serverKey:known.serverKey,emulatorKey:known.emulatorKey}}:{singleKey:o.singleKey})});
     const saved=known??await genesis(network,epochLen);
     if(saved)await openEpoch(network,saved,epochLen);
    }catch(error){
@@ -548,7 +550,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   /** Follows a batch another prover got accepted; its transaction, checkpoints and reserve come from the indexer, never the caller. Without slots it is followed chain-only. */
   external:async(txid:string,slots?:FollowedSlots)=>{
    if(!live)throw new Error('The rollup pool is not open yet.');
-   const {operator,indexer}=live,txs=async(ids:string[])=>(await indexer.getVirtualTxs(ids)).txs.map(decodeStockIndexerTransaction);
+   const {operator,indexer,transport}=live,txs=async(ids:string[])=>(await indexer.getVirtualTxs(ids)).txs.map(decodeStockIndexerTransaction);
    const tx=(await txs([txid])).find(t=>t.id===txid);if(!tx)throw new Error('The indexer does not know that transaction.');
    const ids=Array.from({length:tx.inputsLength},(_,vin)=>hex.encode(tx.getInput(vin).txid!)),found=await txs(ids),checkpoints=ids.map(id=>found.find(t=>t.id===id));
    if(checkpoints.some(c=>!c))throw new Error('The indexer lacks a checkpoint of that transaction.');
@@ -558,8 +560,12 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     if(!slots)throw new Error("That transaction has not spent this pool's head.");
     return await follow(()=>operator.enrich(txid,slots));
    }
+   // Only the operator route has a finish, and on it this transaction's outputs -- the next head, and any reserve it moved -- exist once the pool
+   // finishes what Arkade already holds, so that comes before they are read and before anything is followed, and a final transaction costs one call.
+   if(transport.finish&&!await transport.finish({arkTx:base64.encode(tx.toPSBT()),checkpoints:(checkpoints as Transaction[]).map(c=>base64.encode(c.toPSBT()))}))throw new Error('Arkade does not hold complete signed copies of that transaction.');
    const second=checkpoints[1]?.getInput(0),moved=second&&Object.entries(archive.reserves).find(([,c])=>c.txid===hex.encode(second.txid!)&&c.vout===second.index)?.[0];
    const outs=(await indexer.getVtxos({outpoints:[{txid,vout:0},{txid,vout:1}]})).vtxos,created=outs.find(v=>v.vout===0)?.createdAt;
+   if(transport.finish&&(!outs.some(v=>v.vout===0)||(moved&&!outs.some(v=>v.vout===1))))throw new Error("The indexer does not list that transaction's outputs.");
    const reserveAmount=moved?String(outs.find(v=>v.vout===1)?.assets?.find(a=>a.assetId===moved)?.amount??0):undefined;
    if(spender?.txid!==txid)spender={txid,at:Date.now()};
    // The SDK turns an empty or garbled time into the epoch or an Invalid Date, and a transaction cannot land after this process saw it spend the head.
