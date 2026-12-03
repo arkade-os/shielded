@@ -2476,7 +2476,7 @@ test('a refusal only held notes cause says the notes are held, and keeps the acc
  for(const [label,notes,run,refusal] of heldCases){
   const wallet=await open();let posts=0;
   try{
-   const pool=await fundPrivate(wallet,notes as {amount:bigint;asset?:bigint}[]);
+   const pool=await fundPrivate(wallet,[...notes]);
    wallet.api=(async(path:string,body?:unknown)=>{if(path==='/spends')posts++;return pool.api(path,body as never);}) as PoolApi;
    wallet.notes.inFlight.add(wallet.account.notes()[0]!.nullifier);
    const before=new Set(wallet.inFlight),error=await failureOf(await run(wallet));
