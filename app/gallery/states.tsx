@@ -17,8 +17,9 @@ import {WalletBrand} from '../src/WalletHeaderActions.tsx';
 import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
-import {NO_SWAP_LINE,lightningAddressQr,releaseLine,sendLimitLine} from '../src/rollup-client.ts';
-import {OFFLINE_TEXT,OPEN_RETRY_LINE,pageBusyText,WALLET_EXISTS,earlyPhraseOffered,failedSend,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
+import {ACCEPT_FEE,NO_SWAP_LINE,PAUSED_TITLE,depositFeeBanner,invoiceFeeClause,invoiceQr,lightningAddressQr,releaseLine,sendLimitLine} from '../src/rollup-client.ts';
+import {OFFLINE_TEXT,OPEN_RETRY_LINE,pageBusyText,WALLET_EXISTS,earlyPhraseOffered,failedSend,passkeyNextStep,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
+import {PRIVATE_FLAG} from '../src/private-boot.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
 import type {SheetState} from '../src/shielded-page.ts';
@@ -52,6 +53,7 @@ export const MARKUP:string[]=[
  "className={'stock-dock wallet-glass-track'+(sheetOpen?'':' is-home')}",
  "<div className=\"stock-col\"><section className=\"stock-card\"><h2>Your claim links</h2><div className=\"stock-notes\">",
 ];
+const WAITING="`Waiting for a payment of ${sats(i.pays)} sats, of which the swap keeps ${sats(i.fee)}${invoiceFeeClause(fee,i.pays,i.fee)}.`";
 const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">Shielded wallet</h1>"),settings:copied(RW,'Settings',"aria-label=\"Settings\""),network:copied(RW,'Mutinynet',"<strong>Mutinynet</strong>"),test:copied(RW,'Test funds only.',"<span>Test funds only.</span>"),networkNote:copied(RW,'The proving keys come from a small testnet ceremony: one contribution per circuit, sealed by a Bitcoin beacon. Payments inside the pool hide their amount, sender and recipient; deposits and withdrawals show their amounts.'),sections:copied(RW,'Wallet sections',"aria-label=\"Wallet sections\""),navigation:copied(RW,'Wallet navigation',"aria-label=\"Wallet navigation\""),close:copied(RW,'Close',"<button type=\"button\" aria-label=\"Close\" onClick={()=>setSheetOpen(false)}>"),
  balance:copied(RW,'Your private balance'),hide:copied(RW,'Hide balance',"aria-label=\"Hide balance\""),recent:copied(RW,'Recent activity',"<h2>Recent activity</h2>"),seeAll:copied(RW,'See all',">See all</button>"),noPayments:copied(RW,'No payments yet.'),receive:copied(RW,'Receive',">Receive</button>"),activity:copied(RW,'Activity',"{!docked&&<h2>Activity</h2>}"),firstPayment:copied(RW,'Receive your first payment'),
  couldNotOpen:copied(RW,'Wallet could not open'),phrase:copied(RW,'Recovery phrase',"title=\"Recovery phrase\""),where:copied(RW,'Where',"<dt>Where</dt>"),status:copied(RW,'Status',"<dt>Status</dt>"),payoutPublic:copied(RW,'The payout is public until it enters the pool.'),waitingToShield:copied(RW,'Received; waiting to shield'),
@@ -66,6 +68,12 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  fees:copied(RW,'Fees & test funds',"<summary>Fees & test funds</summary>"),intoPool:copied(RW,'Sats sent here move into the pool while this wallet is open.'),renew:copied(RW,'Renew expiring sats',">Renew expiring sats</button>"),backOn:copied(RW,'BACK ON ARKADE FROM THE POOL',"<small>BACK ON ARKADE FROM THE POOL</small>"),stayOn:copied(RW,'Withdrawals stay on Arkade until you move them back.'),shieldAgain:copied(RW,'Shield again',">Shield again</button></div>}"),
  claimLinks:copied(RW,'Your claim links',"<h2>Your claim links</h2>"),unclaimed:copied(RW,'Unclaimed',"unclaimed:'Unclaimed'"),copyLink:copied(RW,'Copy link',"label=\"Copy link\""),takeBack:copied(RW,'Take back',">Take back</button></div>}"),
  renewNothing:copied(RW,'Nothing changed: none of your sats needed renewing.'),
+ limitsOff:copied(RW,'Invoice limits are unavailable.',"lnBoundsError?'Invoice limits are unavailable.'"),retryLimits:copied(RW,'Retry invoice limits',">Retry invoice limits</button></p>}"),noInvoice:copied(RW,'No invoice for this amount.',"invoiceError?'No invoice for this amount.'"),exactInvoice:copied(RW,'A Lightning invoice for this exact amount.'),
+ waitingFor:copied(RW,'Waiting for a payment of ',WAITING),swapKeeps:copied(RW,' sats, of which the swap keeps ',WAITING),paid:copied(RW,'Paid. Claiming the sats.',"funded:'Paid. Claiming the sats.'"),received:copied(RW,'Received. The sats move into the pool shortly.'),
+ expiring:copied(RW,' sats expire within a day, so the pool will not take them.',"{expiring>0&&` ${sats(expiring)} sats expire within a day, so the pool will not take them.`}"),
+ renewOff:[copied(RW,'Private networking cannot renew them yet, because renewal joins a batch swap. To renew them, turn private networking off: remove '),copied(RW,' from this site',"{PRIVATE_FLAG} from this site&apos;s local storage"),copied(RW,'s local storage, then open this page again without ?private=1 in its address. The wallet',"site&apos;s local storage, then open this page again without ?private=1 in its address. The wallet&apos;s"),copied(RW,'s requests then go direct, so the services it uses see this browser',"wallet&apos;s requests then go direct, so the services it uses see this browser&apos;s address."),copied(RW,'s address.',"see this browser&apos;s address.</p>")],
+ clearHead:copied(RW,'This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.',"<p className=\"stock-blocked\"><strong>This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.</strong>"),clearTail:copied(RW,' If you have not saved the recovery phrase, you will not be able to recover these funds here.'),clearPending:copied(RW,'Pending Lightning swaps and payouts may still need their saved recovery records. Finish or recover them before clearing the wallet.'),clearing:copied(RW,'Clearing wallet…',"{busy?'Clearing wallet…'"),clearNow:copied(RW,'Clear wallet permanently',"'Clear wallet permanently'}</button>}"),
+ forYou:copied(RW,'A claim link for you',"'A claim link for you'}</h2>"),feeAccepted:copied(RW,'New fee accepted.',">New fee accepted.</section>}"),walletLoaded:copied(RW,'A wallet is already loaded. Clear it before restoring another wallet.'),requestClosed:copied('app/src/passkey-reveal.ts','The recovery request was closed.'),walletClosed:copied('src/shielded/wallet.ts','The wallet was closed.'),
  lost:copied('app/src/native-setup-journal.ts','The native wallet secret is unavailable. Keep the app data and restore access to its vault.')};
 
 const noop=()=>{};
@@ -106,6 +114,7 @@ function Recent({read=true,error=''}:{read?:boolean;error?:string}){
 const field=(type:number,bytes:Uint8Array)=>{const words=bech32.toWords(bytes);return [type,words.length>>5,words.length&31,...words];};
 /** A signet invoice for 2,100 sats carrying `memo`; only its prefix and description field are ever read here. */
 const invoiceWith=(memo:string)=>bech32.encode('lntbs21u',[...Array(7).fill(0),...field(1,new Uint8Array(32).fill(1)),...field(13,new TextEncoder().encode(memo)),...Array(104).fill(0)],false);
+const INVOICE=invoiceWith('Shielded receive');
 const AT=Date.UTC(2026,11,1,14,30),ARK='tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x';
 const SHIELDED='shrol21fwljy697marav7lxj5uspcpncmusg35wxjzf4l3s2fzs5cy0yqzyg8a6jqchj66k4jvtdvg0dez79z4memfsu4m36d8e9nxcpgsuc6clprr5h',LN_ADDRESS='k7qm2x9wdj@lnurl.mutinynet.arkade.sh';
 const TXID='5e3c1f0a9b8d7c6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e',LONG_NAME='Alexandra Konstantinopoulou-Vanderbilt';
@@ -137,6 +146,8 @@ const panel=(o:Partial<Parameters<typeof WalletPhrasePanel>[0]>={})=><WalletPhra
 const storage={getItem:()=>null,setItem:noop,removeItem:noop};
 const contacts=[{name:LONG_NAME,address:SHIELDED,at:AT},{name:'Bo',address:ARK,at:AT}],recents=[{address:ARK,at:AT}];
 
+const clearView=(walletBusy:boolean)=><><p className="stock-blocked"><strong>{T.clearHead}</strong>{T.clearTail}</p><p className="stock-muted">{T.clearPending}</p><button type="button" className="stock-danger" disabled={walletBusy}>{walletBusy?T.clearing:T.clearNow}</button></>;
+const FEE={fixedSats:200,bps:50};
 const send=(child:ReactNode)=><Wallet tab="send" sheet>{child}</Wallet>;
 const lightning=(memo:string)=>paymentReview({railId:'lightning',amount:2100,fee:23,total:2123,meta:{expiresAt:AT/1000}},{to:invoiceWith(memo)});
 const privateReview=paymentReview({railId:'shielded',amount:25000,fee:0,total:25000},{to:SHIELDED});
@@ -173,10 +184,13 @@ export const STATES:GalleryState[]=[
  {id:'onboarding-startup-error',group:'first-run',render:()=>onboarding({setup:false,phase:T.couldNotOpen,error:OFFLINE_TEXT,onShowPhrase:showPhrase({error:OFFLINE_TEXT})})},
  {id:'onboarding-startup-error-phrase',group:'first-run',render:()=>onboarding({setup:false,phase:T.couldNotOpen,error:OFFLINE_TEXT,onShowPhrase:showPhrase({error:OFFLINE_TEXT}),children:<div className="stock-page stock-phrase-host"><WalletSettings view="phrase" title={T.phrase} returnTo="[data-show-phrase]" onClose={noop}>{panel()}</WalletSettings></div>})},
  {id:'onboarding-wallet-exists',group:'first-run',render:()=>onboarding({error:WALLET_EXISTS,onReload:noop})},
+ {id:'onboarding-wallet-loaded',group:'first-run',render:()=>onboarding({error:T.walletLoaded})},
+ {id:'onboarding-passkey-restore-unavailable',group:'first-run',render:()=>onboarding({error:passkeyNextStep(Object.assign(new Error('PRF unavailable'),{name:'PrfUnavailable'}),'restore')!.message})},
  {id:'onboarding-confirm-passkey',group:'first-run',render:()=>onboarding({passkey,confirm:{onConfirm:noop,onStartOver:noop}})},
  {id:'onboarding-unlock-browser',group:'first-run',render:()=>onboarding({unlock:{label:passkeyUserName(AT),onUnlock:noop,onUsePhrase:noop}})},
  {id:'onboarding-unlock-replace',group:'first-run',render:()=>onboarding({unlock:{label:passkeyUserName(AT),onUnlock:noop,onUsePhrase:noop}}),play:[press('button','Use recovery phrase instead')]},
  {id:'onboarding-native-tor-starting',group:'first-run',render:()=>native({setup:false,busy:true,torHealth:undefined,phase:nativePhase('tor','starting')})},
+ {id:'onboarding-native-waiting',group:'first-run',render:()=>native({torHealth:{status:{phase:'idle',generation:0},check:'idle'}})},
  {id:'onboarding-native-tor',group:'first-run',render:()=>native({setup:false,phase:nativePhase('tor','paused')})},
  {id:'onboarding-native-direct',group:'first-run',render:()=>native({setup:false,torHealth:direct,phase:nativePhase('direct','paused')})},
  {id:'onboarding-native-setup',group:'first-run',render:()=>native({passkey})},
@@ -189,6 +203,7 @@ export const STATES:GalleryState[]=[
  {id:'backup-card',group:'backup',render:()=><Wallet after={<WalletBackupCard words={12} onBackup={noop}/>}/>},
  {id:'backup-card-device-only',group:'backup',render:()=><Wallet after={<WalletBackupCard words={12} deviceOnly onBackup={noop}/>}/>},
  {id:'backup-phrase-covered-12',group:'backup',render:()=>settings('phrase',panel())},
+ {id:'backup-phrase-request-closed',group:'backup',render:()=>settings('phrase',panel({error:T.requestClosed}))},
  {id:'backup-phrase-covered-24-backup',group:'backup',render:()=>settings('phrase',panel({words:24,phrase:PHRASE_24,backup:true}))},
  {id:'backup-phrase-revealed-12',group:'backup',render:()=>settings('phrase',panel({reveal:true}))},
  {id:'backup-phrase-revealed-24',group:'backup',render:()=>settings('phrase',panel({words:24,phrase:PHRASE_24,reveal:true}))},
@@ -204,6 +219,8 @@ export const STATES:GalleryState[]=[
  {id:'settings-contacts-empty',group:'settings',render:()=>settings('contacts',<ContactsCard storage={storage} contacts={[]} recents={[]} recentsOn={false} onChange={noop}/>)},
  {id:'settings-viewing',group:'settings',render:()=>settings('viewing',<><section className="stock-security-key"><h4>{T.viewKey}</h4><button type="button" className="stock-ghost stock-mini">{T.showView}</button></section><section className="stock-security-key"><h4>{T.fullKey}</h4><button type="button" className="stock-ghost stock-mini">{T.showFull}</button></section></>)},
  {id:'settings-network',group:'settings',render:()=>settings('network',<p className="stock-muted">{T.networkNote}</p>)},
+ {id:'settings-clear',group:'settings',render:()=>settings('clear',clearView(false))},
+ {id:'settings-clear-busy',group:'settings',render:()=>settings('clear',clearView(true))},
 
  {id:'send-review-private',group:'send',render:()=>review(privateReview)},
  {id:'send-review-lightning',group:'send',render:()=>review(lightning('Coffee and a pastry at the corner shop'))},
@@ -220,6 +237,7 @@ export const STATES:GalleryState[]=[
  {id:'send-result-not-sent',group:'send',render:()=>result(lightning('Coffee and a pastry at the corner shop'),failedSend(new Error(NO_SWAP_LINE),false))},
  {id:'send-result-unknown-own',group:'send',render:()=>result(privateReview,failedSend(Object.assign(new Error(T.deadline),{code:'outcome-unknown'}),true))},
  {id:'send-result-unknown-other',group:'send',render:()=>result(privateReview,failedSend(new Error(T.noAnswer),true))},
+ {id:'send-result-changed',group:'send',render:()=>result(privateReview,failedSend(new Error(T.walletChanged),false))},
  {id:'send-compose-amount',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><button type="button" className="stock-textlink stock-max">{T.max}</button><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue=""/></label></div><p className="stock-muted">{sendLimitLine(184250n,'sats',true)} <button type="button" className="stock-textlink">{T.combine}</button></p></form>)},
  {id:'send-paste-nothing',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-to"><label>{T.to}<input id="stock-to" placeholder={T.toPlaceholder} autoComplete="off" spellCheck={false} aria-describedby={T.toError}/></label><button type="button" className="icon-button" aria-label={T.scan}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label={T.paste}><Icon name="paste"/></button></div><p id={T.toError} className="stock-blocked" role="alert">{T.nothingToPaste}</p></form>)},
  {id:'send-paste-too-long',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-to"><label>{T.to}<input id="stock-to" placeholder={T.toPlaceholder} autoComplete="off" spellCheck={false} aria-describedby={T.toError}/></label><button type="button" className="icon-button" aria-label={T.scan}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label={T.paste}><Icon name="paste"/></button></div><p id={T.toError} className="stock-blocked" role="alert">{T.tooLong}</p></form>)},
@@ -241,6 +259,8 @@ export const STATES:GalleryState[]=[
  {id:'status-activity-rows-long-amount',group:'status',render:()=><Wallet tab="activity" sheet><ul>{row('receive','Arkade funding','+1,234,567,890.12345678 LONGTICKER12 · Unverified','in')}{row('receive',`Arkade funding · ${LONG_NAME}`,'+1,234,567,890.12345678 LONGTICKER12 · Unverified','in')}</ul></Wallet>},
  {id:'status-activity-error',group:'status',render:()=><Wallet tab="activity" sheet><ActivityEmpty read error={OFFLINE_TEXT}/></Wallet>},
  {id:'status-renew-nothing',group:'status',render:()=><Wallet below={<section className="stock-warning" role="status"><span>{T.renewNothing}</span><p><button type="button" className="stock-ghost stock-mini">{T.dismiss}</button></p></section>}/>},
+ {id:'status-fee-accepted',group:'status',render:()=><Wallet below={<section className="stock-message" role="status">{T.feeAccepted}</section>}/>},
+ {id:'status-fee-failed',group:'status',render:()=><Wallet below={<><section className="stock-warning" role="alert"><strong>{PAUSED_TITLE}</strong><span>{depositFeeBanner(FEE,undefined)}</span><p><button type="button" className="stock-ghost stock-mini">{ACCEPT_FEE}</button></p></section><p className="stock-blocked" role="alert">{T.walletClosed}</p></>}/>},
  {id:'status-balance-notice',group:'status',render:()=><Wallet home={<><Balance sats="2,099,999,997,690,000"/><Recent/></>} notice={<WalletBalanceNotice notice={{id:'n1',text:'+2,099,999,997,690,000 sats',detail:'Lightning payment',received:true,more:2}} onDismiss={noop}/>}/>},
  {id:'status-balance-notice-masked',group:'status',render:()=><Wallet notice={<WalletBalanceNotice notice={{id:'n2',text:'+50,000 sats',detail:'',received:true,more:0}} masked onDismiss={noop}/>}/>},
  {id:'status-update-link',group:'status',render:()=><Wallet header={<NativeUpdateLink/>}/>},
@@ -258,6 +278,7 @@ export const STATES:GalleryState[]=[
  {id:'status-pending-release-failed',group:'status',render:()=><Wallet warnings={<>{pending()}<section className="stock-warning" role="status"><span>{T.releaseFailed}</span><p><button type="button" className="stock-ghost stock-mini">{T.dismiss}</button></p><details><summary>{T.details}</summary>{T.journalInvalid}</details></section></>}/>},
  {id:'status-claim-links',group:'status',render:()=><Wallet side={<div className="stock-col"><section className="stock-card"><h2>{T.claimLinks}</h2><div className="stock-notes"><div><span>25,000 sats</span><span className="wait">{T.unclaimed}</span><div className="stock-actions"><CopyButton value={`https://shielded.mutinynet.arkade.sh/claim#${TXID}`} label={T.copyLink}/><button className="stock-ghost stock-mini">{T.takeBack}</button></div></div></div></section></div>}/>},
 
+ {id:'status-claim-link-error',group:'status',render:()=><Wallet below={<section className="stock-card"><h2>{T.forYou}</h2><p className="stock-blocked">{T.noAnswer}</p></section>}/>},
  {id:'tx-sent-loading',group:'activity-detail',render:()=>tx({kind:'ark',value:TXID,title:'Private payment',facts:facts('−25,000 sats',T.settled),explorer:`https://explorer.mutinynet.arkade.sh/tx/${TXID}`},source(()=>new Promise<Response>(noop)))},
  {id:'tx-received',group:'activity-detail',render:()=>tx({kind:'commitment',value:TXID,title:T.funding,facts:facts('+184,250 sats',T.settled)},source(()=>json({totalInputAmount:'1840000',totalOutputAmount:'1838200',totalInputVtxos:12,totalOutputVtxos:14,endedAt:String(AT/1000)})))},
  {id:'tx-pending',group:'activity-detail',render:()=>tx({kind:'bitcoin',value:TXID,title:'On-chain payment',facts:facts('−48,000 sats',T.preconfirmed)},source(()=>json({txid:TXID,status:{confirmed:false},fee:1410,weight:561})))},
@@ -265,6 +286,7 @@ export const STATES:GalleryState[]=[
  {id:'tx-native-explorer',group:'activity-detail',render:()=>tx({kind:'commitment',value:TXID,title:T.funding,facts:facts('+184,250 sats',T.settled),explorer:`https://explorer.mutinynet.arkade.sh/commitment-tx/${TXID}`},source(()=>new Promise<Response>(noop)),true)},
  {id:'tx-error',group:'activity-detail',render:()=>tx({kind:'ark',value:TXID,title:'Private payment',facts:facts('−25,000 sats',T.settled)},source(()=>Promise.resolve(new Response('{}',{status:503}))))},
 
+ {id:'tx-missing',group:'activity-detail',render:()=>tx({kind:'bitcoin',value:TXID,title:'On-chain payment',facts:facts('−48,000 sats',T.preconfirmed)},source(()=>Promise.resolve(new Response('{}',{status:404}))))},
  {id:'contacts-picker',group:'contacts',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-to has-contacts"><label>{T.to}<input id="stock-to" placeholder={T.toPlaceholder} autoComplete="off" spellCheck={false}/></label><button type="button" className="icon-button" aria-label={T.scan}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label={T.paste}><Icon name="paste"/></button><ContactPicker contacts={contacts} recents={recents} onPick={noop}/></div></form>)},
  {id:'contacts-save-offer',group:'contacts',render:()=><Wallet home={<><section className="stock-card"><SaveContactOffer address={SHIELDED} storage={storage} onSaved={noop} onDismiss={noop}/></section><Balance/><Recent/></>}/>},
 
@@ -272,5 +294,13 @@ export const STATES:GalleryState[]=[
  {id:'receive-shielded',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:SHIELDED,description:T.shieldedLine})},
  {id:'receive-arkade',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine})},
  {id:'receive-arkade-details',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more"><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool}</p></details><button type="button" className="stock-ghost stock-mini">{T.renew}</button></ReceivePortal><div className="stock-address"><small>{T.backOn}</small><b>48,000 sats</b><p className="stock-muted">{T.stayOn}</p><button className="stock-ghost stock-mini">{T.shieldAgain}</button></div></Wallet>},
+ {id:'receive-arkade-expiring',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more" open><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool} 12,000{T.expiring}</p></details><button type="button" className="stock-ghost stock-mini">{T.renew}</button></ReceivePortal></Wallet>},
+ {id:'receive-arkade-private',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more" open><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool} 12,000{T.expiring}</p></details><p className="stock-muted">{T.renewOff[0]}{PRIVATE_FLAG}{T.renewOff[1]}'{T.renewOff[2]}'{T.renewOff[3]}'{T.renewOff[4]}</p></ReceivePortal></Wallet>},
+ {id:'receive-invoice-waiting',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:INVOICE,qrValue:invoiceQr(INVOICE),description:`${T.waitingFor}2,123${T.swapKeeps}23${invoiceFeeClause(FEE,2123n,23n)}.`})},
+ {id:'receive-invoice-paid',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.paid,description:T.exactInvoice})},
+ {id:'receive-invoice-received',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.received,description:T.exactInvoice})},
+ {id:'receive-invoice-limits-failed',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.limitsOff,description:T.exactInvoice,children:<p className="stock-blocked" role="alert">{NO_SWAP_LINE} <button type="button" className="stock-ghost stock-mini">{T.retryLimits}</button></p>})},
+ {id:'receive-invoice-no-swap',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.noInvoice,description:T.exactInvoice,children:<p className="stock-blocked" role="alert">{NO_SWAP_LINE}</p>})},
+ {id:'receive-invoice-failed',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.noInvoice,description:T.exactInvoice,children:<p className="stock-blocked" role="alert">Failed to fetch</p>})},
  {id:'receive-loading',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:'',loading:T.shieldedLoading,description:T.shieldedLine})},
 ];
