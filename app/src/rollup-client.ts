@@ -147,7 +147,7 @@ export function invoiceBounds(markets:readonly Market[],{give,take}:{give:{asset
 }
 export const invoiceLimitsLine=({min,max}:InvoiceBounds)=>`Invoices from ${grouped(min)} to ${satsText(max)}.`;
 export const invoiceInRange=(bounds:InvoiceBounds|undefined,amount:bigint)=>!bounds||amount>=bounds.min&&amount<=bounds.max;
-export const NO_SWAP_LINE='No Lightning swap is taking this amount right now.';
+export const NO_SWAP_LINE='No Lightning swap is taking this amount right now.',INVOICES_OFF='Lightning invoices aren’t available right now.';
 /** A receive no market serves reads in the page's words, not the SDK's route text; swap names the class, as its own isSwapError does. */
 export const noSwapErrorText=(error:unknown)=>error instanceof Error&&error.name==='UnsupportedRoute'?NO_SWAP_LINE:undefined;
 

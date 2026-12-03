@@ -7,7 +7,7 @@ import {marketOf,resolveRoute} from '@arkade-os/swap/advanced';
 import {base64,hex} from '@scure/base';
 import {rollupWitness} from '../src/rollup/covenant.ts';
 import {batchWitnessOutput,witnessOutput} from './fixtures/batch-witness.ts';
-import {COMBINE_LINE,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue} from '../app/src/rollup-client.ts';
+import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue} from '../app/src/rollup-client.ts';
 import {batchStatements,bornAtFor,checkSigningRequest,depositFeeFor,pickNote,planFeeOf,poolApiOf,rollupApi,shieldableWithFee,shieldPlan,waitForSpend,type ArkCoin,type ShieldPlan,type SpendStatus} from '../src/shielded/pool.ts';
 import type {OwnedNote} from '../packages/protocol/src/rollup/account.ts';
 import type {EpochHistoryEntry,EpochOwnedNote} from '../packages/protocol/src/rollup/epoch-account.ts';
@@ -16,7 +16,7 @@ import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {Soundbar,soundbarItem} from '../app/src/wallet-soundbar.tsx';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {shieldTitle} from '../src/shielded/wallet.ts';
+import {SHIELD_FLOOR_MS,shieldTitle} from '../src/shielded/wallet.ts';
 
 const note=(amount:bigint,nullifier:bigint):OwnedNote=>({amount,asset:0n,rho:1n,index:0,nullifier});
 const tx=(inputs:{txid:string;index:number;script:Uint8Array}[])=>{
@@ -745,4 +745,24 @@ test('a History row shows its contact name and one To row',()=>{
  assert.match(rows,/contactNameOf\(names,/);
  assert.equal(rows.match(/<dt>To<\/dt>/g)?.length,1);
  assert.match(rows,/typeof item\.intent\?\.metadata\?\.to==='string'&&<><dt>To<\/dt><dd>\{name&&<strong>\{name\}<\/strong>\}<Copyable value=\{item\.intent\.metadata\.to\}\/><\/dd><\/>/);
+});
+
+test('Receive says what failed in its own words, keeps the raw text under Details, and puts each action in its own row',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('{wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={readLnBounds}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}'),'no amount is involved, so NO_SWAP_LINE goes under Details');
+ assert.ok(wallet.includes('lnBoundsError?INVOICES_OFF'),'the code area says the same');assert.equal(INVOICES_OFF,'Lightning invoices aren’t available right now.');
+ assert.ok(wallet.includes('{wantsInvoice&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>A Lightning invoice couldn’t be made for this amount.</span><details><summary>Details</summary>{invoiceError}</details></section>)}'),'the wallet\'s own sentence stands alone');
+ assert.ok(wallet.includes("invoiceError?'No invoice for this amount.'"));
+ assert.ok(wallet.includes('`Waiting for a payment of ${sats(i.pays)} sats. The Lightning service keeps ${sats(i.fee)} sats${invoiceFeeClause(fee,i.pays,i.fee)}.`'));
+ assert.equal(`The Lightning service keeps 23 sats${invoiceFeeClause({fixedSats:200,bps:50},2123n,23n)}.`,'The Lightning service keeps 23 sats and the deposit fee takes 200.');
+ assert.ok(wallet.includes("{funding:'Paid. Receiving the sats…',funded:'Paid. Receiving the sats…',claimed:'Received.',lapsed:'It expired unpaid.'}"),'a payout below the minimum, or one while shielding is paused, does not move in');
+});
+
+test('expiring sats say when, from the shielding floor itself, and offer renewing only where it can run',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.equal(SHIELD_FLOOR_MS/3_600_000,25);
+ assert.ok(wallet.includes("{expiring>0&&` ${sats(expiring)} sats expire within ${SHIELD_FLOOR_MS/3_600_000} hours, so they can’t move into your private balance.${batchStreams?' Renew them before they expire.':''}`}"));
+ assert.ok(wallet.includes(':<><p className="stock-muted">Renewing needs private networking off.</p><details className="stock-more"><summary>How to turn it off</summary><p className="stock-muted">To renew them, turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address. The wallet&apos;s requests then go direct, so the services it uses see this browser&apos;s address.</p></details></>)}'));
+ assert.ok(wallet.includes('<p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p>')&&wallet.includes('<p className="stock-muted">These units are outside your private balance until you move them back.{payoutFee}</p>'));
+ assert.ok(wallet.includes('` A single payout moves back into the pool without the deposit fee, and two or more together would pay it, so Shield again moves one payout at a time.${feePaused?\' Accept the new fee above to move payouts back.\':\'\'}`'),'kept: a refused exemption makes even one payout pay the fee');
 });
