@@ -265,6 +265,10 @@ test('Lightning startup failure removes only a contention notice',()=>{
  assert.match(walletPage(),/setLightningStartError\(errorText\(error\)\);\s*setLightningNotice\(current=>current\?\.busy\?undefined:current\);/,'an ordinary notice survives terminal startup failure');
 });
 
+test('a terminal startup failure supersedes the queued restart label',()=>{
+ assert.match(walletPage(),/:unifiedStage==='Restarting private receive'&&!receiveStatus\.showStartupFailure\?'Restarting private receive…':receiveStatus\.addressUnavailable\?'Unified address unavailable':/);
+});
+
 test('Lightning runtime reports write only the notice and retain whether the session is busy',()=>{
  const wallet=walletPage();
   assert.match(wallet,/const reportLightningNotice=\(error:unknown\)=>\{\s*if\(session\.active\(\)&&!restoring\.current&&mounted\.current\)\{\s*const notice=\{message:errorText\(error\),busy:error instanceof LightningSessionBusy\};\s*if\(notice\.busy&&lightningStartupFailed\)return;\s*setLightningNotice\(current=>notice\.busy&&current&&!current\.busy\?current:notice\);/,'contention retains an ordinary notice and is dropped after terminal startup failure');

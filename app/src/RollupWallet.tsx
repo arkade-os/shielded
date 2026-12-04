@@ -896,7 +896,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const receiveAction=!receiveBlocked&&receiveStatus.showRestart?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'||(unifiedStalled&&lightningReloadDisabled())} onClick={()=>{if(flushSync(retryPrivateReceive))focusReceiveCode();}}>Restart private receive</button>:undefined;
  const receiveLoading=receiveBlocked?'Restoring wallet…':receivePayload==='arkade'?'Preparing your Arkade address…':receivePayload==='shielded'?'Preparing your shielded address…'
   :receivePayload==='invoice'?receiveStatus.invoiceStartupStatus??(lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…')
-  :unifiedStage==='Restarting private receive'?'Restarting private receive…':receiveStatus.addressUnavailable?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
+  :unifiedStage==='Restarting private receive'&&!receiveStatus.showStartupFailure?'Restarting private receive…':receiveStatus.addressUnavailable?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
  const historyItems=rows.map(item=>{
   const kind=item.intent?.kind,received=activityReceived(item),direction=historyDirection(item),newest=item.txs[item.txs.length-1]!;
   const label=item.intent?.label??(received?'Arkade funding':'Arkade payment');
