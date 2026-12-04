@@ -768,9 +768,9 @@ test('a Lightning start finishing after the page closed disposes everything it m
  }
 });
 
-test('a Lightning start that fails while the page is open reports once and disposes what it made',async()=>{
- for(const failing of ['swaps','lnurl','pairing'] as const){
-  const {events,companion,swaps,lnurl}=lightningFakes(),errors:unknown[]=[],refused=new Error(`${failing} refused`);
+test('a Lightning start that fails while the page is open reports only the cause once and disposes what it made',async()=>{
+ for(const [failing,cause] of [['swaps','swaps refused'],['lnurl','lnurl refused'],['pairing','pairing refused'],['pairing','']] as const){
+  const {events,companion,swaps,lnurl}=lightningFakes(),errors:unknown[]=[],refused=new Error(cause);
   const start=startPageLightning({
    pairing:failing==='pairing'?Promise.reject<typeof companion>(refused):Promise.resolve(companion),
    swaps:failing==='swaps'?()=>Promise.reject<typeof swaps>(refused):async()=>swaps,
@@ -779,7 +779,7 @@ test('a Lightning start that fails while the page is open reports once and dispo
   });
   assert.equal(await start,undefined);
   assert.deepEqual(events,failing==='pairing'?[]:failing==='swaps'?['lnurl','companion']:['swaps','companion']);
-  assert.deepEqual(reasons(errors),[`Lightning could not start: ${failing} refused`]);
+  assert.deepEqual(reasons(errors),[cause||'The action failed.']);
  }
 });
 
@@ -815,7 +815,7 @@ test('a later swap failure disposes the address service exposed early',async()=>
    lnurl:async()=>lnurl,onLnurl:service=>exposed.push(service),signal:new AbortController().signal,active:()=>true,handOver:()=>{},report:error=>errors.push(error),
  });
  await flush();assert.deepEqual(exposed,[lnurl]);gate.resolve();assert.equal(await start,undefined);
- assert.deepEqual(events,['lnurl','companion']);assert.deepEqual(reasons(errors),['Lightning could not start: swap startup failed']);
+ assert.deepEqual(events,['lnurl','companion']);assert.deepEqual(reasons(errors),['swap startup failed']);
 });
 
 test('an address service created after the page closes is never exposed',async()=>{
@@ -867,7 +867,7 @@ test('a quote refused without a Lightning rail routes once more after the start 
  assert.equal(await pageQuoteRoute(async()=>{if(++attempts===1)throw new Error('A private on-chain exit needs the recoverable companion wallet');return 'quoted';},()=>Promise.resolve()),'quoted');
  assert.equal(attempts,2);
  attempts=0;
- assert.equal(await pageQuoteRoute(async()=>{if(++attempts===1)throw new Error('no rail for: lnbc1');return 'quoted';},()=>Promise.reject(new Error('Lightning could not start'))),'quoted');
+ assert.equal(await pageQuoteRoute(async()=>{if(++attempts===1)throw new Error('no rail for: lnbc1');return 'quoted';},()=>Promise.reject(new Error('swap startup failed'))),'quoted');
  assert.equal(attempts,2);
 });
 
