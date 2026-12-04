@@ -140,6 +140,9 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-invoice-no-swap','No invoice to show.','No Lightning swap is taking this amount right now.'],
  ['receive-invoice-failed','No invoice to show.','The invoice couldn’t be made.Try againDetailsFailed to fetch'],
  ['receive-loading','Preparing your shielded address…'],
+ ['receive-invoice-paid-outcome','Paid. Receiving the sats…'],
+ ['receive-invoice-with-receiver-error','Lightning invoice','Waiting for a payment of 2,123 sats.'],
+ ['receive-invoice-with-stalled-receiver','Lightning invoice','Waiting for a payment of 2,123 sats.'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
 
@@ -150,8 +153,28 @@ test('the gallery\'s state ids are this list, unique and in this order',()=>{
 });
 
 test('every state renders from its fixture alone and shows its own words',()=>{
- const missing=EXPECTED.filter(([id,...phrases])=>{const shown=text(renderToStaticMarkup(createElement(Fragment,null,STATES.find(candidate=>candidate.id===id)!.render())));return !phrases.every(phrase=>shown.includes(phrase));});
+ const missing=EXPECTED.filter(([id,...phrases])=>{const state=STATES.find(candidate=>candidate.id===id);if(!state)return true;const shown=text(renderToStaticMarkup(createElement(Fragment,null,state.render())));return !phrases.every(phrase=>shown.includes(phrase));});
  assert.deepEqual(missing,[]);
+});
+
+function renderState(id:string){
+ const state=STATES.find(candidate=>candidate.id===id);
+ assert.ok(state,id);
+ return renderToStaticMarkup(createElement(Fragment,null,state.render()));
+}
+
+test('paid invoice states show their outcome without an invoice description',()=>{
+ for(const id of ['receive-invoice-paid','receive-invoice-received','receive-invoice-paid-outcome']){
+  assert.doesNotMatch(renderState(id),/class="receive-description"/,id);
+ }
+});
+
+test('the invoice state with a receiver error shows no receiver alert',()=>{
+ assert.doesNotMatch(renderState('receive-invoice-with-receiver-error'),/role="alert"/);
+});
+
+test('the invoice state with a stalled receiver offers no restart action',()=>{
+ assert.doesNotMatch(renderState('receive-invoice-with-stalled-receiver'),/Restart private receive/);
 });
 
 test('every opening tag the gallery\'s page wrapper copies still stands in RollupWallet.tsx, once',()=>{
