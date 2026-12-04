@@ -451,12 +451,12 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
  return api;
 }
 
-type QuoteFunds={token?:string;notes:readonly {nullifier:bigint;asset:bigint;amount:bigint}[];inFlight:ReadonlySet<bigint>};
+type QuoteFunds={token?:string;notes:readonly {nullifier:bigint;asset:bigint;amount:bigint}[];inFlight:ReadonlySet<bigint>;unchecked?:boolean};
 export function pageQuoteFunds(read:()=>QuoteFunds,invalidate:()=>void){
  const ordered=(rows:unknown[][])=>rows.map(row=>JSON.stringify(row)).sort();
  const fingerprint=(coins:readonly ArkCoin[])=>{
   const funds=read();
-  return JSON.stringify([funds.token,ordered(funds.notes.map(note=>[String(note.nullifier),String(note.asset),String(note.amount)])),[...funds.inFlight].map(String).sort(),
+  return JSON.stringify([funds.token,!!funds.unchecked,ordered(funds.notes.map(note=>[String(note.nullifier),String(note.asset),String(note.amount)])),[...funds.inFlight].map(String).sort(),
    ordered(coins.map(coin=>[coin.txid,coin.vout,coin.value,coin.expiresAt,ordered((coin.assets??[]).map(asset=>[asset.assetId,String(asset.amount)]))]))]);
  };
  let revision=0,coins:readonly ArkCoin[]=[],key=fingerprint(coins);

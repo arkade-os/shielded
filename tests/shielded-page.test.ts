@@ -9,6 +9,7 @@ import {reportRateLimit} from '../src/shielded/network-privacy.ts';
 import {BORN,CREATED,SENT,SECRET,activityReceived,createPageWallet,importLegacySent,openPageWallet,pageCache,pageQuoteRoute,pageQuotes,pageSheet,renewPageCoins,restorePageWallet,startPageLightning} from '../app/src/shielded-page.ts';
 import * as page from '../app/src/shielded-page.ts';
 import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
+import {UNCHECKED_NOTES} from '../src/shielded/pool.ts';
 import {shieldedHandle} from '../src/shielded/handle.ts';
 
 const deferred=<T=void>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};};
@@ -608,6 +609,16 @@ for(const change of ['note','reservation','native-outpoint','native-asset','pool
  if(change==='pool')snapshot.token='replacement-pool';
  const revision=funds.update(coins);assert.notEqual(revision,context.revision);assert.equal(quotes.read(context).quote,undefined);
  await assert.rejects(quotes.send({...context,revision},displayed),/changed/);assert.equal(sends,0);
+});
+
+test('a quote refused while the notes were unchecked is dropped once they are checked',async()=>{
+ const quotes=pageQuotes(()=>{}),snapshot={token:'pool',notes:[],inFlight:new Set<bigint>(),unchecked:true};
+ const funds=page.pageQuoteFunds(()=>snapshot,quotes.clear),context={wallet:{},revision:funds.revision,key:'invoice:500'};
+ quotes.load(context,async()=>{throw new Error(UNCHECKED_NOTES);});await flush();
+ assert.equal(quotes.read(context).error,UNCHECKED_NOTES);
+ snapshot.unchecked=false;const revision=funds.update();
+ assert.notEqual(revision,context.revision);assert.equal(quotes.read(context).error,undefined);
+ assert.ok(readFileSync('app/src/RollupWallet.tsx','utf8').includes('inFlight:created.inFlight,unchecked:created.unchecked}),'),'the page\'s funds read the flip');
 });
 
 test('fresh confirmation reads reject a changed native coin before sending the displayed quote',async()=>{

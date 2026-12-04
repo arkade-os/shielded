@@ -550,7 +550,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    setStartupError('');setStartupFailure('');
    // A wallet made here was only ever shown with this status's fee, so it accepts that one, never a newer one. A failed save shows as the saved-notes error.
    const shown=createdHere.current&&created.depositFeePaused?depositFeeFor(status):undefined;if(shown)void created.acceptDepositFee(shown).catch(()=>{});
-   const funds=pageQuoteFunds(()=>({token:created.pool.status.pool?.token,notes:created.mergeableAssets().flatMap(asset=>created.shieldedNotes(asset)),inFlight:created.inFlight}),()=>{quotes.clear();setQuoteRevision(v=>v+1);});
+   const funds=pageQuoteFunds(()=>({token:created.pool.status.pool?.token,notes:created.mergeableAssets().flatMap(asset=>created.shieldedNotes(asset)),inFlight:created.inFlight,unchecked:created.unchecked}),()=>{quotes.clear();setQuoteRevision(v=>v+1);});
    fundsRef.current={wallet:created,watch:funds};
    unwatch.push(created.onShieldedChange(()=>{if(current()){funds.update();setTick(t=>t+1);}}));
    unwatch.push(created.onAction(handle=>{if(current()){actions.current!.track(handle);funds.update();quotes.clear();sheetOwner.announce(handle,handle.title,busyRef.current);}}));
