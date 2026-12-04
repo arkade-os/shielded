@@ -998,38 +998,46 @@ const expiryNow=1_800_000_000_000;
 const expiryProps={now:expiryNow,batchStreams:true,renewDisabled:false,onRenew:()=>{}};
 const emptyExpiry={expiring:0,pastExpiry:0,swept:0};
 
-test('Home and Receive show the same three amounts with one Renew per view',()=>{
+test('Home and Receive show one merged expired amount and one Renew per view',()=>{
  const expiry={expiring:12000,pastExpiry:508,swept:761,soonestExpiry:expiryNow+7_740_000};
  const home=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry}));
  const receive=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry}));
- assert.match(home,/role="status"><span>12,000 sats expire in 2 hours\. 508 sats expired\. 761 sats expired\.<\/span>/);
+ assert.match(home,/role="status"><span>12,000 sats expire in 2 hours\. 1,269 sats expired\. Renew brings them back\.<\/span>/);
  assert.match(home,/<button[^>]*>Renew<\/button>/);
  assert.doesNotMatch(home,/Dismiss|disabled/);
  assert.match(receive,/12,000 sats expire within 25 hours, so they can’t move into your private balance\. Renew them before they expire\./);
- assert.match(receive,/<p class="stock-muted">508 sats expired\.<\/p><p class="stock-muted">761 sats expired\.<\/p>/);
+ assert.match(receive,/<p class="stock-muted">1,269 sats expired\. Renew brings them back\.<\/p>/);
  assert.match(receive,/<button[^>]*>Renew expiring sats<\/button>/);
- for(const html of [home,receive])assert.equal(html.match(/<button\b/g)?.length,1);
+ for(const html of [home,receive]){
+  assert.equal(html.match(/ sats expired\./g)?.length,1);
+  assert.equal(html.match(/Renew brings them back\./g)?.length,1);
+  assert.equal(html.match(/<button\b/g)?.length,1);
+ }
 });
 
-test('an expired or swept balance alone offers Renew with no recovery promise',()=>{
+test('the renewal promise uses it for one visible sat and them for one masked sat',()=>{
  for(const bucket of ['pastExpiry','swept'] as const){
   const expiry={...emptyExpiry,[bucket]:1};
   for(const view of [WalletExpiryNotice,WalletExpiryReceive]){
    const html=renderToStaticMarkup(createElement(view,{...expiryProps,expiry}));
-   assert.match(html,/>1 sat expired\.</);
+   assert.match(html,/>1 sat expired\. Renew brings it back\.</);
    assert.doesNotMatch(html,/expire within|expire in|brings them back|disabled/);
    assert.match(html,/<button[^>]*>Renew<\/button>/);
    const busy=renderToStaticMarkup(createElement(view,{...expiryProps,expiry,renewDisabled:true}));
    assert.match(busy,/<button[^>]*disabled=""[^>]*>Renew<\/button>/);
   }
+  const hidden=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry,masked:true}));
+  assert.match(hidden,/>••• sats expired\. Renew brings them back\.</);
+  assert.doesNotMatch(hidden,/1 sat|brings it back/);
  }
 });
 
 test('private Home and Receive explain why renewal is unavailable and render no Renew button',()=>{
- const expiry={...emptyExpiry,expiring:5,soonestExpiry:expiryNow+60_000};
+ const expiry={expiring:500,pastExpiry:400,swept:419,soonestExpiry:expiryNow+60_000};
  for(const [view,details] of [[WalletExpiryNotice,'<details>'],[WalletExpiryReceive,'<details class="stock-more">']] as const){
   const html=renderToStaticMarkup(createElement(view,{...expiryProps,expiry,batchStreams:false}));
-  assert.match(html,/5 sats expire/);
+  assert.match(html,/500 sats expire/);
+  assert.match(html,/819 sats expired\. Renew brings them back\./);
   assert.match(html,/Renewing expiring sats needs private networking off\./);
   assert.ok(html.includes(`${details}<summary>How to turn it off</summary>`),'each view uses its existing disclosure style');
   assert.match(html,/remove shielded-private-transport-v1 from this site&#x27;s local storage, then open this page again without \?private=1/);
@@ -1046,8 +1054,8 @@ test('Home rounds the time left down and respects the balance visibility setting
  }
  const expiry={expiring:1234,pastExpiry:508,swept:761,soonestExpiry:expiryNow+3_600_000};
  const hidden=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry,masked:true}));
- assert.match(hidden,/••• sats expire in 1 hour\. ••• sats expired\. ••• sats expired\./);
- assert.doesNotMatch(hidden,/1,234|508|761/);
+ assert.match(hidden,/••• sats expire in 1 hour\. ••• sats expired\. Renew brings them back\./);
+ assert.doesNotMatch(hidden,/1,234|1,269|508|761/);
  const one=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry:{...emptyExpiry,expiring:1,soonestExpiry:expiryNow+1}}));
  assert.match(one,/1 sat expires within 25 hours, so it can’t move into your private balance\. Renew it before it expires\./);
 });

@@ -22,6 +22,8 @@ import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
 import {ACCEPT_FEE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_TITLE,depositFeeBanner,depositFeeLine,invoiceFeeClause,invoiceQr,lightningAddressQr,lightningMinimumLine,releaseLine,sendLimitFor} from '../src/rollup-client.ts';
 import {OFFLINE_TEXT,OPEN_RETRY_LINE,pageBusyText,WALLET_EXISTS,earlyPhraseOffered,failedSend,passkeyNextStep,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
+import {DUST} from '../../src/shielded/pool.ts';
+import {coinExpiry} from '../../src/shielded/wallet.ts';
 import {nativePhase} from '../src/native-open.ts';
 import type {NativeTorHealthState} from '../src/native-tor-monitor.ts';
 import type {SheetState} from '../src/shielded-page.ts';
@@ -194,6 +196,10 @@ function lightningNotice(busy:boolean){
 const emptyExpiry={expiring:0,pastExpiry:0,swept:0};
 const expiringSats={...emptyExpiry,expiring:12_000,soonestExpiry:AT+129*60_000};
 const mixedExpiry={...expiringSats,pastExpiry:508,swept:761};
+const dustExpiry=coinExpiry([
+ {txid:TXID,vout:0,value:1_000,expiresAt:AT-1,swept:true},
+ {txid:TXID,vout:1,value:DUST/2,expiresAt:AT-1,swept:true},
+],AT);
 type Expiry=Parameters<typeof WalletExpiryNotice>[0]['expiry'];
 const expiryNotice=(expiry:Expiry,batchStreams=true)=><Wallet below={<WalletExpiryNotice expiry={expiry} now={AT} batchStreams={batchStreams} renewDisabled={false} onRenew={noop}/>}/>;
 const receiveExpiry=(expiry:Expiry,batchStreams=true)=><WalletExpiryReceive expiry={expiry} batchStreams={batchStreams} renewDisabled={false} onRenew={noop}/>;
@@ -299,7 +305,7 @@ export const STATES:GalleryState[]=[
  {id:'status-expiry-swept',group:'status',render:()=>expiryNotice({...emptyExpiry,swept:mixedExpiry.swept})},
  {id:'status-expiry-mixed',group:'status',render:()=>expiryNotice(mixedExpiry)},
  {id:'status-expiry-private',group:'status',render:()=>expiryNotice(mixedExpiry,false)},
- {id:'status-expiry-dust',group:'status',render:()=>expiryNotice({...emptyExpiry,expiring:1,soonestExpiry:AT+59_000})},
+ {id:'status-expiry-dust',group:'status',render:()=>expiryNotice(dustExpiry)},
  {id:'status-lightning-notice',group:'status',render:()=>lightningNotice(false)},
  {id:'status-lightning-busy',group:'status',render:()=>lightningNotice(true)},
  {id:'status-fee-accepted',group:'status',render:()=><Wallet below={<section className="stock-message" role="status">{T.feeAccepted}</section>}/>},
@@ -343,7 +349,7 @@ export const STATES:GalleryState[]=[
  {id:'receive-arkade',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine})},
  {id:'receive-arkade-details',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}>{receiveExpiry(mixedExpiry)}</ReceivePortal><div className="stock-address"><small>{T.backOn}</small><b>48,000 sats</b><p className="stock-muted">{T.stayOn}</p><button className="stock-ghost stock-mini">{T.shieldAgain}</button></div></Wallet>},
  {id:'receive-arkade-expiring',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine,children:receiveExpiry(expiringSats)}),play:[openFees]},
- {id:'receive-arkade-private',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine,children:receiveExpiry(expiringSats,false)}),play:[openFees,press('.receive-portal .stock-more summary','How to turn it off')]},
+ {id:'receive-arkade-private',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine,children:receiveExpiry(mixedExpiry,false)}),play:[openFees,press('.receive-portal .stock-more summary','How to turn it off')]},
  {id:'receive-invoice-waiting',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:String(INVOICE_PAYS-INVOICE_FEE),value:INVOICE,qrValue:invoiceQr(INVOICE),description:`${T.waitingFor}${INVOICE_PAYS.toLocaleString('en-US')}${T.serviceKeeps}${INVOICE_FEE}${T.satsWord}${invoiceFeeClause(FEE,INVOICE_PAYS,INVOICE_FEE)}.`})},
  {id:'receive-invoice-paid',group:'receive',render:()=>invoicePortal('funding',T.paid)},
  {id:'receive-invoice-received',group:'receive',render:()=>invoicePortal('claimed',T.received)},

@@ -1150,13 +1150,13 @@ test('wallet coin expiry excludes payouts and each application reservation',asyn
  const wallet=await open(),now=1_000_000;
  const due=(byte:string,value:number)=>({...coin(byte.repeat(32),value),expiresAt:now+1});
  const pending=due('aa',1000),used=due('bb',2000),selfSend=due('cc',4000),payout=due('dd',8000);
- const coins=[pending,{...pending,vout:1,value:20},used,{...used,vout:1,value:30},selfSend,{...selfSend,vout:1},payout];
+ const coins=[pending,{...pending,vout:1,value:520},used,{...used,vout:1,value:530},selfSend,{...selfSend,vout:1},payout];
  try{
   (wallet as any).pendingOutpoints=()=>new Set([`${pending.txid}:0`]);
   (wallet as any).used.add(`${used.txid}:0`);
   (wallet as any).usedTxids.add(selfSend.txid);
   wallet.account.txids.add(payout.txid);
-  assert.deepEqual(wallet.coinExpiry(coins,now),{expiring:50,pastExpiry:0,swept:0,soonestExpiry:now+1});
+  assert.deepEqual(wallet.coinExpiry(coins,now),{expiring:1050,pastExpiry:0,swept:0,soonestExpiry:now+1});
  }finally{await wallet.dispose();}
 });
 

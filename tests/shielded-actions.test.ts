@@ -8,7 +8,7 @@ import {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
 import type {EpochBuiltSpend} from '../packages/protocol/src/rollup/epoch-circuit.ts';
 import {rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
-import type {ArkCoin,ShieldPlan} from '../src/shielded/pool.ts';
+import {DUST,type ArkCoin,type ShieldPlan} from '../src/shielded/pool.ts';
 import {PRIVATE_SIGN_POLL_MS,PRIVATE_SUBMIT_JITTER_MS} from '../src/shielded/network-privacy.ts';
 import {submitAll} from '../src/shielded/submit.ts';
 import {NoteReservation,coinExpiry,coversWithdrawal,mergeAssetFields,needsRenewal,nextShieldPlan,programOf,shieldTitle,shieldedSteps,topThree} from '../src/shielded/wallet.ts';
@@ -186,22 +186,44 @@ test('coin expiry splits due plain coins by state and keeps the soonest future e
  const coins=[
   coin(0,500,{expiresAt:now+floor,assets:[]}),
   coin(1,2_000,{expiresAt:now+floor+1}),
-  coin(2,1,{expiresAt:now+1}),
+  coin(2,350,{expiresAt:now+2}),
   coin(3,700,{expiresAt:now+floor-1}),
   coin(4,600,{expiresAt:now,swept:false}),
   coin(5,800,{expiresAt:now-1}),
   coin(6,900,{expiresAt:now-1,swept:true}),
-  coin(7,4,{expiresAt:now+2,swept:true}),
+  coin(7,400,{expiresAt:now+2,swept:true}),
   coin(8,2_000,{expiresAt:now+floor+1,swept:true}),
   coin(9,2_000,{swept:true}),
   coin(10,2_000),
   coin(11,2_000,{expiresAt:now+4,assets:[{assetId:'ee'.repeat(34),amount:1n}]}),
   coin(12,2_000,{expiresAt:now+3}),
   coin(13,2_000,{expiresAt:now+2,swept:true}),
+  coin(14,1,{expiresAt:now+1}),
  ];
  const excluded=(c:ArkCoin)=>c===coins[12]||c===coins[13];
- assert.deepEqual(coinExpiry(coins,now,excluded),{expiring:1201,pastExpiry:1400,swept:904,soonestExpiry:now+1});
+ assert.deepEqual(coinExpiry(coins,now,excluded),{expiring:1550,pastExpiry:1400,swept:1300,soonestExpiry:now+2});
  assert.deepEqual(coinExpiry([coins[8],coins[9],coins[10]],now,excluded),{expiring:0,pastExpiry:0,swept:0});
+});
+
+test('coin expiry includes coins at the dust limit and omits coins one sat below in every bucket',()=>{
+ const now=1_000_000;
+ const coins=(value:number)=>[
+  {txid:'aa'.repeat(32),vout:0,value,expiresAt:now+1},
+  {txid:'aa'.repeat(32),vout:1,value,expiresAt:now},
+  {txid:'aa'.repeat(32),vout:2,value,expiresAt:now-1,swept:true},
+ ];
+ assert.deepEqual(coinExpiry(coins(DUST),now),{expiring:DUST,pastExpiry:DUST,swept:DUST,soonestExpiry:now+1});
+ assert.deepEqual(coinExpiry(coins(DUST-1),now),{expiring:0,pastExpiry:0,swept:0});
+});
+
+test('coin expiry omits a sub-dust swept coin alone and alongside a swept coin above dust',()=>{
+ const now=1_000_000;
+ const dust={txid:'aa'.repeat(32),vout:0,value:165,expiresAt:now+1,swept:true};
+ const swept={txid:'bb'.repeat(32),vout:0,value:20_000,expiresAt:now-1,swept:true};
+ assert.deepEqual([coinExpiry([dust],now),coinExpiry([dust,swept],now)],[
+  {expiring:0,pastExpiry:0,swept:0},
+  {expiring:0,pastExpiry:0,swept:20_000},
+ ]);
 });
 
 const poseidon=await buildPoseidon();

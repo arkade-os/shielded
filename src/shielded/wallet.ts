@@ -126,7 +126,7 @@ export const needsRenewal=(coins:readonly ArkCoin[],now:number,floorMs:number)=>
 export function coinExpiry(coins:readonly ArkCoin[],now:number,excluded?:(coin:ArkCoin)=>boolean){
  const expiry:{expiring:number;pastExpiry:number;swept:number;soonestExpiry?:number}={expiring:0,pastExpiry:0,swept:0};
  for(const coin of coins){
-  if(coin.assets?.length||!isRenewalDue(coin,now,SHIELD_FLOOR_MS)||excluded?.(coin))continue;
+  if(coin.value<DUST||coin.assets?.length||!isRenewalDue(coin,now,SHIELD_FLOOR_MS)||excluded?.(coin))continue;
   if(coin.swept)expiry.swept+=coin.value;
   else if(coin.expiresAt<=now)expiry.pastExpiry+=coin.value;
   else{
