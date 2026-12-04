@@ -144,6 +144,10 @@ test('nothing on the receive sheet moves the QR: copy feedback overlays it, a mo
  assert.match(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/\(docked&&tab==='receive'\?' is-receive':''\)/);
 });
 
+test('the receive column keeps to the sheet, so a long message in the empty code box leaves it centred',()=>{
+ assert.match(readFileSync(new URL('../app/src/wallet-receive.css',import.meta.url),'utf8'),/\.receive-display\{display:grid;grid-template-columns:minmax\(0,1fr\);justify-items:center;/);
+});
+
 test('empty receive amount retains address-only receiving without a validation error',()=>{
  const rendered=renderToStaticMarkup(createElement(ReceivePortal,{mode:'shielded',payload:'shielded',value:'shrol_example',description:'Test receive',amount:'',onAmount:()=>{},onModeChange:()=>{}}));
  assert.match(rendered,/class="stock-qr"/);
