@@ -260,7 +260,15 @@ test('every wallet change updates the page\'s quote funds, so the unchecked-to-c
 test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.equal(wallet.match(/renewPageCoins\(/g)?.length,1,'one renewal call site');
- assert.match(wallet,/renewPageCoins\((\w+)=>wallet\.renew\(\1\),sheetOwner\)/,'the callback renewPageCoins gives is the one wallet.renew receives');
+ assert.match(wallet,/renewPageCoins\((\w+)=>wallet\.renew\(\1,[^\n]+\),sheetOwner\)/,'the callback renewPageCoins gives is the one wallet.renew receives');
+});
+
+test('Renew uses the engine reason and shows it beside the action in the view that started it',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/const renew=async\(place:'home'\|'receive'\)/);
+ assert.match(wallet,/quotes\.clear\(\);setRenewNote\(undefined\);/);
+ assert.match(wallet,/wallet\.renew\(started,reason=>\{if\(current\(\)\)setRenewNote\(\{place,reason\}\);\}\)/);
+ for(const place of ['home','receive'])assert.match(wallet,new RegExp(`renewNote\\?\\.place==='${place}'&&<WalletActionAnswer action="renew" reason=\\{renewNote\\.reason\\}`));
 });
 
 test('Shield again and Combine clear their answer on the next press and keep it beside its own control',()=>{
@@ -481,13 +489,13 @@ for(const [notice,handler] of [
  ['release note',/event=>dismissSection\(event\.currentTarget,\(\)=>setReleaseNote\(''\)\)/],
  ['release error',/event=>dismissSection\(event\.currentTarget,\(\)=>setReleaseError\(''\)\)/],
  ['empty passkey note',/event=>dismissSection\(event\.currentTarget,\(\)=>\{try\{storage\.setItem\(EMPTY_RESTORE_DISMISSED,'1'\);\}catch\{\}setEmptyDismissed\(true\);\}\)/],
- ['renew note',/event=>dismissSection\(event\.currentTarget,\(\)=>setRenewNote\(false\)\)/],
+ ['renew note',/event=>dismissSection\(event\.currentTarget,\(\)=>setRenewNote\(undefined\)\)/],
  ['Lightning notice',/event=>dismissSection\(event\.currentTarget,\(\)=>setLightningNotice\(undefined\)\)/],
  ['claim card',/event=>dismissSection\(event\.currentTarget,leaveClaim\)/],
 ] as const){
  test(`dismissing the ${notice} moves focus past the dismissed section`,()=>{
   const page=walletPage();
-  assert.match(page,new RegExp(`onClick=\\{${handler.source}\\}>Dismiss`));
+  assert.match(page,new RegExp(notice==='renew note'?`onDismiss=\\{${handler.source}\\}/>`:`onClick=\\{${handler.source}\\}>Dismiss`));
   assert.match(page,/const dismissSection=[\s\S]*?const next=[\s\S]*?DOCUMENT_POSITION_FOLLOWING[\s\S]*?!section\.contains\(target\)[\s\S]*?!target\.matches\(':disabled,\[tabindex\^="-"\],\[aria-disabled="true"\]'\)[\s\S]*?flushSync\(dismiss\);\s*if\(next\?\.isConnected\)\{next\.focus\(\);return;\}\s*const main=page\?\.querySelector\('main'\);\s*if\(main\)\{main\.tabIndex=-1;main\.focus\(\);\}/);
  });
 }
@@ -1058,8 +1066,8 @@ test('Home and Arkade Receive share the wallet coin expiry read and the existing
  assert.equal(SHIELD_FLOOR_MS/3_600_000,25);
  assert.match(wallet,/expiry=wallet\?\.coinExpiry\(coins,expiryNow\)/);
  assert.match(wallet,/ready&&\(docked\?!sheetOpen:tab==='home'\)&&<WalletExpiryNotice expiry=\{expiry\} now=\{expiryNow\} \{\.\.\.expiryAction\} masked=\{balanceHidden\}\/>/);
- assert.match(wallet,/!receiveBlocked&&receiveMode==='arkade'&&<WalletExpiryReceive expiry=\{expiry\} \{\.\.\.expiryAction\} fundingFee=\{fundingFee\}\/>/);
- assert.match(wallet,/expiryAction=\{batchStreams,renewDisabled:busy\|\|restoring.current\|\|!wallet,onRenew:\(\)=>void renew\(\)\}/);
+ assert.match(wallet,/!receiveBlocked&&receiveMode==='arkade'&&<WalletExpiryReceive expiry=\{expiry\} \{\.\.\.expiryAction\} onRenew=\{\(\)=>void renew\('receive'\)\} fundingFee=\{fundingFee\}\/>/);
+ assert.match(wallet,/expiryAction=\{batchStreams,renewDisabled:busy\|\|restoring.current\|\|!wallet,onRenew:\(\)=>void renew\('home'\)\}/);
 });
 
 test('Arkade Receive keeps its payout and deposit fee explanations',()=>{

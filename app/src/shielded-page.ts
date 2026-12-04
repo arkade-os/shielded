@@ -532,8 +532,16 @@ export async function retryReads(o:{sync?:()=>Promise<unknown>;refresh:()=>Promi
 
 // `started` plays the handle's part in run(): before it, nothing of the renewal exists yet.
 export async function renewPageCoins(renew:(started:()=>void)=>Promise<string|undefined>,sheet:ReturnType<typeof pageSheet>){
- const owner=sheet.begin('Renewing your coins');let started=false;
- owner.update(()=>({title:'Renewing your coins',steps:['Join the next batch swap','Renewed'],current:0}));
- try{const txid=await renew(()=>{started=true;});owner.update(s=>({...s,current:1,done:true}));return txid;}
- catch(error){owner.fail(error,outcomeUnknown(error,started));throw error;}
+ const title='Renewing your coins',current=sheet.session();let started=false,owner:ReturnType<typeof sheet.begin>|undefined;
+ const claim=()=>{
+  const claimed=sheet.begin(title);
+  claimed.update(()=>({title,steps:['Join the next batch swap','Renewed'],current:0}));
+  return claimed;
+ };
+ try{
+  const txid=await renew(()=>{started=true;if(current())owner=claim();});
+  if(!txid){owner?.dismiss();return undefined;}
+  if(current())(owner??claim()).update(s=>({...s,current:1,done:true}));
+  return txid;
+ }catch(error){if(current())(owner??claim()).fail(error,outcomeUnknown(error,started));throw error;}
 }

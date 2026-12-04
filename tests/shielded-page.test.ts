@@ -705,7 +705,7 @@ test('a shown quote expires on screen at its deadline, while a cleared or replac
 test('late renewal success and failure leave a replacement action sheet untouched',async()=>{
  for(const failed of [false,true]){
   const states:any[]=[],sheet=pageSheet(s=>states.push(s)),release=deferred();
-  const renewing=renewPageCoins(async()=>{await release.promise;if(failed)throw 'renew refused';return 'renewed';},sheet);
+  const renewing=renewPageCoins(async started=>{started();await release.promise;if(failed)throw 'renew refused';return 'renewed';},sheet);
   assert.equal(states.at(-1).title,'Renewing your coins');assert.equal(states.at(-1).current,0);
   const replacement=sheet.begin('Shielding');replacement.update(s=>({...s,steps:['Prove','Done'],current:0}));
   release.resolve();if(failed)await assert.rejects(renewing,error=>error==='renew refused');else assert.equal(await renewing,'renewed');
@@ -718,6 +718,12 @@ test('renewal shows its own completed step or string error when it still owns th
  assert.equal(await renewPageCoins(async()=>'tx',sheet),'tx');assert.equal(states.at(-1).done,true);assert.equal(states.at(-1).current,1);
  await assert.rejects(renewPageCoins(async()=>{throw 'renew refused';},sheet),error=>error==='renew refused');
  assert.equal(states.at(-1).error,'renew refused');assert.equal(states.at(-1).done,undefined);
+});
+
+test('an empty renewal shows no completed step',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s));
+ assert.equal(await renewPageCoins(async()=>undefined,sheet),undefined);
+ assert.ok(states.every(state=>!state?.done),'nothing settled, so the sheet cannot say Renewed');
 });
 
 test('a renewal that fails before it starts reads as failed unless its error is unknown by nature, and one that fails after it stays unknown',async()=>{
