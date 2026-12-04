@@ -879,6 +879,15 @@ export class ShieldedWallet extends Wallet {
   }
   return undefined;
  }
+ /** Asked for by the person, so it skips merge's back-off; failing still sets it, so background merges do not retry at once. */
+ async combine(asset=BTC_ASSET):Promise<ShieldedPaymentHandle|undefined>{
+  if(this.stopped)return undefined;
+  const plan=await this.notes.pick(()=>this.account.joinLargest(this.self,asset,this.inFlight),chosen=>chosen?chosen.inputs.map(n=>n.nullifier):[]);
+  if(!plan)return undefined;
+  const handle=shieldedHandle({title:'Combining two notes',steps:shieldedSteps.merge,railId:'shielded-merge'},step=>this.submit([{built:plan.built}],step,MERGE_WAIT_MS));
+  this.hold(plan.inputs.map(n=>n.nullifier),handle,()=>{this.mergeRetryAt=Date.now()+RETRY_MS;});
+  return this.announce(handle);
+ }
  async listAsset(assetId:string):Promise<string>{
   this.assertOpen();
   const pool=this.pool.status.pool;
