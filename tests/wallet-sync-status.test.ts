@@ -102,7 +102,7 @@ test('reading, empty and failed share one persistent status element',async()=>{
 
 test('nothing to renew is a dismissible note in the wallet\'s words, not a red line that stays until reload',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('{ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setRenewNote(false)}>Dismiss</button></p></section>}'));
+ assert.ok(wallet.includes('{ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setRenewNote(false))}>Dismiss</button></p></section>}'));
  assert.ok(wallet.includes('if(!txid&&mounted.current&&!restoring.current)setRenewNote(true);'));
  assert.doesNotMatch(wallet,/Nothing needed renewing/);
 });

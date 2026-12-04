@@ -355,11 +355,12 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    showReceiver(service,await service.claimName({privately:true}));
   }));
  };
- const retryPrivateReceive=()=>{
-  if(actions.current!.busy)return;
-  if(unifiedStalledRef.current){void retryUnified();return;}
-  if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return;}
+ const retryPrivateReceive=():boolean=>{
+  if(actions.current!.busy)return false;
+  if(unifiedStalledRef.current){void retryUnified();return false;}
+  if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
   if((startupError||lnError)&&!busy&&!handleBusy.current)reload();
+  return false;
  };
 
  const restoreWallet=async(withPasskey=false)=>{
@@ -872,7 +873,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   :receivePayload==='lightning'?'Any Lightning wallet can pay this address.'
   :'Share this for direct private payments inside the pool.';
  const privateReceiveRecovery=!receiveBlocked&&receiveMode==='unified'&&!unifiedAddress&&(unifiedStalled||!!lnError||!!startupError);
- const receiveAction=privateReceiveRecovery?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'} onClick={()=>{if(unifiedStalledRef.current||!wallet?.swaps||!lnurlRef.current){retryPrivateReceive();return;}flushSync(retryPrivateReceive);focusReceiveCode();}}>Restart private receive</button>:undefined;
+ const receiveAction=privateReceiveRecovery?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'} onClick={()=>{if(flushSync(retryPrivateReceive))focusReceiveCode();}}>Restart private receive</button>:undefined;
  const receiveLoading=receiveBlocked?'Restoring wallet…':receivePayload==='arkade'?'Preparing your Arkade address…':receivePayload==='shielded'?'Preparing your shielded address…'
   :receivePayload==='invoice'?!wallet?.swaps?'Lightning is still starting…':lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…'
   :unifiedStage==='Restarting private receive'?'Restarting private receive…':lnError?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;

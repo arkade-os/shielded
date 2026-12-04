@@ -250,7 +250,16 @@ test('transaction retry focuses the live read region after showing progress',()=
 });
 
 test('private receive restart focuses the Receive code area on the in-place path',()=>{
- assert.match(walletPage(),/onClick=\{\(\)=>\{if\(unifiedStalledRef\.current\|\|!wallet\?\.swaps\|\|!lnurlRef\.current\)\{retryPrivateReceive\(\);return;\}flushSync\(retryPrivateReceive\);focusReceiveCode\(\);\}\}>Restart private receive/);
+ const page=walletPage(),action=page.split('\n').find(line=>line.includes('const receiveAction='))??'';
+ assert.doesNotMatch(action,/unifiedStalledRef\.current\|\|!wallet\?\.swaps\|\|!lnurlRef\.current/);
+ assert.match(action,/onClick=\{\(\)=>\{if\(flushSync\(retryPrivateReceive\)\)focusReceiveCode\(\);\}\}>Restart private receive/);
+ const retry=/const retryPrivateReceive=\(\):boolean=>\{([\s\S]*?)\n \};/.exec(page)?.[1];
+ assert.equal(retry,`
+  if(actions.current!.busy)return false;
+  if(unifiedStalledRef.current){void retryUnified();return false;}
+  if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
+  if((startupError||lnError)&&!busy&&!handleBusy.current)reload();
+  return false;`);
 });
 
 for(const [notice,handler] of [
