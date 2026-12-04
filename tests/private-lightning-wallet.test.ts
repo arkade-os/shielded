@@ -409,6 +409,82 @@ test('a running recovery can be paused during a status read without broadcasting
  }finally{release?.();await f.service[Symbol.asyncDispose]();}
 });
 
+test('recovery guards and notifies in the same tick as start',async()=>{
+ const f=await fundedRecoveryFixture(),release=await f.acquireSession(`shielded-lightning-${await lightningOwner(f.base)}-onchain-exit`);
+ try{
+  const before=f.changes.length,started=f.service.startRecovery(f.outpoint);
+  const running=f.service.recoveryRunning(),notified=f.changes.length>before;
+  await assert.rejects(started,LightningSessionBusy);
+  assert.equal(running,true);
+  assert.equal(notified,true);
+  assert.equal(f.service.recoveryRunning(),false);
+ }finally{await release();await f.service[Symbol.asyncDispose]();}
+});
+
+test('recovery stays guarded through executor handoff while the receipt waits for the job',async t=>{
+ const f=await fundedRecoveryFixture(),execute=UnilateralExit.execute;
+ let enter!:()=>void,release!:()=>void,started:Promise<void>|undefined,runningAtHandoff:boolean|undefined;
+ const executing=new Promise<void>(r=>{enter=r;}),barrier=new Promise<void>(r=>{release=r;});
+ try{
+  await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
+  t.mock.method(UnilateralExit,'execute',async(...args:Parameters<typeof execute>)=>{
+   enter();await barrier;
+   const executor=await execute(...args),iterate=executor[Symbol.asyncIterator].bind(executor);
+   t.mock.method(executor,Symbol.asyncIterator,()=>{runningAtHandoff=f.service.recoveryRunning();return iterate();});
+   return executor;
+  });
+  const finished=whenRecovered(f.wallet,f.service,f.outpoint);
+  started=f.service.startRecovery(f.outpoint);await Promise.race([executing,started]);
+  assert.equal(f.service.recoveryRunning(),true);
+  assert.equal((await f.service.getRecovery(f.outpoint))?.running,false);
+  release();await started;
+  assert.equal(runningAtHandoff,true);
+  await finished;await f.service.pauseRecovery();
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.equal((await f.service.getRecovery(f.outpoint))?.state,'complete');
+ }finally{release();await started?.catch(()=>{});await f.service[Symbol.asyncDispose]();}
+});
+
+test('a failed recovery start clears the guard and notifies after the failure',async t=>{
+ const f=await fundedRecoveryFixture(),notices:boolean[]=[];let failed=false;
+ try{
+  await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
+  t.mock.method(f.wallet,'changed',()=>{if(failed)notices.push(f.service.recoveryRunning());});
+  t.mock.method(UnilateralExit,'execute',async()=>{failed=true;throw new Error('Executor unavailable');});
+  await assert.rejects(f.service.startRecovery(f.outpoint),/Executor unavailable/);
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.deepEqual(notices,[false]);
+  assert.deepEqual(f.sent,[]);
+ }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('starting an already complete recovery clears the guard and notifies on return',async t=>{
+ const f=await fundedRecoveryFixture(),notices:boolean[]=[];
+ try{
+  const prepared=await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
+  await f.journal.saveReceiveState(await lightningOwner(f.base),'onchain-recovery','active-exit',{[f.outpoint]:{...prepared,state:'complete'}});
+  t.mock.method(f.wallet,'changed',()=>{notices.push(f.service.recoveryRunning());});
+  await f.service.startRecovery(f.outpoint);
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.deepEqual(notices,[true,false]);
+  assert.deepEqual(f.sent,[]);
+ }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('a duplicate recovery start preserves the first start guard',async t=>{
+ const f=await fundedRecoveryFixture();
+ let enter!:()=>void,release!:()=>void,started:Promise<void>|undefined;
+ const reading=new Promise<void>(r=>{enter=r;}),barrier=new Promise<void>(r=>{release=r;});
+ try{
+  t.mock.method(f.journal,'getReceiveState',async()=>{enter();await barrier;throw new Error('Recovery journal unavailable');});
+  started=f.service.startRecovery(f.outpoint);await Promise.race([reading,started]);
+  await assert.rejects(f.service.startRecovery(f.outpoint),/already running/);
+  assert.equal(f.service.recoveryRunning(),true);
+  release();await assert.rejects(started,/Recovery journal unavailable/);
+  assert.equal(f.service.recoveryRunning(),false);
+ }finally{release();await started?.catch(()=>{});await f.service[Symbol.asyncDispose]();}
+});
+
 test('stale quotes and preparation over the quoted budget are refused before any funds move',async t=>{
  const f=await fundedRecoveryFixture();
  try{

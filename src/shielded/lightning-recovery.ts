@@ -35,7 +35,7 @@ function checkPackage(pkg:ExitPackage,outpoint:string,quote:ExitQuote,onchain:On
 }
 
 export function createLightningRecovery(o:{owner:string;pool:string;companion:Wallet;journal:LightningRepository;acquireSession:(name:string)=>Promise<()=>Promise<void>>;options:(outpoint:string)=>Promise<ExitOptions>;stopShielding:(outpoint:string)=>Promise<void>;reconcileShielding:(outpoint:string)=>Promise<void>;changed:()=>void;report:(error:unknown)=>void}){
- const quotes=new Map<string,{quote:ExitQuote;at:number}>(),validated=new Map<string,string>(),needsWitness=new Map<string,boolean>();let closed=false,preparing:Promise<LightningRecovery>|undefined,job:Promise<void>|undefined,controller:AbortController|undefined;
+ const quotes=new Map<string,{quote:ExitQuote;at:number}>(),validated=new Map<string,string>(),needsWitness=new Map<string,boolean>();let closed=false,starting=false,preparing:Promise<LightningRecovery>|undefined,job:Promise<void>|undefined,controller:AbortController|undefined;
  const assertOpen=()=>{if(closed)throw new Error('Private Lightning service is closed');};
  let validationWallet:Promise<OnchainWallet>|undefined;
  const onchain=()=>validationWallet??=OnchainWallet.create(o.companion.identity,'mutinynet',o.companion.onchainProvider);
@@ -52,8 +52,8 @@ export function createLightningRecovery(o:{owner:string;pool:string;companion:Wa
   return records;
  };
  const save=async(record:LightningRecovery)=>{const records=await load();records[record.outpoint]=record;await o.journal.saveReceiveState(o.owner,storagePool,storageKey,records);o.changed();};
- const running=()=>!!job;
- const get=async(outpoint:string)=>{const record=(await load())[outpoint];return record?{...record,running:running()&&!terminal(record),needsWitnessRepair:needsWitness.get(outpoint)??false}:undefined;};
+ const running=()=>starting||!!job;
+ const get=async(outpoint:string)=>{const record=(await load())[outpoint];return record?{...record,running:!!job&&!terminal(record),needsWitnessRepair:needsWitness.get(outpoint)??false}:undefined;};
  const held=async(outpoint:string)=>!!(await load())[outpoint];
  const remember=(outpoint:string,quote:ExitQuote)=>{quotes.set(outpoint,{quote,at:Date.now()});};
  const prepareInner=async(outpoint:string,quote:ExitQuote)=>{
@@ -99,9 +99,11 @@ export function createLightningRecovery(o:{owner:string;pool:string;companion:Wa
   finally{await releasePayout?.();await release();}
  };
  const start=async(outpoint:string)=>{
-  assertOpen();if(job)throw new Error('Onchain recovery is already running.');
-  const release=await o.acquireSession(`shielded-lightning-${o.owner}-onchain-exit`);let releasePayout:(()=>Promise<void>)|undefined;
+  if(running())throw new Error('Onchain recovery is already running.');assertOpen();
+  starting=true;let release:(()=>Promise<void>)|undefined,releasePayout:(()=>Promise<void>)|undefined;
   try{
+   o.changed();
+   release=await o.acquireSession(`shielded-lightning-${o.owner}-onchain-exit`);
    const record=(await load())[outpoint];assertOpen();if(!record?.package)throw new Error('Prepare and save this payout recovery first.');
    if(record.state==='complete'){await release();return;}
    await o.stopShielding(outpoint);releasePayout=await o.acquireSession(recoveryLock(o.owner,outpoint));assertOpen();
@@ -129,8 +131,9 @@ export function createLightningRecovery(o:{owner:string;pool:string;companion:Wa
      if(record.state!=='complete')throw new Error('Recovery stopped before the sweep confirmed.');
     }catch(error){if(record.state!=='complete'){record.state='paused';if(!signal.aborted)record.error=message(error);await save(record).catch(o.report);}}
     finally{await releasePayout?.();await release();job=undefined;controller=undefined;o.changed();}
-   })();job=run;void run.catch(o.report);o.changed();
-  }catch(error){await releasePayout?.();await release();throw error;}
+   })();job=run;void run.catch(o.report);
+  }catch(error){await releasePayout?.();await release?.();throw error;}
+  finally{starting=false;o.changed();}
  };
  const pause=async()=>{controller?.abort();await job;};
  return {get,list:async()=>Object.values(await load()),held,remember,prepare,repair,start,pause,running,async dispose(){closed=true;await pause();await preparing?.catch(()=>{});}};
