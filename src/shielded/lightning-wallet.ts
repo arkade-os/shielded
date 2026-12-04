@@ -30,6 +30,7 @@ export interface PrivateLightningService extends SwapRailClient,Pick<SwapClient,
  repairRecovery(outpoint:string):Promise<LightningRecovery>;
  startRecovery(outpoint:string):Promise<void>;
  pauseRecovery():Promise<void>;
+ recoveryRunning():boolean;
  [Symbol.asyncDispose]():Promise<void>;
 }
 export const lightningOwner=async(wallet:Pick<Wallet,'identity'>)=>hex.encode(await wallet.identity.xOnlyPublicKey());
@@ -219,7 +220,13 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    const reserved=exitScripts.has(coin.script)?await acquireSession(exitReservation(owner,coin.script)).catch(()=>undefined):async()=>{};
    if(!reserved)continue;
    const controller=new AbortController();shieldingControllers.set(outpoint,controller);
-   const task=(async()=>{try{const release=await acquireSession(recoveryLock(owner,outpoint));try{
+   const task=(async()=>{try{
+    const release=await acquireSession(recoveryLock(owner,outpoint)).catch(error=>{
+     if(error instanceof LightningSessionBusy)return undefined;
+     throw error;
+    });
+    if(!release)return;
+    try{
     if(await recovery.held(outpoint))return;
     const attempts=(await journal.list(String(wallet.self.owner),pool)).filter(record=>record.kind==='shield'&&record.reference===outpoint),existing=attempts.find(record=>record.state!=='dropped'),baseId=`lightning-shield-${outpoint}`;
     let id=existing?.id??baseId;
@@ -491,7 +498,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   });
   const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now())await close(session);else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
   timer=setTimeout(()=>void tick(),20_000);
-  return {resolve:input=>discovery.resolve(input),markets:()=>discovery.markets(),quote,accept,receive,exitPayout,registerPayouts:(records,signal)=>registerPayouts(records,true,signal),getActivityHistory,recordLightning,quoteRecovery,getRecovery:recovery.get,prepareRecovery:recovery.prepare,repairRecovery:recovery.repair,startRecovery:recovery.start,pauseRecovery:recovery.pause,
+  return {resolve:input=>discovery.resolve(input),markets:()=>discovery.markets(),quote,accept,receive,exitPayout,registerPayouts:(records,signal)=>registerPayouts(records,true,signal),getActivityHistory,recordLightning,quoteRecovery,getRecovery:recovery.get,prepareRecovery:recovery.prepare,repairRecovery:recovery.repair,startRecovery:recovery.start,pauseRecovery:recovery.pause,recoveryRunning:recovery.running,
    onUpdate(listener){for(const update of updates.values())listener(update);listeners.add(listener);return()=>listeners.delete(listener);},[Symbol.asyncDispose]:dispose};
  }catch(error){await dispose();throw error;}
 }

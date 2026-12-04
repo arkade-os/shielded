@@ -56,15 +56,27 @@ test('empty, zero, invalid and noninteger amounts do not produce an amount QR',(
  }
 });
 
-test('invalid receive input stays visible and cannot expose a plain-address QR or copy control',()=>{
+test('invalid receive input hides the QR and copy controls and keeps the recovery action',()=>{
+ const action=createElement('button',{type:'button'},'Restart private receive');
  for(const [mode,address]of [['unified','alice@lnurl.example'],...recipients] as const)for(const amount of ['1.5','01','0','-1','1e3','1,000','10000000000']){
-  const rendered=renderToStaticMarkup(createElement(ReceivePortal,{mode,payload:mode,value:address,description:'Test receive',amount,onAmount:()=>{},onModeChange:()=>{},action:createElement('button',{},'Copy Lightning address')}));
+  const rendered=renderToStaticMarkup(createElement(ReceivePortal,{mode,payload:mode,value:address,description:'Test receive',amount,onAmount:()=>{},onModeChange:()=>{},action}));
   assert.ok(rendered.includes(`value="${amount}"`));
   assert.match(rendered,/aria-invalid="true"/);
   assert.match(rendered,/aria-describedby="receive-amount-error"/);
   assert.match(rendered,/id="receive-amount-error"[^>]*role="alert"/);
   assert.doesNotMatch(rendered,/class="stock-qr"|Copy address|Copy Lightning address|receive-share/);
+  assert.match(rendered,/<div class="receive-action"><button type="button">Restart private receive<\/button><\/div>/);
   assert.equal(receiveAmount(amount),undefined);
+ }
+});
+
+test('expanding a shortened Receive code names the invoice or address',()=>{
+ for(const [payload,value,label] of [
+  ['invoice','lntbs21u1'+'x'.repeat(60),'Show full invoice'],
+  ['lightning','abcd'.repeat(13)+'@lnurl.example','Show full address'],
+ ] as const){
+  const rendered=renderToStaticMarkup(createElement(ReceivePortal,{mode:'unified',payload,value,onModeChange:()=>{}}));
+  assert.ok(rendered.includes(`class="receive-address-value" aria-expanded="false" title="${label}"`),payload);
  }
 });
 
@@ -130,6 +142,10 @@ test('nothing on the receive sheet moves the QR: copy feedback overlays it, a mo
  assert.match(css,/@keyframes receive-appear\{from\{opacity:\.4\}\}/);
  assert.match(glass,/\.stock-page\.has-dock \.stock-panel\.is-receive\{height:/);
  assert.match(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/\(docked&&tab==='receive'\?' is-receive':''\)/);
+});
+
+test('the receive column keeps to the sheet, so a long message in the empty code box leaves it centred',()=>{
+ assert.match(readFileSync(new URL('../app/src/wallet-receive.css',import.meta.url),'utf8'),/\.receive-display\{display:grid;grid-template-columns:minmax\(0,1fr\);justify-items:center;/);
 });
 
 test('empty receive amount retains address-only receiving without a validation error',()=>{

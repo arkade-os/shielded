@@ -16,6 +16,7 @@ import {IndexedDbLightningRepository,InMemoryLightningRepository,type LightningR
 import {LightningSessionBusy,artifactWallet,createPrivateLightning,lightningOwner,lightningSigner,materializeLightningArtifact,sealedContractReads,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
 import {PAYOUT_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
 import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shielded/lightning-exit-witness.ts';
+import {recoveryLock} from '../src/shielded/lightning-recovery.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
 import {outcomeUnknown,pageActivityHistory} from '../app/src/shielded-page.ts';
@@ -391,16 +392,127 @@ test('resuming a mempool parent with a missing fee child relays the exact saved 
  }finally{await f.service[Symbol.asyncDispose]();}
 });
 
-test('pausing during a status read prevents the SDK from broadcasting afterwards and retains the package',async t=>{
+test('a running recovery can be paused during a status read without broadcasting or losing its package',async t=>{
  const f=await fundedRecoveryFixture();let entered!:()=>void,release!:()=>void;
  const reading=new Promise<void>(r=>{entered=r;}),barrier=new Promise<void>(r=>{release=r;});
  try{
+   assert.equal(typeof f.service.recoveryRunning,'function');
+   assert.equal(f.service.recoveryRunning(),false);
   const prepared=await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint)),saved=prepared.package;
+   assert.equal(f.service.recoveryRunning(),false);
   t.mock.method(f.base.onchainProvider,'getTxStatus',async()=>{entered();await barrier;throw new Error('missing');});
   await f.service.startRecovery(f.outpoint);await reading;
+   assert.equal(f.service.recoveryRunning(),true);
   const paused=f.service.pauseRecovery();release();await paused;
+   assert.equal(f.service.recoveryRunning(),false);
   assert.deepEqual(f.sent,[]);assert.equal((await f.service.getRecovery(f.outpoint))!.state,'paused');assert.deepEqual((await f.service.getRecovery(f.outpoint))!.package,saved);
  }finally{release?.();await f.service[Symbol.asyncDispose]();}
+});
+
+test('recovery guards and notifies in the same tick as start',async()=>{
+ const f=await fundedRecoveryFixture(),release=await f.acquireSession(`shielded-lightning-${await lightningOwner(f.base)}-onchain-exit`);
+ try{
+  const before=f.changes.length,started=f.service.startRecovery(f.outpoint);
+  const running=f.service.recoveryRunning(),notified=f.changes.length>before;
+  await assert.rejects(started,LightningSessionBusy);
+  assert.equal(running,true);
+  assert.equal(notified,true);
+  assert.equal(f.service.recoveryRunning(),false);
+ }finally{await release();await f.service[Symbol.asyncDispose]();}
+});
+
+test('recovery stays guarded through executor handoff while the receipt waits for the job',async t=>{
+ const f=await fundedRecoveryFixture(),execute=UnilateralExit.execute;
+ let enter!:()=>void,release!:()=>void,started:Promise<void>|undefined,runningAtHandoff:boolean|undefined;
+ const executing=new Promise<void>(r=>{enter=r;}),barrier=new Promise<void>(r=>{release=r;});
+ try{
+  await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
+  t.mock.method(UnilateralExit,'execute',async(...args:Parameters<typeof execute>)=>{
+   enter();await barrier;
+   const executor=await execute(...args),iterate=executor[Symbol.asyncIterator].bind(executor);
+   t.mock.method(executor,Symbol.asyncIterator,()=>{runningAtHandoff=f.service.recoveryRunning();return iterate();});
+   return executor;
+  });
+  const finished=whenRecovered(f.wallet,f.service,f.outpoint);
+  started=f.service.startRecovery(f.outpoint);await Promise.race([executing,started]);
+  assert.equal(f.service.recoveryRunning(),true);
+  assert.equal((await f.service.getRecovery(f.outpoint))?.running,false);
+  release();await started;
+  assert.equal(runningAtHandoff,true);
+  await finished;await f.service.pauseRecovery();
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.equal((await f.service.getRecovery(f.outpoint))?.state,'complete');
+ }finally{release();await started?.catch(()=>{});await f.service[Symbol.asyncDispose]();}
+});
+
+test('closing during recovery setup prevents the executor from starting',async t=>{
+ const f=await fundedRecoveryFixture(),owner=await lightningOwner(f.base),execute=UnilateralExit.execute;
+ let enter!:()=>void,release!:()=>void,started:Promise<void>|undefined,iteratorStarted=false;
+ const executing=new Promise<void>(r=>{enter=r;}),barrier=new Promise<void>(r=>{release=r;});
+ try{
+  await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
+  t.mock.method(UnilateralExit,'execute',async(...args:Parameters<typeof execute>)=>{
+   enter();await barrier;
+   const executor=await execute(...args),iterate=executor[Symbol.asyncIterator].bind(executor);
+   t.mock.method(executor,Symbol.asyncIterator,()=>{iteratorStarted=true;return iterate();});
+   return executor;
+  });
+  started=f.service.startRecovery(f.outpoint);await Promise.race([executing,started]);
+  await f.service[Symbol.asyncDispose]();
+  const closedStartError=await f.service.startRecovery(f.outpoint).catch((error:unknown)=>error);
+  release();await started.catch(()=>{});
+  assert.equal(iteratorStarted,false);
+  await assert.rejects(started,/closed/);
+  assert.deepEqual(f.sent,[]);
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.equal(f.live.has(`shielded-lightning-${owner}-onchain-exit`),false);
+  assert.equal(f.live.has(recoveryLock(owner,f.outpoint)),false);
+  assert.match(String(closedStartError),/closed/);
+ }finally{release();await started?.catch(()=>{});await f.service.pauseRecovery();await f.service[Symbol.asyncDispose]();}
+});
+
+test('a failed recovery start clears the guard and notifies after the failure',async t=>{
+ const f=await fundedRecoveryFixture(),owner=await lightningOwner(f.base),notices:boolean[]=[];let failed=false;
+ try{
+  await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
+  t.mock.method(f.wallet,'changed',()=>{if(failed)notices.push(f.service.recoveryRunning());});
+  t.mock.method(UnilateralExit,'execute',async()=>{failed=true;throw new Error('Executor unavailable');});
+  await assert.rejects(f.service.startRecovery(f.outpoint),/Executor unavailable/);
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.deepEqual(notices,[false]);
+  assert.deepEqual(f.sent,[]);
+  assert.equal(f.live.has(`shielded-lightning-${owner}-onchain-exit`),false);
+  assert.equal(f.live.has(recoveryLock(owner,f.outpoint)),false);
+ }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('starting an already complete recovery clears the guard and notifies on return',async t=>{
+ const f=await fundedRecoveryFixture(),owner=await lightningOwner(f.base),notices:boolean[]=[];
+ try{
+  const prepared=await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
+  await f.journal.saveReceiveState(owner,'onchain-recovery','active-exit',{[f.outpoint]:{...prepared,state:'complete'}});
+  t.mock.method(f.wallet,'changed',()=>{notices.push(f.service.recoveryRunning());});
+  await f.service.startRecovery(f.outpoint);
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.deepEqual(notices,[true,false]);
+  assert.deepEqual(f.sent,[]);
+  assert.equal(f.live.has(`shielded-lightning-${owner}-onchain-exit`),false);
+ }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('a duplicate recovery start preserves the first start guard',async t=>{
+ const f=await fundedRecoveryFixture(),owner=await lightningOwner(f.base);
+ let enter!:()=>void,release!:()=>void,started:Promise<void>|undefined;
+ const reading=new Promise<void>(r=>{enter=r;}),barrier=new Promise<void>(r=>{release=r;});
+ try{
+  t.mock.method(f.journal,'getReceiveState',async()=>{enter();await barrier;throw new Error('Recovery journal unavailable');});
+  started=f.service.startRecovery(f.outpoint);await Promise.race([reading,started]);
+  await assert.rejects(f.service.startRecovery(f.outpoint),/already running/);
+  assert.equal(f.service.recoveryRunning(),true);
+  release();await assert.rejects(started,/Recovery journal unavailable/);
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.equal(f.live.has(`shielded-lightning-${owner}-onchain-exit`),false);
+ }finally{release();await started?.catch(()=>{});await f.service[Symbol.asyncDispose]();}
 });
 
 test('stale quotes and preparation over the quoted budget are refused before any funds move',async t=>{
@@ -673,6 +785,45 @@ test('a conclusively dropped payout shielding attempt retries under a new id wit
   await service.registerPayouts([payout]);await flushTasks();
   assert.equal(attemptIds.length,2);assert.notEqual(attemptIds[0],attemptIds[1]);assert.deepEqual(references,[`${coin.txid}:0`,`${coin.txid}:0`]);
   assert.deepEqual((await journal.list(owner,pool)).map(record=>record.state),['dropped','included']);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('payout shielding waits quietly for its lock and reports other task failures',async t=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});
+  const payout=(await journal.payouts(await lightningOwner(f.base),pool))[0]!,coin=payoutCoin(payout.script,1000);
+  f.base.getVtxos=async()=>[coin] as never;
+  const failure=new Error('Payout shield failed'),shield=t.mock.method(f.wallet,'shieldLightning',async()=>{throw failure;});
+  const release=await f.acquireSession(recoveryLock(await lightningOwner(f.base),`${coin.txid}:${coin.vout}`));
+  try{
+   await service.registerPayouts([payout]);await flushTasks();
+   assert.deepEqual(errors,[],'another holder shielding the payout does not report a Lightning error');
+   assert.equal(shield.mock.callCount(),0);
+  }finally{await release();}
+  await service.registerPayouts([payout]);await flushTasks();
+  assert.equal(shield.mock.callCount(),1,'the next scan retries after the holder releases the lock');
+  assert.deepEqual(errors,[failure],'an unrelated failure in the shielding task still reaches onError');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('payout shielding reports a failed lock acquisition and leaves the payout untouched',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ const ownerKey=await lightningOwner(f.base),coin={txid:'ab'.repeat(32),vout:0,value:1000};
+ const lock=recoveryLock(ownerKey,`${coin.txid}:${coin.vout}`),failure=new Error('Payout lock unavailable');
+ const acquireSession=async(name:string)=>{
+  if(name===lock)throw failure;
+  return f.acquireSession(name);
+ };
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});
+  const payout=(await journal.payouts(ownerKey,pool))[0]!;
+  f.base.getVtxos=async()=>[{...coin,script:payout.script}] as never;
+  await service.registerPayouts([payout]);await flushTasks();
+  assert.deepEqual(errors,[failure],'the payout lock error reaches onError');
+  assert.equal(f.shielded.length,0,'shielding waits until the payout lock can be acquired');
  }finally{await service[Symbol.asyncDispose]();}
 });
 
