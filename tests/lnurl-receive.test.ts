@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import {setImmediate as flush} from 'node:timers/promises';
 import {MnemonicIdentity,SingleKey,type CreateContractParams,type Wallet} from '@arkade-os/sdk';
 import {bech32m,hex} from '@scure/base';
@@ -262,11 +262,24 @@ test('a slow Lightning handoff cannot hold the unified address behind swap start
  }
 });
 
-test('a payout watch that fails after startup reports separately and retries without replacing the address',async()=>{
- const f=setup();let release!:()=>void,attempts=0,ready=0;const failure=new Error('late payout watch failed'),reported:{error:unknown;revision:number}[]=[];
- const held=new Promise<void>(resolve=>{release=resolve;});
- const service=createLnurlReceive({...f.config,watchStartupGraceMs:20,onPayouts:async()=>{if(++attempts===1){await held;throw failure;}},onPayoutError:(error,revision)=>reported.push({error,revision}),onPayoutReady:()=>ready++});
- const receiver=await service.ensureUnified();
+const payoutGraceMs=20;
+async function finishWhilePayoutWatchIsHeld<T>(t:TestContext,run:()=>Promise<T>,entered:Promise<void>){
+ t.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const work=run();
+  await Promise.race([entered,work.then(()=>assert.fail('receive completed before the payout watch started'))]);
+  t.mock.timers.tick(payoutGraceMs);
+  // flush() is one setImmediate, so after the grace tick the receive must settle on microtasks alone.
+  return await Promise.race([work,flush().then(()=>assert.fail('receive did not finish while the payout watch was pending'))]);
+ }finally{t.mock.timers.reset();}
+}
+
+test('a payout watch that fails after startup reports separately and retries without replacing the address',{timeout:30_000},async t=>{
+ const f=setup();let release!:()=>void,started!:()=>void,attempts=0,ready=0;const failure=new Error('late payout watch failed'),reported:{error:unknown;revision:number}[]=[];
+ const held=new Promise<void>(resolve=>{release=resolve;}),entered=new Promise<void>(resolve=>{started=resolve;});
+ const service=createLnurlReceive({...f.config,watchStartupGraceMs:payoutGraceMs,onPayouts:async()=>{if(++attempts===1){started();await held;throw failure;}},onPayoutError:(error,revision)=>reported.push({error,revision}),onPayoutReady:()=>ready++});
+ t.after(async()=>{release();await service.dispose();});
+ const receiver=await finishWhilePayoutWatchIsHeld(t,()=>service.ensureUnified(),entered);
  assert.equal(receiver.lnurl,sessionLnurl);assert.equal(f.bound().length,1);
  f.funded.add(at(0).script);await service.check();
  assert.deepEqual([attempts,ready],[2,0]);
@@ -276,15 +289,14 @@ test('a payout watch that fails after startup reports separately and retries wit
  await service.check();
  assert.deepEqual([attempts,ready],[3,1]);
  await service.check();assert.equal(attempts,3);
- await service.dispose();
 });
 
-test('a successful newer subset watch leaves an older failed payout eligible and keeps receive unhealthy',async()=>{
+test('a successful newer subset watch leaves an older failed payout eligible and keeps receive unhealthy',{timeout:30_000},async t=>{
  const f=setup(),failure=new Error('older payout watch failed'),ready:number[]=[],reported:number[]=[];
  let releaseFirst!:()=>void,enteredFirst!:()=>void,attempts=0;
  const firstEntered=new Promise<void>(resolve=>{enteredFirst=resolve;}),
   firstHeld=new Promise<void>(resolve=>{releaseFirst=resolve;});
- const service=createLnurlReceive({...f.config,watchStartupGraceMs:20,
+ const service=createLnurlReceive({...f.config,watchStartupGraceMs:payoutGraceMs,
   onPayouts:async()=>{
    attempts++;
    if(attempts===1){enteredFirst();await firstHeld;throw failure;}
@@ -292,9 +304,8 @@ test('a successful newer subset watch leaves an older failed payout eligible and
   onPayoutError:(_error,revision)=>reported.push(revision),
   onPayoutReady:revision=>ready.push(revision),
  });
- const activation=service.ensureUnified();
- await firstEntered;
- await activation;
+ t.after(async()=>{releaseFirst();await service.dispose();});
+ await finishWhilePayoutWatchIsHeld(t,()=>service.ensureUnified(),firstEntered);
  f.funded.add(at(0).script);
  await service.check();
  assert.equal(attempts,2);
@@ -305,15 +316,14 @@ test('a successful newer subset watch leaves an older failed payout eligible and
  await service.check();
  assert.equal(attempts,3,'the failed payout is retried');
  assert.deepEqual(ready,[2],'receive becomes healthy only after the full payout set is covered');
- await service.dispose();
 });
 
-test('full coverage emits a fresh health revision after an older watch completes late',async()=>{
+test('full coverage emits a fresh health revision after an older watch completes late',{timeout:30_000},async t=>{
  const f=setup(),failure=new Error('newer payout watch failed'),ready:number[]=[],reported:number[]=[];
  let releaseOlder!:()=>void,enteredOlder!:()=>void,releaseNewer!:()=>void,enteredNewer!:()=>void,attempts=0;
  const olderEntered=new Promise<void>(resolve=>{enteredOlder=resolve;}),olderHeld=new Promise<void>(resolve=>{releaseOlder=resolve;}),
   newerEntered=new Promise<void>(resolve=>{enteredNewer=resolve;}),newerHeld=new Promise<void>(resolve=>{releaseNewer=resolve;});
- const service=createLnurlReceive({...f.config,watchStartupGraceMs:20,
+ const service=createLnurlReceive({...f.config,watchStartupGraceMs:payoutGraceMs,
   onPayouts:async()=>{
    attempts++;
    if(attempts===1){enteredOlder();await olderHeld;}
@@ -322,12 +332,10 @@ test('full coverage emits a fresh health revision after an older watch completes
   onPayoutError:(_error,revision)=>reported.push(revision),
   onPayoutReady:revision=>ready.push(revision),
  });
- const activation=service.ensureUnified();
- await olderEntered;
- await activation;
+ t.after(async()=>{releaseOlder();releaseNewer();await service.dispose();});
+ await finishWhilePayoutWatchIsHeld(t,()=>service.ensureUnified(),olderEntered);
  f.funded.add(at(0).script);
- await service.check();
- await newerEntered;
+ await finishWhilePayoutWatchIsHeld(t,()=>service.check(),newerEntered);
  releaseNewer();
  for(let i=0;i<20&&!reported.length;i++)await new Promise(resolve=>setTimeout(resolve,10));
  assert.deepEqual(reported,[1]);
@@ -337,7 +345,6 @@ test('full coverage emits a fresh health revision after an older watch completes
  releaseOlder();
  for(let i=0;i<20&&!ready.length;i++)await new Promise(resolve=>setTimeout(resolve,10));
  assert.deepEqual(ready,[2],'the late older completion advances health past the newer error');
- await service.dispose();
 });
 
 test('a fresh journal recovers funded session payouts before binding a unified receiver',async()=>{

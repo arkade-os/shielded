@@ -20,6 +20,12 @@ const timers=()=>process.getActiveResourcesInfo().filter(type=>type==='Timeout')
 // The bus delivers on zero-delay timers; firing them in place keeps a relay hop from costing mocked time, so only the waits move the clock.
 const flush=async(t:TestContext)=>{for(let i=0;i<8;i++){t.mock.timers.tick(0);await settle();}};
 const advance=async(t:TestContext,ms:number)=>{await flush(t);for(let at=0;at<ms;at+=1000){t.mock.timers.tick(1000);await flush(t);}};
+const untilClock=(t:TestContext,ok:()=>boolean)=>until(()=>{t.mock.timers.tick(0);return ok();});
+const finish=async<T>(t:TestContext,pending:Promise<T>)=>{
+ let done=false;const mark=()=>{done=true;};
+ void pending.then(mark,mark);
+ await untilClock(t,()=>done);return pending;
+};
 const FORBIDDEN=['accept-charset','accept-encoding','access-control-request-headers','access-control-request-method','connection','content-length','cookie','cookie2','date','dnt','expect','host','keep-alive','origin','referer','set-cookie','te','trailer','transfer-encoding','upgrade','via'];
 
 type Rig={relays?:string[];reply?:()=>Response|Promise<Response>;gateway?:Partial<Parameters<typeof createOhttpGateway>[0]>;open?:OhttpOpen}&Pick<Parameters<typeof createSealedFetch>[0],'pick'|'timeoutMs'|'getTimeoutMs'|'attempts'|'random'|'authorized'>;
@@ -58,13 +64,14 @@ test('Authorization leaves the client only inside a request to a URL it is autho
 });
 
 test('a large answer is reassembled, from chunks in any order, past a chunk another key signed',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
  const body=new Uint8Array(100<<10).map((_,i)=>i%251),{held,release}=holding(()=>new Response(body)),g=await rig(t,{relays:[A],reply:()=>held});
- const pending=g.fetch(ARK);await until(()=>g.calls.length===1);
- g.bus.relay(A).deliver=false;release();await until(()=>g.answers().length===4);
+ const pending=g.fetch(ARK);await untilClock(t,()=>g.calls.length===1);
+ g.bus.relay(A).deliver=false;release();await untilClock(t,()=>g.answers().length===4);
  const forged=finalizeEvent({kind:NOSTR_ANSWER_KIND,tags:[['x',g.address()],['chunk','0','1']],content:base64.encode(new Uint8Array(64)),created_at:0},generateSecretKey());
  Object.assign(g.bus.relay(A),{deliver:true,unfiltered:true});
  for(const event of [forged,...g.answers().reverse()])await Promise.all(g.bus.pool.publish([A],event));
- const got=Buffer.from(await (await pending).arrayBuffer());assert.ok(got.equals(body),`${got.length} bytes came back, not the ${body.length} sent`);
+ const got=Buffer.from(await (await finish(t,pending)).arrayBuffer());assert.ok(got.equals(body),`${got.length} bytes came back, not the ${body.length} sent`);
 });
 
 test('a status event delays the retry',async t=>{
@@ -83,26 +90,34 @@ test('a status event delays the retry',async t=>{
 });
 
 test('a POST shed on two attempts within 30 s hears both statuses and runs on its third',async t=>{
- const real=Date.now,shift=(45_000-real()%30_000)%30_000;t.mock.method(Date,'now',()=>real()+shift); // starts a 30 s rounding window, so both statuses fall in one
+ t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:Math.floor(Date.now()/30_000)*30_000+15_000});
  let replies=0;const {held,release}=holding(),g=await rig(t,{pick:1,timeoutMs:5000,gateway:{maxInFlight:1},reply:()=>++replies===1?held:Response.json({ok:true})});
- const first=g.fetch(ARK);await until(()=>g.calls.length===1);
- const spend=g.fetch('/api/rollup/spends',SPEND);await until(()=>g.statuses().length===2);release();
- assert.equal((await spend).status,200);assert.deepEqual(g.sentTo(),[[A],[A],[B],[A]]);
+ const first=g.fetch(ARK);await untilClock(t,()=>g.calls.length===1);
+ const spend=g.fetch('/api/rollup/spends',SPEND);await untilClock(t,()=>g.statuses().length===1);
+ await advance(t,1000);await untilClock(t,()=>g.statuses().length===2);
+ release();await finish(t,first);await advance(t,1000);
+ assert.equal((await finish(t,spend)).status,200);assert.deepEqual(g.sentTo(),[[A],[A],[B],[A]]);
  assert.equal(g.calls.filter(call=>call.url===LOOPBACK+'/api/rollup/spends').length,1);assert.equal((await first).status,200);
 });
 
 test('a GET whose relay never delivers is retried on another relay',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
  const g=await rig(t,{pick:1,getTimeoutMs:400});g.bus.relay(A).deliver=false;
- assert.equal((await g.fetch(ARK)).status,200);
+ const pending=g.fetch(ARK);await untilClock(t,()=>g.requests().length===1);
+ t.mock.timers.tick(400);assert.equal((await finish(t,pending)).status,200);
  assert.deepEqual(g.sentTo(),[[A],[B]]);assert.equal(g.requests().length,2);
  assert.notEqual(g.sent()[0]!.content,g.sent()[1]!.content,'each GET attempt is sealed afresh');
 });
 
 test('a late answer to an earlier attempt counts',async t=>{
- // Through A the request and its answer each wait 150 ms, so the answer lands near 300 ms; five attempts keep the fetch open to 500 ms.
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
  let replies=0;const g=await rig(t,{pick:1,getTimeoutMs:100,attempts:5,reply:()=>Response.json({reply:++replies})});
  g.bus.relay(A).delayMs=150;g.bus.relay(B).deliver=false;
- assert.deepEqual(await (await g.fetch(ARK)).json(),{reply:1},'the first attempt\'s answer, the first the gateway gave');
+ const pending=g.fetch(ARK);await untilClock(t,()=>g.requests().length===1);
+ t.mock.timers.tick(100);await untilClock(t,()=>g.requests().length===2);
+ t.mock.timers.tick(50);await untilClock(t,()=>g.answers().length===1);
+ t.mock.timers.tick(150);
+ assert.deepEqual(await (await finish(t,pending)).json(),{reply:1},'the first attempt\'s answer, the first the gateway gave');
  assert.deepEqual(g.sentTo().slice(0,2),[[A],[B]]);
 });
 
@@ -168,12 +183,14 @@ test('a round whose OK is still out when another relay brings the answer hedges 
 });
 
 test('a round whose OK is still out when a status ends its attempt hedges nothing',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:Date.now()});
  let replies=0;const upstream=holding(),gate=holding(),g=await rig(t,{relays:[A,B,C],pick:1,gateway:{maxInFlight:1},reply:()=>++replies===1?upstream.held:Response.json({ok:true})});
- const first=g.fetch(ARK);await until(()=>g.calls.length===1);
+ const first=g.fetch(ARK);await untilClock(t,()=>g.calls.length===1);
  Object.assign(g.bus.relay(A),{timesOut:true,okGate:gate.held});
- const second=g.fetch(ARK);await until(()=>g.statuses().length===1);await sleep(10);gate.release();await settle();
+ const second=g.fetch(ARK);await untilClock(t,()=>g.statuses().length===1);await flush(t);gate.release();await settle();
  assert.deepEqual(g.sentTo(),[[A],[A]],'A\'s late timeout came in the back-off and hedged nothing');
- upstream.release();assert.equal((await second).status,200);assert.deepEqual(g.sentTo(),[[A],[A],[B]]);assert.equal((await first).status,200);
+ upstream.release();await finish(t,first);await advance(t,1000);
+ assert.equal((await finish(t,second)).status,200);assert.deepEqual(g.sentTo(),[[A],[A],[B]]);assert.equal((await first).status,200);
 });
 
 test('attempts run out as unavailable',async t=>{
@@ -183,42 +200,52 @@ test('attempts run out as unavailable',async t=>{
 });
 
 test('a status event cannot hold the client past its attempt deadline',{timeout:10_000},async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:Date.now()});
  let replies=0;const g=await rig(t,{relays:[A],getTimeoutMs:200,reply:()=>++replies===1?new Promise<Response>(()=>{}):Response.json({ok:true})});
- const started=performance.now(),pending=g.fetch(ARK);await until(()=>g.calls.length===1);
+ const started=Date.now(),pending=g.fetch(ARK);await untilClock(t,()=>g.calls.length===1);
  await Promise.all(g.bus.pool.publish([A],statusEvent(503,3600,g.address(),g.sent()[0]!.id,g.key.nostrSecret,Date.now())));
- assert.equal((await pending).status,200);assert.ok(performance.now()-started<2000,'the hour the status asked for was cut to the deadline');
+ await flush(t);t.mock.timers.tick(200);
+ assert.equal((await finish(t,pending)).status,200);assert.ok(Date.now()-started<2000,'the hour the status asked for was cut to the deadline');
 });
 
 test('a stored status from an earlier attempt does not end a later one',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:Date.now()});
  let replies=0;const {held,release}=holding(),g=await rig(t,{relays:[A],pick:1,attempts:2,gateway:{maxInFlight:1},reply:()=>++replies===1?held:Response.json({ok:true})});
  g.bus.relay(A).stores=true;
- const first=g.fetch(ARK);await until(()=>g.calls.length===1);
- const spend=g.fetch('/api/rollup/spends',SPEND);await until(()=>g.statuses().length===1);release();
- assert.equal((await spend).status,200,'the status A replayed to the second, last attempt did not end it');
+ const first=g.fetch(ARK);await untilClock(t,()=>g.calls.length===1);
+ const spend=g.fetch('/api/rollup/spends',SPEND);await untilClock(t,()=>g.statuses().length===1);release();
+ await finish(t,first);await advance(t,1000);
+ assert.equal((await finish(t,spend)).status,200,'the status A replayed to the second, last attempt did not end it');
  assert.equal(g.calls.filter(call=>call.url===LOOPBACK+'/api/rollup/spends').length,1);assert.equal((await first).status,200);
 });
 
 test('a status for an earlier GET attempt does not end the current attempt',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
  const {held,release}=holding(),g=await rig(t,{pick:1,getTimeoutMs:500,attempts:2,reply:()=>held});g.bus.relay(A).deliver=false;
- const pending=g.fetch(ARK);await until(()=>g.calls.length===1);
- g.bus.relay(A).deliver=true;await Promise.all(g.bus.pool.publish([A],statusEvent(503,1,g.address(),g.sent()[0]!.id,g.key.nostrSecret,Date.now())));await sleep(20);release();
- assert.equal((await pending).status,200,'the second, last attempt kept waiting for its own answer');assert.deepEqual(g.sentTo().slice(0,2),[[A],[B]]);
+ const pending=g.fetch(ARK);await untilClock(t,()=>g.requests().length===1);
+ t.mock.timers.tick(500);await untilClock(t,()=>g.calls.length===1);
+ g.bus.relay(A).deliver=true;await Promise.all(g.bus.pool.publish([A],statusEvent(503,1,g.address(),g.sent()[0]!.id,g.key.nostrSecret,Date.now())));await flush(t);release();
+ assert.equal((await finish(t,pending)).status,200,'the second, last attempt kept waiting for its own answer');assert.deepEqual(g.sentTo().slice(0,2),[[A],[B]]);
 });
 
 test('a late status for an earlier copy of a POST does not end a later attempt',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:Date.now()});
  let replies=0;const slot=holding(),spent=holding(),g=await rig(t,{pick:1,attempts:2,gateway:{maxInFlight:1},reply:()=>++replies===1?slot.held:spent.held});
- const first=g.fetch(ARK);await until(()=>g.calls.length===1);
- const spend=g.fetch('/api/rollup/spends',SPEND);await until(()=>g.statuses().length===1);slot.release();await until(()=>g.calls.length===2);
+ const first=g.fetch(ARK);await untilClock(t,()=>g.calls.length===1);
+ const spend=g.fetch('/api/rollup/spends',SPEND);await untilClock(t,()=>g.statuses().length===1);slot.release();
+ await finish(t,first);await advance(t,1000);await untilClock(t,()=>g.calls.length===2);
  const [,shed]=g.sent(),late=finalizeEvent({kind:NOSTR_ANSWER_KIND,tags:[['x',addressOf(readRequest(shed!,g.key.nostrPublic)!)],['e',shed!.id],['status','503'],['retry-after','1']],content:'',created_at:g.statuses()[0]!.created_at+1},g.key.nostrSecret);
- await Promise.all(g.bus.pool.publish([B],late));await sleep(20);spent.release();
- assert.equal((await spend).status,200,'the second, last attempt kept waiting for its own answer');
+ await Promise.all(g.bus.pool.publish([B],late));await flush(t);spent.release();
+ assert.equal((await finish(t,spend)).status,200,'the second, last attempt kept waiting for its own answer');
  assert.deepEqual([g.sentTo().slice(0,3),g.calls.length,(await first).status],[[[A],[A],[B]],2,200]);
 });
 
 test('a status, then the complete answer, resolves with the answer',async t=>{
- const {held,release}=holding(),g=await rig(t,{pick:1,reply:()=>held}),pending=g.fetch(ARK);await until(()=>g.calls.length===1);
- await Promise.all(g.bus.pool.publish([A],statusEvent(503,1,g.address(),g.sent()[0]!.id,g.key.nostrSecret,Date.now())));release();
- assert.equal((await pending).status,200);assert.equal(g.requests().length,1,'nothing more went out');
+ t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:Date.now()});
+ const {held,release}=holding(),g=await rig(t,{pick:1,reply:()=>held});
+ const pending=g.fetch(ARK);await untilClock(t,()=>g.calls.length===1);
+ await Promise.all(g.bus.pool.publish([A],statusEvent(503,1,g.address(),g.sent()[0]!.id,g.key.nostrSecret,Date.now())));await flush(t);release();
+ assert.equal((await finish(t,pending)).status,200);assert.equal(g.requests().length,1,'nothing more went out');
 });
 
 test('a relay\'s OK with no message, or with any JSON for one, has taken the event, and nothing throws',async t=>{
@@ -236,12 +263,13 @@ test('a request too large for one event is refused before publishing',async t=>{
 });
 
 test('close() refuses new fetches and stops one in flight before its next attempt goes out',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
  const g=await rig(t,{pick:1,getTimeoutMs:100});g.bus.relay(A).deliver=false;
- const pending=g.fetch(ARK);await until(()=>g.sentTo().length===1);
+ const pending=g.fetch(ARK);await untilClock(t,()=>g.sentTo().length===1);
  g.fetch.close();assert.equal(g.bus.openSubscriptions(),0,'the pool is destroyed');
  let refused=false;const late=g.fetch(ARK).catch(error=>{refused=true;throw error;});await null;
  assert.ok(refused,'a fetch after close() is refused at once, before it seals');
- await assert.rejects(late,failsWith('unavailable'));await assert.rejects(pending,failsWith('unavailable'));
+ await assert.rejects(late,failsWith('unavailable'));t.mock.timers.tick(100);await assert.rejects(pending,failsWith('unavailable'));
  assert.deepEqual(g.sentTo(),[[A]],'nothing went out after close()');
 });
 
@@ -267,8 +295,9 @@ test('a sealed fetch with no relay, a relay that is not a ws:// or wss:// URL, o
 });
 
 test('abort closes the attempt',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
  const {held,release}=holding(),g=await rig(t,{reply:()=>held}),before=g.bus.openSubscriptions(),reason=new Error('stopped');
- const waiting=new AbortController(),pending=g.fetch(ARK,{signal:waiting.signal});await until(()=>g.calls.length===1);
+ const waiting=new AbortController(),pending=g.fetch(ARK,{signal:waiting.signal});await untilClock(t,()=>g.calls.length===1);
  assert.ok(g.bus.openSubscriptions()>before);
  waiting.abort(reason);await assert.rejects(pending,error=>error===reason);
  assert.equal(g.bus.openSubscriptions(),before,'only the gateway\'s own subscriptions are left');
