@@ -446,6 +446,20 @@ test('the note summary reads the notes a payment may choose now apart from held 
  }finally{await wallet.dispose();}
 });
 
+test('the note summary\'s all view leaves out a slow-path note, as a payment cannot choose it either',async()=>{
+ const fake=epochPool(hash,4),{keys,self}=shieldedKeysOf(hash,'11'.repeat(32)),repository=new InMemoryShieldedNoteRepository(),saved=EpochAccount.owning(hash,keys,{epochLen:4});
+ fake.land('spend',[await fake.deposit(self,900n)]);
+ while(fake.state.batchCount<8)fake.land();
+ fake.land('spend',await Promise.all([100n,200n].map(amount=>fake.deposit(self,amount))));
+ await epochCatchUp(saved,fake.api);
+ await repository.saveAccount(TOKEN,{v:2,token:TOKEN,account:saved.snapshot(),sent:{},listings:[],links:[]});
+ const wallet=await open({repository,fetcher:fetcherOf(fake.api)});
+ try{
+  clearTimeout((wallet as any).timer);
+  assert.deepEqual([wallet.account.notes().map(n=>n.amount).sort(),wallet.noteSummary().all],[[100n,200n,900n],{count:2,largest:200n,topThree:300n,total:300n}]);
+ }finally{await wallet.dispose();}
+});
+
 test('once the pool answers, an offline wallet whose saved previous-epoch root drifted reports it and is not adopted',async()=>{
  const {wallet,pool}=await offlineWallet(true);
  try{

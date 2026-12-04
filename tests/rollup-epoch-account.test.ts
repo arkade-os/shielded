@@ -342,6 +342,13 @@ test('joining the largest takes the two largest usable notes, past held and slow
  assert.equal(await joined(held(400n, 300n, 200n)), undefined, 'one usable note');
 });
 
+test('joining the largest on an asset field takes that asset\'s two largest notes, not bitcoin\'s', async () => {
+ const pool = epochPool(hash, 4), account = alice(4);
+ pool.land('spend', [...await Promise.all([900n, 800n].map(amount => pool.deposit(aliceTo, amount))), ...await Promise.all([10n, 60n, 40n].map(deposit => pool.transfer({ ask: 0n, nk: 0n, self: aliceTo, request: { asset: 7n, deposit } })))]);
+ await replay(account, pool.api);
+ assert.deepEqual((await account.joinLargest(aliceTo, 7n, new Set()))?.inputs.map(n => [n.asset, n.amount]), [[7n, 60n], [7n, 40n]]);
+});
+
 for (const [name, shift] of [['asset', { asset: 2n * ROLLUP_FIELD, rho: 0n }], ['rho', { asset: 0n, rho: ROLLUP_FIELD }]] as const) test(`a note's ${name} is read in canonical form, so the note counts and spends`, async () => {
  const pool = epochPool(hash, 4), account = alice(4), honest = await pool.deposit(aliceTo, 1000n);
  const [note, change] = await openRollupNotes(honest.ciphertext!, aliceKeys.viewSecret);
