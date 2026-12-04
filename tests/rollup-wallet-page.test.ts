@@ -226,7 +226,7 @@ const walletPage=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.m
 
 test('ReceivePortal gets the description decided by the wallet invoice description rule',()=>{
  const wallet=walletPage();
-  assert.ok(/const receiveDescription=[^\r\n]*:!receiveStatus\.showDescription\|\|!showReceiveDescription\(receivePayload,shownInvoice\?\.outcome\)\?undefined:/.test(wallet),'both the code status and invoice outcome control receiveDescription');
+ assert.ok(/const receiveDescription=[^\r\n]*:!receiveStatus\.showDescription\|\|!showReceiveDescription\(receivePayload,shownInvoice\?\.outcome\)\?undefined:/.test(wallet),'both the code status and invoice outcome control receiveDescription');
  assert.ok(/<ReceivePortal\b[^\r\n]*\bdescription=\{receiveDescription\}/.test(wallet),'ReceivePortal receives the computed description');
 });
 
@@ -255,9 +255,9 @@ for(const [clear,pattern] of [
 
 test('Lightning startup failure disarms both watchdogs and the queued restart',()=>{
  const wallet=walletPage();
-  assert.match(wallet,/const reportLightningStartError=\(error:unknown\)=>\{\s*if\(session\.active\(\)&&!restoring\.current&&mounted\.current\)\{\s*lightningStartupFailed=true;stopReceiveRestarts\(\);setLightningStartError\(errorText\(error\)\);/,'an active terminal failure stops the restart machinery before recording the error');
-  assert.match(wallet,/const stopReceiveRestarts=\(\)=>\{\s*stopReceiveWatchdogs\(\);if\(autoRestartTimer!==undefined\)clearTimeout\(autoRestartTimer\);autoRestartTimer=undefined;/,'stopping restarts also cancels the queued reload');
-  assert.ok(wallet.includes('stopReceiveWatchdogs=()=>{startupWatchdog.stop();activationWatchdog.stop();};'),'both watchdogs disarm');
+ assert.match(wallet,/const reportLightningStartError=\(error:unknown\)=>\{\s*if\(session\.active\(\)&&!restoring\.current&&mounted\.current\)\{\s*lightningStartupFailed=true;stopReceiveRestarts\(\);setLightningStartError\(errorText\(error\)\);/,'an active terminal failure stops the restart machinery before recording the error');
+ assert.match(wallet,/const stopReceiveRestarts=\(\)=>\{\s*stopReceiveWatchdogs\(\);if\(autoRestartTimer!==undefined\)clearTimeout\(autoRestartTimer\);autoRestartTimer=undefined;/,'stopping restarts also cancels the queued reload');
+ assert.ok(wallet.includes('stopReceiveWatchdogs=()=>{startupWatchdog.stop();activationWatchdog.stop();};'),'both watchdogs disarm');
  assert.ok(/handOver:[^\r\n]*,report:reportLightningStartError,/.test(wallet),'Lightning startup receives the startup callback');
 });
 
@@ -271,7 +271,7 @@ test('a terminal startup failure supersedes the queued restart label',()=>{
 
 test('Lightning runtime reports write only the notice and retain whether the session is busy',()=>{
  const wallet=walletPage();
-  assert.match(wallet,/const reportLightningNotice=\(error:unknown\)=>\{\s*if\(session\.active\(\)&&!restoring\.current&&mounted\.current\)\{\s*const notice=\{message:errorText\(error\),busy:error instanceof LightningSessionBusy\};\s*if\(notice\.busy&&lightningStartupFailed\)return;\s*setLightningNotice\(current=>notice\.busy&&current&&!current\.busy\?current:notice\);/,'contention retains an ordinary notice and is dropped after terminal startup failure');
+ assert.match(wallet,/const reportLightningNotice=\(error:unknown\)=>\{\s*if\(session\.active\(\)&&!restoring\.current&&mounted\.current\)\{\s*const notice=\{message:errorText\(error\),busy:error instanceof LightningSessionBusy\};\s*if\(notice\.busy&&lightningStartupFailed\)return;\s*setLightningNotice\(current=>notice\.busy&&current&&!current\.busy\?current:notice\);/,'contention retains an ordinary notice and is dropped after terminal startup failure');
  assert.ok(/createPrivateLightning\(\{[^\r\n]*,onError:reportLightningNotice,/.test(wallet),'the Lightning service receives the runtime callback');
 });
 
@@ -288,7 +288,7 @@ test('starting a wallet session clears all three Lightning states',()=>{
 
 test('Receive gets the helper decisions for both code areas and all error controls',()=>{
  const wallet=walletPage(),portal=/<ReceivePortal\b[\s\S]*?<\/ReceivePortal>/.exec(wallet)?.[0]??'';
-  assert.ok(wallet.includes('const receiveStatus=showReceiveStatus(receivePayload,{receiverError:!!receiverError,lightningStartError:!!lightningStartError,unifiedStalled,unifiedAddress:!!unifiedAddress,swaps:!!wallet?.swaps,startupError:!!startupError});'),'the helper receives the active payload, Receive errors, and wallet readiness');
+ assert.ok(wallet.includes('const receiveStatus=showReceiveStatus(receivePayload,{receiverError:!!receiverError,lightningStartError:!!lightningStartError,unifiedStalled,unifiedAddress:!!unifiedAddress,swaps:!!wallet?.swaps,startupError:!!startupError});'),'the helper receives the active payload, Receive errors, and wallet readiness');
  assert.ok(/const receiveAction=!receiveBlocked&&receiveStatus\.showRestart\?/.test(wallet),'the helper controls the Restart action');
  assert.ok(/:receivePayload==='invoice'\?receiveStatus\.invoiceStartupStatus\?\?/.test(wallet),'the helper controls the invoice startup line');
  assert.ok(/:receiveStatus\.addressUnavailable\?'Unified address unavailable':/.test(wallet),'the helper controls the unavailable address line');
@@ -313,13 +313,18 @@ test('only an ordinary Lightning notice offers Reload',()=>{
 
 test('Lightning recovery actions share the reload guard on click and while displayed',()=>{
  const wallet=walletPage();
-  assert.ok(wallet.includes('const lightningReloadDisabled=(target=wallet)=>busyRef.current||handleBusy.current||actions.current!.busy||invoiceBusyRef.current||lnBusyRef.current||target?.swaps?.recoveryRunning()===true;'),'reload reads live wallet, invoice, receiver and recovery work');
-  assert.match(wallet,/invoiceBusyRef\.current=true;setInvoiceBusy\(true\);[\s\S]*?finally\{if\(mounted\.current\)\{invoiceBusyRef\.current=false;setInvoiceBusy\(false\);\}\}/);
-  assert.match(wallet,/lnBusyRef\.current=true;setLnBusy\(true\);[\s\S]*?finally\{if\(mounted\.current&&lnurlRef\.current===service\)\{lnBusyRef\.current=false;setLnBusy\(false\);\}\}/);
+ assert.ok(wallet.includes('const lightningReloadDisabled=(target=wallet)=>busyRef.current||handleBusy.current||actions.current!.busy||invoiceBusyRef.current||lnBusyRef.current||target?.swaps?.recoveryRunning()===true;'),'reload reads live wallet, invoice, receiver and recovery work');
+ assert.match(wallet,/invoiceBusyRef\.current=true;setInvoiceBusy\(true\);[\s\S]*?finally\{if\(mounted\.current\)\{invoiceBusyRef\.current=false;setInvoiceBusy\(false\);\}\}/);
+ assert.match(wallet,/lnBusyRef\.current=true;setLnBusy\(true\);[\s\S]*?finally\{if\(mounted\.current&&lnurlRef\.current===service\)\{lnBusyRef\.current=false;setLnBusy\(false\);\}\}/);
  assert.ok(wallet.includes('const reloadLightning=()=>{if(!lightningReloadDisabled())reload();};'),'a press rechecks the guard before reloading');
  for(const button of ['Reload','Try again']){
   assert.ok(wallet.includes(`disabled={lightningReloadDisabled()} onClick={reloadLightning}>${button}</button>`),`${button} uses the guarded reload and disables while busy`);
  }
+});
+
+test('Restart private receive disables while a stalled restart would interrupt wallet work',()=>{
+ const action=walletPage().split('\n').find(line=>line.includes('const receiveAction='))??'';
+ assert.match(action,/disabled=\{[^}]*\|\|\(unifiedStalled&&lightningReloadDisabled\(\)\)\}/);
 });
 
 test('the queued receiver restart rechecks the stall and falls back while Lightning work is busy',()=>{

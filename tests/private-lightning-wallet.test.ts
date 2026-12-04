@@ -702,6 +702,25 @@ test('payout shielding waits quietly for its lock and reports other task failure
  }finally{await service[Symbol.asyncDispose]();}
 });
 
+test('payout shielding reports a failed lock acquisition and leaves the payout untouched',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ const ownerKey=await lightningOwner(f.base),coin={txid:'ab'.repeat(32),vout:0,value:1000};
+ const lock=recoveryLock(ownerKey,`${coin.txid}:${coin.vout}`),failure=new Error('Payout lock unavailable');
+ const acquireSession=async(name:string)=>{
+  if(name===lock)throw failure;
+  return f.acquireSession(name);
+ };
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});
+  const payout=(await journal.payouts(ownerKey,pool))[0]!;
+  f.base.getVtxos=async()=>[{...coin,script:payout.script}] as never;
+  await service.registerPayouts([payout]);await flushTasks();
+  assert.deepEqual(errors,[failure],'the payout lock error reaches onError');
+  assert.equal(f.shielded.length,0,'shielding waits until the payout lock can be acquired');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
 for(const state of ['prepared','included'] as const)test(`reload reuses the original ${state} shielding id and durable body without another POST`,async()=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),options={wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false};
  const first=await createPrivateLightning(options);await first.receive({via:'lightning',amount:1000n});await first[Symbol.asyncDispose]();
