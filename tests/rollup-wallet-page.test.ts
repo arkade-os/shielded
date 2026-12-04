@@ -7,8 +7,8 @@ import {marketOf,resolveRoute} from '@arkade-os/swap/advanced';
 import {base64,hex} from '@scure/base';
 import {rollupWitness} from '../src/rollup/covenant.ts';
 import {batchWitnessOutput,witnessOutput} from './fixtures/batch-witness.ts';
-import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue} from '../app/src/rollup-client.ts';
-import {batchStatements,bornAtFor,checkSigningRequest,depositFeeFor,pickNote,planFeeOf,poolApiOf,rollupApi,shieldableWithFee,shieldPlan,waitForSpend,type ArkCoin,type ShieldPlan,type SpendStatus} from '../src/shielded/pool.ts';
+import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitFor,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue,type SendKind} from '../app/src/rollup-client.ts';
+import {HELD_NOTES,UNCHECKED_NOTES,batchStatements,bornAtFor,checkSigningRequest,depositFeeFor,pickNote,planFeeOf,poolApiOf,rollupApi,shieldableWithFee,shieldPlan,waitForSpend,type ArkCoin,type ShieldPlan,type SpendStatus} from '../src/shielded/pool.ts';
 import type {OwnedNote} from '../packages/protocol/src/rollup/account.ts';
 import type {EpochHistoryEntry,EpochOwnedNote} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
@@ -206,6 +206,22 @@ test('the send limit formats asset decimals',()=>{
  assert.equal(sendLimitLine(1_250_000n,'USDT',false,6),'Up to 1.25 USDT available privately.');
  assert.equal(sendLimitLine(1_250_000n,'USDT',true,6),'You can send up to 1.25 USDT privately in one payment.');
  assert.equal(sendLimitLine(1_250_000n,'units',false),'Up to 1,250,000 units available privately.');
+});
+
+test('the send limit names the route\'s own limit, blocks Review only on the private route, and offers Combine only where joining two notes makes room',()=>{
+ const free={count:4,largest:400n,topThree:900n,total:1000n},held={count:5,largest:500n,topThree:1200n,total:1500n},few={count:2,largest:300n,topThree:500n,total:500n};
+ const limit=(kind:SendKind,amount?:bigint,o:Partial<Parameters<typeof sendLimitFor>[0]>={})=>{const {line,reviewable,combine}=sendLimitFor({kind,amount,free,all:free,unchecked:false,privateBrowser:false,unit:'sats',...o});return [line,reviewable,combine];};
+ const capped='You can send up to 900 sats privately in one payment.',lightning='Lightning pays from one note, fee included. Your largest note holds 400 sats.',upTo='Up to 500 sats available privately.';
+ assert.deepEqual([undefined,900n,901n,1000n,1001n].map(amount=>limit('private',amount)),[[capped,true,true],[capped,true,false],[capped,false,true],[capped,false,true],[capped,false,false]]);
+ assert.deepEqual([901n,1200n,1201n].map(amount=>limit('private',amount,{all:held})),[[HELD_NOTES,false,false],[HELD_NOTES,false,false],[capped,false,false]]);
+ assert.deepEqual([undefined,501n].map(amount=>limit('private',amount,{free:few,all:few})),[[upTo,true,false],[upTo,false,false]]);
+ assert.deepEqual([undefined,400n,401n,1000n,1001n].map(amount=>limit('invoice',amount)),[[lightning,true,false],[lightning,true,false],[lightning,true,true],[lightning,true,true],[lightning,true,false]]);
+ assert.deepEqual([401n,500n,501n].map(amount=>limit('invoice',amount,{all:held})),[[HELD_NOTES,true,false],[HELD_NOTES,true,false],[lightning,true,true]]);
+ assert.deepEqual(limit('bitcoin',401n),['A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 400 sats.',true,true]);
+ assert.deepEqual(limit('bitcoin',401n,{privateBrowser:true,unchecked:true}),['Private networking does not carry Bitcoin payments yet.',true,false]);
+ assert.deepEqual(limit('arkade',undefined,{unit:'USDT',decimals:2}),['An Arkade payment leaves the pool from one note. Your largest note holds 4 USDT.',true,false]);
+ assert.deepEqual([undefined,5000n].map(amount=>limit('other',amount)),[[capped,true,true],[capped,true,false]],'a Lightning address keeps today\'s line');
+ assert.deepEqual((['private','invoice','other'] as const).map(kind=>limit(kind,100n,{unchecked:true})),[[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,true,false],[UNCHECKED_NOTES,true,false]]);
 });
 
 test('only a capped limit explains the notes and offers Merge two notes, in its own row, which merges the selected asset\'s two smallest notes through the progress sheet',()=>{
