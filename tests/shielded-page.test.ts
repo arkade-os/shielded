@@ -900,6 +900,59 @@ test('an action the wallet announces while a user payment owns the sheet leaves 
 });
 
 const background=(title:string)=>{const gate=deferred<Error|undefined>();const handle=shieldedHandle({title,steps:['Prepare','Included'],railId:'shielded-deposit'},async()=>{const error=await gate.promise;if(error)throw error;return {};});return {handle,finish:(error?:Error)=>gate.resolve(error)};};
+test('an empty press leaves a running background action showing its progress',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',false);
+ assert.equal(await page.runPageAction(sheet,'Merge',async()=>undefined),false);
+ bg.finish();await bg.handle.settled();await flush();
+ assert.equal(states.at(-1).title,'Shielding 330 sats');
+ assert.equal(states.at(-1).done,true);
+});
+
+test('an empty press releases a wallet announcement in its finally',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats');
+ let busy=true;
+ assert.equal(await page.runPageAction(sheet,'Merge',async()=>{
+  sheet.announce(bg.handle,'Shielding 330 sats',busy);
+  assert.equal(states.length,0);
+  return undefined;
+ },{finished:()=>{busy=false;}}),false);
+ assert.equal(busy,false);
+ assert.equal(states.at(-1).title,'Shielding 330 sats');
+ bg.finish();await bg.handle.settled();
+});
+
+for(const kind of ['handle','throw'] as const){
+ test(`the user's ${kind} takes priority over an announcement during the press`,async()=>{
+  const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats'),own=background('Merge');
+  const pressing=page.runPageAction(sheet,'Merge',async()=>{
+   sheet.announce(bg.handle,'Shielding 330 sats',true);
+   if(kind==='throw')throw new Error('Merge failed');
+   return own.handle;
+  });
+  own.finish();assert.equal(await pressing,kind==='handle');
+  assert.equal(states.at(-1).title,'Merge');
+  assert.equal(states.at(-1).error,kind==='throw'?'Merge failed':undefined);
+  sheet.clear();assert.equal(states.at(-1).title,'Shielding 330 sats');
+  bg.finish();await bg.handle.settled();
+ });
+
+ test(`a ${kind} from an old session leaves the replacement sheet alone`,async()=>{
+  const states:any[]=[],sheet=pageSheet(s=>states.push(s)),old=background('Old merge'),replacement=background('New shielding'),start=deferred();
+  let failures=0;
+  const pressing=page.runPageAction(sheet,'Old merge',async()=>{
+   await start.promise;
+   if(kind==='throw')throw new Error('Old failure');
+   return old.handle;
+  },{failed:()=>{failures++;}});
+  sheet.stop();sheet.announce(replacement.handle,'New shielding',false);
+  start.resolve();old.finish();assert.equal(await pressing,false);
+  assert.equal(failures,0);
+  assert.ok(states.length>0&&states.every(state=>state.title==='New shielding'));
+  replacement.finish();await replacement.handle.settled();
+ });
+}
+
 const userPayment=async(sheet:ReturnType<typeof pageSheet>,outcome:'ok'|'fail')=>{
  const gate=deferred(),own=shieldedHandle({title:'Sending 500 sats',steps:['Prove','Sent'],railId:'shielded'},async()=>{await gate.promise;if(outcome==='fail')throw new Error('Something changed after you reviewed this payment. Review it again.');return {};});
  sheet.begin('Private payment');sheet.announce(own,'Sending 500 sats',true);const owner=sheet.watch(own,'Private payment');

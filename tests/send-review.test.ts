@@ -43,7 +43,7 @@ test('compose can never send: its only handlers ask for a review, edit fields, s
  assert.ok(form.startsWith('<form className="stock-send" onSubmit={e=>{e.preventDefault();getQuote();}}>'),'Enter and the primary button only ask for a quote');
  assert.doesNotMatch(form,/submit\(|quotes\.send|quote\.send/);
  const handlers=[...form.matchAll(/on(?:Click|Submit|Combine)=\{/g)].map(m=>{let depth=1,at=m.index+m[0].length;const from=at;while(depth)depth+=form[at]==='{'?1:form[at]==='}'?-1:0,at++;return form.slice(from,at-1);});
- const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>void run\(\(\)=>wallet!\.mergeLargest\(sendField\),'Merging two notes',undefined,\(\)=>false\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)$/];
+ const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>combineNotes\(\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)$/];
  for(const handler of handlers)assert.ok(allowed.some(rule=>rule.test(handler)),`unexpected handler in compose: ${handler}`);
  assert.equal(handlers.length,allowed.length,'every allowed handler is present once');
 });
@@ -206,7 +206,7 @@ test('a payment that changed after its review is refused before anything is sent
 
 test('the result shows only while Send stays open on this payment, and every way out leaves it',()=>{
  const wallet=page();
- assert.ok(wallet.includes('catch(error){owner.fail(error,outcomeUnknown(error,!!handle));failed?.(error);return false;}'),'the same failure the sheet shows, with the same verdict');
+ assert.match(wallet,/runPageAction\(sheetOwner,title,start,\{[\s\S]*?failed:error=>\{handleBusy.current=false;failed\?\.\(error\);\}/,'the helper sends the sheet failure to the panel callback');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
  assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
  assert.match(wallet,/let started=false,owns=false;const dest=to\.trim\(\);void run\(/);
@@ -436,7 +436,7 @@ test('a settling payment takes the Send panel only while Send shows, it still ow
  assert.ok(submit.includes('error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}'),'the failure goes through it');
  assert.ok(submit.includes(',()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'the success is decided through it at settle, and the callback refuses the amount reset exactly when the draft changed');
  assert.ok(wallet.includes('draft.current={to,amount,assetId,withSats};'),'written during render, like sendShown');
- assert.ok(wallet.includes("await handle.settled({timeoutMs:30*60_000}).finally(()=>{handleBusy.current=false;});\r\n   const kept=settled?.()===false;\r\n   if(!kept&&mounted.current&&!restoring.current)setAmount('');".replace(/\r\n/g,wallet.includes('\r\n')?'\r\n':'\n')),'run calls back before its own amount reset, and clears only when the callback did not refuse');
+ assert.ok(wallet.includes("settled:()=>{handleBusy.current=false;const kept=settled?.()===false;if(!kept&&mounted.current&&!restoring.current)setAmount('');},"),'run calls back before its own amount reset, and clears only when the callback did not refuse');
  assert.ok(wallet.includes('settled?:()=>boolean|void'),'callers without a settle callback clear as today');
 });
 

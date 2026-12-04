@@ -243,7 +243,8 @@ test('the Send form takes its limit from the note summary and the destination\'s
  assert.ok(wallet.includes('const sendTo=sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),sendClass=sendKind(sendTo,!!assetId);'));
  assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass===\'invoice\'?invoiceSats(sendTo,sendSats):sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
  assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, as the limit does');
- assert.ok(wallet.includes("<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>void run(()=>wallet!.mergeLargest(sendField),'Merging two notes',undefined,()=>false)}/>"));
+ assert.ok(wallet.includes('<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()}/>'));
+ assert.match(wallet,/run\(\(\)=>wallet!\.mergeLargest\(sendField,[^\n]+,'Merging two notes',undefined,\(\)=>false\)/);
  assert.equal(wallet.match(/\|\|sendLimit\?\.reviewable===false\|\|/g)?.length,2,'Review and Send as a link');
  assert.doesNotMatch(wallet,/\.merge\(|sendCapped/);
  assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.');
@@ -260,6 +261,14 @@ test('the renew button hands the wallet\'s start signal to the renewal sheet, so
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.equal(wallet.match(/renewPageCoins\(/g)?.length,1,'one renewal call site');
  assert.match(wallet,/renewPageCoins\((\w+)=>wallet\.renew\(\1\),sheetOwner\)/,'the callback renewPageCoins gives is the one wallet.renew receives');
+});
+
+test('Shield again and Combine clear their answer on the next press and keep it beside its own control',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/setShieldNote\(undefined\);[\s\S]*?wallet!\.shield\(coins,reason=>\{if\(current\(\)\)setShieldNote\(\{place,reason\}\);\}\)/);
+ for(const [coins,place] of [['paidOut',"'btc'"],['a.coins','a.assetId']])assert.ok(wallet.includes(`shieldAgain(${coins},${place})`));
+ assert.match(wallet,/setCombineNote\(undefined\);[\s\S]*?wallet!\.mergeLargest\(sendField,reason=>\{if\(current\(\)\)setCombineNote\(\{asset:sendField,reason\}\);\}\)/);
+ assert.ok(wallet.includes('<WalletActionAnswer action="combine" reason={combineNote.reason}/>'));
 });
 
 const walletPage=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
@@ -665,9 +674,9 @@ test('amber mirrors the failed bar\'s rules, each right after its sibling',()=>{
 });
 
 test('the run hands the bar failedSend\'s own verdict',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('}catch(error){owner.fail(error,outcomeUnknown(error,!!handle));failed?.(error);return false;}'));
- assert.ok(wallet.includes('let owner=sheetOwner.begin(title),handle:PaymentHandle|undefined;'),'the handle outlives the try, so the catch knows whether the payment exists');
+ const page=readFileSync(new URL('../app/src/shielded-page.ts',import.meta.url),'utf8');
+ assert.match(page,/catch\(error\)\{\s+if\(live\(\)\)\{\s+\(owner\?\?sheet\.begin\(title\)\)\.fail\(error,outcomeUnknown\(error,!!handle\)\);\s+options\.failed\?\.\(error\);/);
+ assert.match(page,/let handle:PaymentHandle\|undefined[^;]*;\s+try\{\s+handle=await start\(\);/,'the catch knows whether the payment exists');
 });
 
 test('a scanned or pasted payment code becomes a destination, and a payment link\'s amount comes with it',()=>{

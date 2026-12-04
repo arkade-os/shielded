@@ -402,7 +402,7 @@ export type SheetState=StepState&{unknown?:boolean;retries?:boolean};
 export const AUTO_SHIELD_RAIL='shielded-deposit';
 export function pageSheet(render:(state:SheetState|undefined)=>void){
  type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown,unknown?:boolean,retries?:boolean)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
- let generation=0,active:Owner|undefined,state:SheetState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
+ let generation=0,session=0,active:Owner|undefined,state:SheetState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
  const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
  // Only the newest that has not succeeded: a running or failed one is watched (so announce's empty rejection handler is deliberate: a failure stays not-done).
  function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title,true);}
@@ -424,6 +424,7 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
  }
  const api={
   begin,
+  session(){const mine=session;return ()=>mine===session;},
   /** While a user action owns the sheet, a wallet-announced handle waits: run() watches it if it is its own, release() otherwise. */
   announce(next:PaymentHandle,title:string,userOwned:boolean){
    if(!userOwned){api.watch(next,title,true);return;}
@@ -446,9 +447,32 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
    return selected;
   },
   clear(){active?.dismiss();},
-  stop(){generation++;active?.attach(()=>{});active=undefined;state=undefined;deferred=[];},
+  stop(){generation++;session++;active?.attach(()=>{});active=undefined;state=undefined;deferred=[];},
  };
  return api;
+}
+
+export async function runPageAction(sheet:ReturnType<typeof pageSheet>,title:string,start:()=>Promise<PaymentHandle|undefined>,options:{live?:()=>boolean;settled?:()=>void;failed?:(error:unknown)=>void;finished?:()=>void}={}){
+ const current=sheet.session(),live=()=>current()&&(options.live?.()??true);
+ let handle:PaymentHandle|undefined,owner:ReturnType<typeof sheet.begin>|undefined;
+ try{
+  handle=await start();
+  if(!handle||!live())return false;
+  owner=sheet.watch(handle,title);
+  await handle.settled({timeoutMs:30*60_000});
+  if(!live())return false;
+  options.settled?.();
+  return true;
+ }catch(error){
+  if(live()){
+   (owner??sheet.begin(title)).fail(error,outcomeUnknown(error,!!handle));
+   options.failed?.(error);
+  }
+  return false;
+ }finally{
+  options.finished?.();
+  if(live())sheet.release();
+ }
 }
 
 type QuoteFunds={token?:string;notes:readonly {nullifier:bigint;asset:bigint;amount:bigint}[];inFlight:ReadonlySet<bigint>;unchecked?:boolean};
