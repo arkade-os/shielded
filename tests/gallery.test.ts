@@ -99,6 +99,12 @@ const EXPECTED:[string,...string[]][]=[
  ['status-activity-rows-long-amount','+1,234,567,890.12345678 LONGTICKER12 · Unverified','Arkade funding · Alexandra Konstantinopoulou-Vanderbilt'],
  ['status-activity-error','Activity couldn’t be loaded.'],
  ['status-renew-nothing','Nothing changed: none of your sats needed renewing.','Dismiss'],
+ ['status-expiry-expiring','12,000 sats expire in 2 hours.','Renew'],
+ ['status-expiry-past','508 sats expired.','Renew'],
+ ['status-expiry-swept','761 sats expired.','Renew'],
+ ['status-expiry-mixed','12,000 sats expire in 2 hours.','508 sats expired.','761 sats expired.','Renew'],
+ ['status-expiry-private','12,000 sats expire in 2 hours.','508 sats expired.','761 sats expired.','Renewing expiring sats needs private networking off.','How to turn it off'],
+ ['status-expiry-dust','1 sat expires in under a minute.','Renew'],
  ['status-lightning-notice','Lightning hit a problem.','Reload','Dismiss','DetailsA saved Lightning receipt is unavailable; it remains unchanged.'],
  ['status-lightning-busy','This Lightning payment is running in another tab. It continues there, and this tab takes it over if that tab closes.','Dismiss'],
  ['status-fee-accepted','New fee accepted. Shielding is no longer paused.'],
@@ -137,9 +143,9 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-unified-startup-failed','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Lightning couldn’t start.','Try again','DetailsLightning could not start: Failed to fetch'],
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
- ['receive-arkade-details','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
+ ['receive-arkade-details','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','508 sats expired.','761 sats expired.','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
  ['receive-arkade-expiring','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','Renew expiring sats'],
- ['receive-arkade-private','12,000 sats expire within 25 hours, so they can’t move into your private balance.Renewing expiring sats needs private networking off.How to turn it offTo renew them, turn private networking off: remove shielded-private-transport-v1 from this site\'s local storage, then open this page again without ?private=1 in its address. The wallet\'s requests then go direct, so the services it uses see this browser\'s address.'],
+ ['receive-arkade-private','12,000 sats expire within 25 hours, so they can’t move into your private balance.','Renewing expiring sats needs private networking off.How to turn it offTo renew them, turn private networking off: remove shielded-private-transport-v1 from this site\'s local storage, then open this page again without ?private=1 in its address. The wallet\'s requests then go direct, so the services it uses see this browser\'s address.'],
  ['receive-invoice-waiting','Waiting for a payment of 2,123 sats. The Lightning service keeps 23 sats and the deposit fee takes 200 sats.'],
  ['receive-invoice-paid','Paid. Receiving the sats…'],
  ['receive-invoice-received','Received.'],
@@ -250,6 +256,21 @@ test('the ordinary Lightning notice offers reload, dismiss and details',()=>{
 
 test('the busy Lightning notice offers only dismissal',()=>{
  assert.match(renderState('status-lightning-busy'),/<section class="stock-warning" role="status"><span>This Lightning payment is running in another tab\. It continues there, and this tab takes it over if that tab closes\.<\/span><p><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><\/section>/);
+});
+
+for(const kind of ['expiring','past','swept','mixed','private','dust']){
+ test(`Home expiry shows one persistent notice for ${kind}`,()=>{
+  const notices=renderState(`status-expiry-${kind}`).match(/<section class="stock-warning" role="status">.*?<\/section>/g)??[];
+  assert.equal(notices.length,1);
+  assert.doesNotMatch(notices[0]!,/Dismiss|Renew brings them back\./);
+  assert.equal((notices[0]!.match(/<button[^>]*>Renew<\/button>/g)??[]).length,kind==='private'?0:1);
+ });
+}
+
+test('private Arkade Receive shows how to turn private networking off without a Renew button',()=>{
+ const html=renderState('receive-arkade-private');
+ assert.match(html,/<summary>How to turn it off<\/summary>/);
+ assert.doesNotMatch(html,/<button[^>]*>Renew(?: expiring sats)?<\/button>/);
 });
 
 test('paid invoice states show their outcome without an invoice description',()=>{

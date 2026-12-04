@@ -41,6 +41,7 @@ import {CopyButton,Icon,WalletBalanceNotice,maskAmount} from './components.tsx';
 import {ActivityLink,REVEAL_LINE,TxSheet,explorerUrl,txOf,when,type TxKind,type TxView} from './tx-details.tsx';
 import {QrCode,Scanner} from './wallet-qr.tsx';
 import {ReceivePortal,SATS_AMOUNT_ERROR,amountQrValue,keptInvoice,needsInvoice,receiveAmount,sendAmount,invoiceRequestAmount,typedAmount,type ReceiveMode} from './wallet-receive.tsx';
+import {WalletExpiryNotice,WalletExpiryReceive} from './wallet-expiry.tsx';
 import {showReceiveDescription,showReceiveStatus} from './receive-view.ts';
 import {LightningRecoveryQuote} from './lightning-recovery.tsx';
 import {Soundbar,soundbarItem,useMedia} from './wallet-soundbar.tsx';
@@ -58,7 +59,6 @@ import {loadWalletPoseidon} from './wallet-crypto.ts';
 import {forceReleaseNativeJournal,pendingPoolNullifiers,pendingPoolOutpoints,reconcileNativeJournal,releasableNativeJournal} from '../../src/native/mutations.ts';
 import {privateTransport,PRIVATE_SHIELD_COINS} from '../../src/shielded/private-transport.ts';
 import {privateSwapConfig} from '../../src/shielded/private-swap.ts';
-import {PRIVATE_FLAG} from './private-boot.ts';
 
 const INJECTED_NATIVE=isNativeHost();
 const PRIVATE=privateTransport();
@@ -710,7 +710,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   });
  };
  const paidOut=coins.filter(c=>wallet?.isPoolPayout(c)&&!c.assets?.length),paidOutSats=paidOut.reduce((sum,c)=>sum+c.value,0);
- const expiring=coins.filter(c=>!wallet?.isPoolPayout(c)&&!c.assets?.length&&c.expiresAt!==undefined&&c.expiresAt-Date.now()<=SHIELD_FLOOR_MS).reduce((sum,c)=>sum+c.value,0);
+ const expiryNow=Date.now(),expiry=wallet?.coinExpiry(coins,expiryNow);
+ const expiryAction={batchStreams,renewDisabled:busy||restoring.current||!wallet,onRenew:()=>void renew()};
  // The funding address shows before the wallet opens, so until then the fee comes from the pool's own status.
  const fee=wallet?wallet.depositFee:depositFeeFor(pool),feeLine=depositFeeLine(fee),nextPlan=fee?wallet?.planFor(coins):undefined;
  // The banner renders and accepts this one value, so a fee raised after this render stays paused.
@@ -964,6 +965,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   {feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is no longer paused.</section>}
    {ready&&poolError&&<p className="stock-blocked">{poolError}</p>}
    {ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setRenewNote(false))}>Dismiss</button></p></section>}
+   {ready&&(docked?!sheetOpen:tab==='home')&&<WalletExpiryNotice expiry={expiry} now={expiryNow} {...expiryAction} masked={balanceHidden}/>}
    {(docked?!sheetOpen:tab==='home')&&lightningNotice&&<section className="stock-warning" role="status"><span>{lightningNotice.busy?lightningNotice.message:'Lightning hit a problem.'}</span>
     <p>{!lightningNotice.busy&&<button type="button" className="stock-ghost stock-mini" disabled={lightningReloadDisabled()} onClick={reloadLightning}>Reload</button>}<button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setLightningNotice(undefined))}>Dismiss</button></p>
     {!lightningNotice.busy&&<details><summary>Details</summary>{lightningNotice.message}</details>}
@@ -1001,7 +1003,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
         {payoutWatchError&&<p className="stock-blocked" role="alert">Payout watches are still catching up: {payoutWatchError} Shielded will retry them without blocking your address.</p>}
         <details className="stock-more"><summary>Receive details</summary>{feeLine&&<p className="stock-muted">{feeLine}{feePaused&&` ${PAUSED_LINE}`}</p>}<p className="stock-muted">This Lightning address pays one Arkade payout address at a time, which this wallet derives and replaces after a payment or once a day. {lightningMinimumLine(fee)} The Lightning address stays the same and accepts payments while closed. Its service sees each payout address it serves and can link them to this receiver; payers before the next replacement share one address.{PRIVATE&&' With private networking on, this site\'s server makes the requests to that service for you: the service sees the server\'s IP address instead of yours, and the server sees this Lightning address, its access token and your shielded address. Payouts this address received before this browser opened the wallet are not looked for; to recover those, turn private networking off and open the wallet again.'}</p></details>
        </>}
-        {!receiveBlocked&&receiveMode==='arkade'&&<><details className="stock-more"><summary>Fees & test funds</summary><p className="stock-muted">{fundingFee||'Sats sent here move into the pool while this wallet is open.'}{expiring>0&&` ${sats(expiring)} sats expire within ${SHIELD_FLOOR_MS/3_600_000} hours, so they can’t move into your private balance.${batchStreams?' Renew them before they expire.':''}`}</p><p className="stock-muted">Need test sats? Use the <a href="https://faucet.mutinynet.com" target="_blank" rel="noreferrer">Mutinynet faucet</a> after a GitHub sign-in.</p></details>{expiring>0&&(batchStreams?<button type="button" className="stock-ghost stock-mini" disabled={busy||restoring.current||!wallet} onClick={()=>void renew()}>Renew expiring sats</button>:<><p className="stock-muted">Renewing expiring sats needs private networking off.</p><details className="stock-more"><summary>How to turn it off</summary><p className="stock-muted">To renew them, turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address. The wallet&apos;s requests then go direct, so the services it uses see this browser&apos;s address.</p></details></>)}</>}
+        {!receiveBlocked&&receiveMode==='arkade'&&<WalletExpiryReceive expiry={expiry} {...expiryAction} fundingFee={fundingFee}/>}
       </ReceivePortal>
      {!receiveBlocked&&paidOutSats>=DUST&&<div className="stock-address"><small>BACK ON ARKADE FROM THE POOL</small><b>{sats(paidOutSats)} sats</b><p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p><button className="stock-ghost stock-mini" disabled={busy||!!feePaused} onClick={()=>void run(()=>wallet!.shield(paidOut),'Shielding again')}>Shield again</button></div>}
      {!receiveBlocked&&arkAssetHoldings(coins,c=>!!wallet?.isPoolPayout(c)).map(a=>{const meta=metadata?.get(a.assetId);return <div key={a.assetId+':'+a.payout} className="stock-address"><small>{a.payout?'BACK ON ARKADE FROM THE POOL':'ARKADE ASSET'} · {assetTitle(a.assetId,meta)} · {UNVERIFIED}</small><b>{formatAssetAmount(a.units,meta?.decimals??0)} {markedUnit(meta)}</b>

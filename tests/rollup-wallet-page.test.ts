@@ -14,10 +14,11 @@ import type {EpochHistoryEntry,EpochOwnedNote} from '../packages/protocol/src/ro
 import {encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {Soundbar,soundbarItem} from '../app/src/wallet-soundbar.tsx';
+import {WalletExpiryNotice,WalletExpiryReceive} from '../app/src/wallet-expiry.tsx';
 import {SendLimit,invoiceSats} from '../app/src/SendLimit.tsx';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {SHIELD_FLOOR_MS,shieldTitle} from '../src/shielded/wallet.ts';
+import {SHIELD_FLOOR_MS,ShieldedWallet,shieldTitle} from '../src/shielded/wallet.ts';
 
 const note=(amount:bigint,nullifier:bigint):OwnedNote=>({amount,asset:0n,rho:1n,index:0,nullifier});
 const tx=(inputs:{txid:string;index:number;script:Uint8Array}[])=>{
@@ -978,13 +979,92 @@ test('Receive says what failed in its own words, keeps the raw text under Detail
  assert.ok(wallet.includes("{funding:'Paid. Receiving the sats…',funded:'Paid. Receiving the sats…',claimed:'Received.',lapsed:'It expired unpaid.'}"),'a payout below the minimum, or one while shielding is paused, does not move in');
 });
 
-test('expiring sats say when, from the shielding floor itself, and offer renewing only where it can run',()=>{
+test('Home and Arkade Receive share the wallet coin expiry read and the existing Renew handler',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.equal(SHIELD_FLOOR_MS/3_600_000,25);
- assert.ok(wallet.includes("{expiring>0&&` ${sats(expiring)} sats expire within ${SHIELD_FLOOR_MS/3_600_000} hours, so they can’t move into your private balance.${batchStreams?' Renew them before they expire.':''}`}"));
- assert.ok(wallet.includes(':<><p className="stock-muted">Renewing expiring sats needs private networking off.</p><details className="stock-more"><summary>How to turn it off</summary><p className="stock-muted">To renew them, turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address. The wallet&apos;s requests then go direct, so the services it uses see this browser&apos;s address.</p></details></>)}'));
+ assert.match(wallet,/expiry=wallet\?\.coinExpiry\(coins,expiryNow\)/);
+ assert.match(wallet,/ready&&\(docked\?!sheetOpen:tab==='home'\)&&<WalletExpiryNotice expiry=\{expiry\} now=\{expiryNow\} \{\.\.\.expiryAction\} masked=\{balanceHidden\}\/>/);
+ assert.match(wallet,/!receiveBlocked&&receiveMode==='arkade'&&<WalletExpiryReceive expiry=\{expiry\} \{\.\.\.expiryAction\} fundingFee=\{fundingFee\}\/>/);
+ assert.match(wallet,/expiryAction=\{batchStreams,renewDisabled:busy\|\|restoring.current\|\|!wallet,onRenew:\(\)=>void renew\(\)\}/);
+});
+
+test('Receive keeps the payout actions separate from the expiry summary',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('<p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p>')&&wallet.includes('<p className="stock-muted">These units are outside your private balance until you move them back.{payoutFee}</p>'));
  assert.ok(wallet.includes('` A single payout moves back into the pool without the deposit fee, and two or more together would pay it, so Shield again moves one payout at a time.${feePaused?\' Accept the new fee above to move payouts back.\':\'\'}`'),'kept: a refused exemption makes even one payout pay the fee');
+});
+
+const expiryNow=1_800_000_000_000;
+const expiryProps={now:expiryNow,batchStreams:true,renewDisabled:false,onRenew:()=>{}};
+const emptyExpiry={expiring:0,pastExpiry:0,swept:0};
+
+test('Home and Receive show the same three amounts with one Renew per view',()=>{
+ const expiry={expiring:12000,pastExpiry:508,swept:761,soonestExpiry:expiryNow+7_740_000};
+ const home=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry}));
+ const receive=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry}));
+ assert.match(home,/role="status"><span>12,000 sats expire in 2 hours\. 508 sats expired\. 761 sats expired\.<\/span>/);
+ assert.match(home,/<button[^>]*>Renew<\/button>/);
+ assert.doesNotMatch(home,/Dismiss|disabled/);
+ assert.match(receive,/12,000 sats expire within 25 hours, so they can’t move into your private balance\. Renew them before they expire\./);
+ assert.match(receive,/<p class="stock-muted">508 sats expired\.<\/p><p class="stock-muted">761 sats expired\.<\/p>/);
+ assert.match(receive,/<button[^>]*>Renew expiring sats<\/button>/);
+ for(const html of [home,receive])assert.equal(html.match(/<button\b/g)?.length,1);
+});
+
+test('an expired or swept balance alone offers Renew with no recovery promise',()=>{
+ for(const bucket of ['pastExpiry','swept'] as const){
+  const expiry={...emptyExpiry,[bucket]:1};
+  for(const view of [WalletExpiryNotice,WalletExpiryReceive]){
+   const html=renderToStaticMarkup(createElement(view,{...expiryProps,expiry}));
+   assert.match(html,/>1 sat expired\.</);
+   assert.doesNotMatch(html,/expire within|expire in|brings them back|disabled/);
+   assert.match(html,/<button[^>]*>Renew<\/button>/);
+   const busy=renderToStaticMarkup(createElement(view,{...expiryProps,expiry,renewDisabled:true}));
+   assert.match(busy,/<button[^>]*disabled=""[^>]*>Renew<\/button>/);
+  }
+ }
+});
+
+test('private Home and Receive explain why renewal is unavailable and render no Renew button',()=>{
+ const expiry={...emptyExpiry,expiring:5,soonestExpiry:expiryNow+60_000};
+ for(const [view,details] of [[WalletExpiryNotice,'<details>'],[WalletExpiryReceive,'<details class="stock-more">']] as const){
+  const html=renderToStaticMarkup(createElement(view,{...expiryProps,expiry,batchStreams:false}));
+  assert.match(html,/5 sats expire/);
+  assert.match(html,/Renewing expiring sats needs private networking off\./);
+  assert.ok(html.includes(`${details}<summary>How to turn it off</summary>`),'each view uses its existing disclosure style');
+  assert.match(html,/remove shielded-private-transport-v1 from this site&#x27;s local storage, then open this page again without \?private=1/);
+  assert.doesNotMatch(html,/<button|Renew them before they expire\./);
+ }
+});
+
+test('Home rounds the time left down and respects the balance visibility setting',()=>{
+ for(const [delta,time] of [[1,'under a minute'],[59_999,'under a minute'],[60_000,'1 minute'],[119_999,'1 minute'],[3_599_999,'59 minutes'],[3_600_000,'1 hour'],[7_199_999,'1 hour'],[7_200_000,'2 hours']] as const){
+  const expiry={...emptyExpiry,expiring:1,soonestExpiry:expiryNow+delta};
+  const html=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry}));
+  assert.ok(html.includes(`1 sat expires in ${time}.`),`${delta}ms`);
+  assert.match(html,/<button[^>]*>Renew<\/button>/);
+ }
+ const expiry={expiring:1234,pastExpiry:508,swept:761,soonestExpiry:expiryNow+3_600_000};
+ const hidden=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry,masked:true}));
+ assert.match(hidden,/••• sats expire in 1 hour\. ••• sats expired\. ••• sats expired\./);
+ assert.doesNotMatch(hidden,/1,234|508|761/);
+ const one=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry:{...emptyExpiry,expiring:1,soonestExpiry:expiryNow+1}}));
+ assert.match(one,/1 sat expires within 25 hours, so it can’t move into your private balance\. Renew it before it expires\./);
+});
+
+test('a swept coin without a timestamp appears in neither Home nor Arkade Receive',async()=>{
+ for(const expiresAtHeight of [1500,undefined]){
+  const coin={txid:'00'.repeat(32),vout:0,value:1000,isSwept:true,expiresAtHeight};
+  const wallet=Object.assign(Object.create(ShieldedWallet.prototype),{
+   getSpendableVtxos:async()=>[coin],used:new Set(),usedTxids:new Set(),isPoolPayout:()=>false,
+  }) as ShieldedWallet;
+  const expiry=wallet.coinExpiry(await wallet.coins(),expiryNow);
+  assert.deepEqual(expiry,emptyExpiry);
+  assert.equal(renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry})),'');
+  const receive=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry}));
+  assert.match(receive,/Fees &amp; test funds/);
+  assert.doesNotMatch(receive,/1,000|<button|How to turn it off/);
+ }
 });
 
 test('accepting the fee says shielding is no longer paused, and a refusal keeps its raw text under Details apart from the unsaved-session line',()=>{
