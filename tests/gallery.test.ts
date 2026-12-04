@@ -142,6 +142,8 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-loading','Preparing your shielded address…'],
  ['receive-invoice-paid-outcome','Paid. Receiving the sats…'],
  ['receive-invoice-swap-failed','The swap failed.'],
+ ['reach-invoice-retrying','Checking invoice limits…'],
+ ['reach-claim-reading','Reading the link…'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
 
@@ -178,6 +180,19 @@ test('invoice outcome states keep the exact amount field and its remove button',
   assert.match(html,/<input\b[^>]*aria-label="Exact amount in sats"/,id);
   assert.match(html,/<button\b[^>]*aria-label="Remove amount"/,id);
  }
+});
+
+test('retry focus destinations render with a programmatic tab stop',()=>{
+ const render=(id:string)=>renderToStaticMarkup(createElement(Fragment,null,STATES.find(state=>state.id===id)!.render()));
+ assert.match(render('receive-invoice-limits-failed'),/<div class="receive-stage" tabindex="-1">[\s\S]*?<div class="receive-empty" role="status">/);
+ assert.match(render('receive-invoice-waiting'),/<div class="receive-stage" tabindex="-1">/);
+ assert.match(render('tx-missing'),/<div class="tx-sheet-read" tabindex="-1" aria-live="polite">/);
+});
+
+test('the claim reading state exposes its card as a focus destination',()=>{
+ const state=STATES.find(candidate=>candidate.id==='reach-claim-reading');
+ assert.ok(state);
+ assert.match(renderToStaticMarkup(createElement(Fragment,null,state.render())),/<section class="stock-card" tabindex="-1"><h2>A claim link for you<\/h2>/);
 });
 
 test('every opening tag the gallery\'s page wrapper copies still stands in RollupWallet.tsx, once',()=>{
@@ -249,4 +264,38 @@ test('the gallery itself builds, with its page and its own stylesheet',async()=>
  const result=await build({configFile:'app/vite.gallery.config.ts',logLevel:'silent',build:{write:false,emptyOutDir:false}});
  const names=(Array.isArray(result)?result:[result]).flatMap(bundle=>'output' in bundle?bundle.output:[]).map(item=>item.fileName);
  assert.ok(names.includes('gallery.html')&&names.some(name=>/^assets\/gallery-.*\.css$/.test(name)),names.join(' '));
+});
+
+const phoneBlocks=read('app/src/wallet-glass.css').matchAll(/@media\(max-width:600px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g);
+const phoneRules=[...phoneBlocks].flatMap(([,block])=>[...block!.matchAll(/([^{}]+)\{([^{}]*)\}/g)]);
+const phoneDeclarations=(selector:string)=>phoneRules
+ .filter(([,selectors])=>selectors!.split(',').some(value=>value.trim()===`.stock-page ${selector}`))
+ .map(([,,declarations])=>declarations)
+ .join(';');
+
+for(const [name,selector] of [
+ ['Max','.stock-card button.stock-max'],
+ ['See all','.stock-recent-head button'],
+ ['Dismiss wallet status','.stock-sheet-status button'],
+ ['transaction links','.stock-card button.stock-txlink'],
+ ['Show all of it','.stock-copy .stock-code'],
+ ['receive address','.receive-portal .receive-address-value'],
+ ['warning Details','.stock-warning details>summary'],
+ ['additional details','.stock-more summary'],
+ ['Mutinynet details','details.stock-warning.stock-network>summary'],
+ ['Save recovery package','a.stock-ghost.stock-mini[download]'],
+] as const){
+ test(`the phone-size ${name} target has a 44px minimum height`,()=>{
+  assert.match(phoneDeclarations(selector),/\bmin-height:44px\b/,selector);
+ });
+}
+
+test('the phone-size wallet status dismiss button has a 44px minimum width',()=>{
+ assert.match(phoneDeclarations('.stock-sheet-status button'),/\bmin-width:44px\b/);
+});
+
+test('the phone-size Max button has a separate grid column from the amount field',()=>{
+ assert.match(phoneDeclarations('.stock-card button.stock-max'),/\bposition:static\b/);
+ assert.match(phoneDeclarations('.stock-card button.stock-max'),/\bgrid-column:2\b/);
+ assert.match(phoneDeclarations('.stock-amount:has(> .stock-max)>label'),/\bgrid-column:1\b/);
 });

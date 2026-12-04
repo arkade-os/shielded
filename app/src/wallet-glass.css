@@ -291,6 +291,24 @@
  .stock-page .receive-description{max-width:36ch}
 }
 @media(max-width:600px){.stock-page button.stock-mini{min-height:44px}.stock-page .stock-card button.stock-textlink:not(.stock-max){padding-block:12.5px;margin-block:-12.5px}.stock-page .stock-security-subview button.stock-security-back{min-height:44px;margin-block:-6px}}
+@media(max-width:600px){
+ .stock-page .stock-card button.stock-max,
+ .stock-page .stock-recent-head button,
+ .stock-page .stock-sheet-status button,
+ .stock-page .stock-card button.stock-txlink,
+ .stock-page .stock-copy .stock-code,
+ .stock-page .receive-portal .receive-address-value,
+ .stock-page .stock-warning details>summary,
+ .stock-page .stock-more summary,
+ .stock-page details.stock-warning.stock-network>summary,
+ .stock-page a.stock-ghost.stock-mini[download]{min-height:44px}
+ .stock-page .stock-amount:has(> .stock-max){grid-template-columns:minmax(0,1fr) auto;align-items:end}
+ .stock-page .stock-amount:has(> .stock-max)>label{grid-column:1;grid-row:1}
+ .stock-page .stock-card button.stock-max{position:static;grid-column:2;grid-row:1;padding:0 10px}
+ .stock-page .stock-sheet-status button{min-width:44px}
+ .stock-page .stock-more summary{display:flex;align-items:center}
+ .stock-page a.stock-ghost.stock-mini[download]{display:inline-flex;align-items:center;justify-self:start}
+}
 @media(max-width:380px){.stock-page .stock-shell{width:calc(100% - 22px)}.stock-page .stock-card{padding:16px}.stock-page .stock-balance{padding:22px 20px}.stock-page .stock-history summary{grid-template-columns:1fr}.stock-page .stock-history summary b{text-align:left}}
 @media(prefers-reduced-motion:reduce){.stock-page .stock-shell>*,.stock-page .stock-balance strong,.stock-page .stock-soundbar-track span{animation:none}.stock-page .stock-card button,.stock-page .stock-dock button,.stock-page .stock-panel,.stock-page .stock-soundbar{transition:none}}
 
