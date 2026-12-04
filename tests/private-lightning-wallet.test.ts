@@ -20,7 +20,7 @@ import {recoveryLock} from '../src/shielded/lightning-recovery.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
 import {outcomeUnknown,pageActivityHistory} from '../app/src/shielded-page.ts';
-import {NO_SWAP_LINE,noSwapErrorText} from '../app/src/rollup-client.ts';
+import {NO_SWAP_LINE,UNCHECKED_NOTES,noSwapErrorText} from '../app/src/rollup-client.ts';
 import {receiveBranch,receiveDestination} from '../src/shielded/lnurl-receive.ts';
 import {PRIVATE_PAYOUT_WINDOW} from '../src/shielded/network-privacy.ts';
 import {IsolatedIndexerProvider} from '../src/native/providers.ts';
@@ -95,7 +95,7 @@ function serviceFixture(){
   refreshOutpoints:async(points:unknown)=>{refreshed.push(points);return [];},setContractWatchState:async()=>{},onContractEvent:(fn:any)=>{receivers.add(fn);return()=>receivers.delete(fn);}};
  const base=Object.assign(companion(),{getContractManager:async()=>manager,getVtxos:async()=>[]});
  const ordinaryAddress=script.address('tark',server).encode();
- const wallet={pool:{status:{pool:{token:pool}}},token:pool,used:new Set(),notes:{release:()=>{}},self:{owner:owner},inFlight:new Set(),shieldedNotes:()=>[{amount:5000n,nullifier:1n}],canWithdraw:(n:bigint)=>n<=5000n,restoreLightningSpends:async()=>{},assertOpen:()=>{},reconcileLightningPayout:ShieldedWallet.prototype.reconcileLightningPayout,noteSummary:ShieldedWallet.prototype.noteSummary,
+ const wallet={pool:{status:{pool:{token:pool}}},token:pool,used:new Set(),notes:{release:()=>{}},self:{owner:owner},inFlight:new Set(),shieldedNotes:()=>[{amount:5000n,nullifier:1n}],canWithdraw:(n:bigint)=>n<=5000n,restoreLightningSpends:async()=>{},assertOpen:()=>{},reconcileLightningPayout:ShieldedWallet.prototype.reconcileLightningPayout,noteSummary:ShieldedWallet.prototype.noteSummary,assertChecked:ShieldedWallet.prototype.assertChecked,
   changed:()=>changes.push(changes.length),getAddress:async()=>ordinaryAddress,fundLightning:async(...args:any[])=>{funded.push(args);return 'ab'.repeat(32);},shieldLightning:async(...args:any[])=>{shielded.push(args);return {settled:async()=>{}};}} as unknown as ShieldedWallet;
  const repositories=new Map<string,InMemoryAssetSwapRepository>();
  const repositoryFor=(name:string)=>{let repo=repositories.get(name);if(!repo){repo=new InMemoryAssetSwapRepository();repositories.set(name,repo);}return repo;};
@@ -1102,6 +1102,18 @@ test('a rich ordinary wallet cannot fund an impossible pool payment or bypass th
  f.wallet.canWithdraw=()=>false;
  const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:config=>{const c=f.clientFactory(config);const original=c.quote;c.quote=async input=>{quoted++;return original(input);};return c;},acquireSession:f.acquireSession,legacyRecovery:false});
  try{await assert.rejects(service.quote({to:'invoice'}),/No single unreserved pool note/);assert.equal(quoted,0);assert.equal(f.funded.length,0);}finally{await service[Symbol.asyncDispose]();}
+});
+
+test('an unchecked wallet\'s Lightning send quote refuses, released, before it allocates or watches anything, and a receive still quotes',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository();let quoted=0;
+ Object.assign(f.wallet,{offline:true});
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:config=>{const c=f.clientFactory(config);const original=c.quote;c.quote=async input=>{quoted++;return original(input);};return c;},acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  const contracts=f.contracts.length;
+  await assert.rejects(service.quote({to:'invoice'}),{message:UNCHECKED_NOTES,release:true});
+  assert.deepEqual([quoted,await journal.artifacts(await lightningOwner(f.base),pool),f.contracts.length],[0,[],contracts]);
+  assert.ok(await service.receive({via:'lightning',amount:1000n}));
+ }finally{await service[Symbol.asyncDispose]();}
 });
 
 test('a Lightning send offers the biggest spendable unreserved note, never one awaiting recovery, and nothing before the wallet can anchor',async()=>{

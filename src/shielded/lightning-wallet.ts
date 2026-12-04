@@ -397,6 +397,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  const quote:PrivateLightningService['quote']=async input=>{
   assertOpen();await wallet.restoreLightningSpends(journal);await discovery.markets();const resolution=await discovery.resolve(input),send=resolution.give.corridor==='arkade'&&resolution.take.corridor==='lightning',receive=resolution.give.corridor==='lightning'&&resolution.take.corridor==='arkade';
   if(!send&&!receive)throw new Error('Private Lightning supports Bitcoin Lightning payments only');
+  if(send)wallet.assertChecked();
   const amount=resolution.amount?.value;
   if(amount===undefined||amount<=0n||amount>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('Lightning needs a valid whole-sat amount');
   const fee=receive?feeOn(wallet,amount):0n;
