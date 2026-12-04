@@ -269,6 +269,7 @@ async function finishWhilePayoutWatchIsHeld<T>(t:TestContext,run:()=>Promise<T>,
   const work=run();
   await Promise.race([entered,work.then(()=>assert.fail('receive completed before the payout watch started'))]);
   t.mock.timers.tick(payoutGraceMs);
+  // flush() is one setImmediate, so after the grace tick the receive must settle on microtasks alone.
   return await Promise.race([work,flush().then(()=>assert.fail('receive did not finish while the payout watch was pending'))]);
  }finally{t.mock.timers.reset();}
 }
