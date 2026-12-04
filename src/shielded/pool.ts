@@ -16,6 +16,10 @@ export const poolApiOf=(origin:string,fetcher:typeof fetch=fetch,page?:number,on
  return isPrivateFetch(fetcher)?markPrivatePoolPage(markPrivatePoolApi(api),page??privatePoolPage(fetcher)):api;
 };
 export const DUST=330;
+export const HELD_NOTES='Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.';
+export const UNCHECKED_NOTES='Payments from the pool wait until it has checked this wallet\'s notes.';
+export const noteCapped=(max:bigint,balance:bigint,notes:number)=>max>0n&&max<balance&&notes>3;
+export const privateLimitLine=(limit:string,capped:boolean)=>capped?`You can send up to ${limit} privately in one payment.`:`Up to ${limit} available privately.`;
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const READ_TIMEOUT_MS=60_000,WRITE_BODY_TIMEOUT_MS=15_000;
 /** A write's answer body, read within 15 s of its headers. A body still arriving then is cancelled through its own reader (json() would lock the stream against cancel) and throws, as an unreadable body does. */

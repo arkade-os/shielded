@@ -34,7 +34,7 @@ const keys=deriveRollupKeys2('11'.repeat(32),'mutinynet'),SHROL=rollupAddressOf(
 const POOL='tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf84ckejct66mcfz88xtqfr9pxprckm7tkha23m0d0tnqzpw0r8gqtwfz8ete',pool=ArkAddress.decode(POOL);
 const ELSEWHERE=new ArkAddress(pool.serverPubKey,new Uint8Array(32).fill(7),pool.hrp).encode(),UNIFIED=`bitcoin:?ark=${ELSEWHERE}&shielded=${SHROL}`;
 const paid:string[]=[];
-const fakeWallet=(canWithdraw:boolean)=>({poolAddress:POOL,canWithdraw:()=>canWithdraw,pay:async(to:string)=>{paid.push(to);return {id:'h'};},withdraw:async(to:string)=>{paid.push(to);return {id:'h'};}} as unknown as ShieldedWallet);
+const fakeWallet=(canWithdraw:boolean)=>({poolAddress:POOL,canWithdraw:()=>canWithdraw,assertChecked:()=>{},assertPrivatePayment:()=>{},pay:async(to:string)=>{paid.push(to);return {id:'h'};},withdraw:async(to:string)=>{paid.push(to);return {id:'h'};}} as unknown as ShieldedWallet);
 const route=(raw:string,amount:number)=>{const wallet=fakeWallet(true);return new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never).use(shieldedRail(wallet)).use(shieldedWithdrawRail(wallet)).use(arkRail()).route({raw,amount});};
 
 test('compose can never send: its only handlers ask for a review, edit fields, scan, paste, pick, combine, Max or mint a link',()=>{

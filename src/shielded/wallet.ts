@@ -24,7 +24,7 @@ import type {ExitPayout,PrivateLightningService} from './lightning-wallet.ts';
 import type {LightningRepository} from './lightning-repository.ts';
 import {lightningRails} from './lightning.ts';
 import {feeRefused,sameLightningSpendRequest,submitLightningSpend,validateLightningSpend,type LightningSpendRecord,type LightningSpendStore} from './lightning-spend.ts';
-import {DUST,POOL_NOT_ADMITTING,depositFeeFor,pickNote,planFeeOf,poolApiOf,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
+import {DUST,HELD_NOTES,POOL_NOT_ADMITTING,UNCHECKED_NOTES,depositFeeFor,noteCapped,pickNote,planFeeOf,poolApiOf,privateLimitLine,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
 import {SHIELDED_PRIORITY,poolFundedExit,shieldedRail,shieldedWithdrawRail,unshieldedAssetRail} from './rails.ts';
 import type {SentRecord,ShieldedNoteRepository,ShieldedSnapshot} from './repository.ts';
 import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './submit.ts';
@@ -139,7 +139,6 @@ const canRelease=(error:unknown)=>!(error instanceof ReservationFailure)||error.
 const released=(error:unknown)=>error instanceof ReservationFailure?error:new ReservationFailure(error,true);
 // Bounded, as the page's own walk is: a cause chain can point back up itself.
 const openVerdict=(error:unknown,depth=0):boolean=>depth<16&&typeof error==='object'&&error!==null&&((error as {release?:unknown}).release===false||openVerdict((error as {cause?:unknown}).cause,depth+1));
-const HELD_NOTES='Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.';
 /**
  * A flow's first choice of notes: the account only reads and builds, so its refusal proves nothing was submitted. Wraps the thunk,
  * never the pick, which also runs beforePick. Held notes make the account refuse for a shortfall that is not one, so the same choice
@@ -785,6 +784,13 @@ export class ShieldedWallet extends Wallet {
  }
  private assertOpen(){if(this.stopped)throw new Error('The wallet was closed.');}
  assertBatchSwaps(){if(this.batchSwaps===false)throw new Error('Renewal and on-chain exits need Arkade\'s live batch stream, which this private transport cannot carry.');}
+ assertChecked(){if(this.offline)throw new ReservationFailure(UNCHECKED_NOTES,true);}
+ /** pay()'s three-note bound, at quote time, in the Send form's own words. */
+ assertPrivatePayment(amount:bigint,asset?:string){
+  this.assertChecked();
+  const {free,all}=this.noteSummary(asset?assetFieldOfId(asset):BTC_ASSET);
+  if(amount>free.topThree)throw new ReservationFailure(amount<=all.topThree?HELD_NOTES:privateLimitLine(`${sats(free.topThree)} ${asset?'units':'sats'}`,noteCapped(free.topThree,free.total,free.count)),true);
+ }
  private reserved(coin:{txid:string;vout:number},pending=this.pendingOutpoints?.()){const outpoint=`${coin.txid}:${coin.vout}`;return this.used.has(outpoint)||this.usedTxids.has(coin.txid)||pending?.has(outpoint)===true;}
  private async nativeSpend(inputs:readonly {txid:string;vout:number}[]|undefined,run:()=>Promise<string>){
   this.assertOpen();

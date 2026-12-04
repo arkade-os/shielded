@@ -19,6 +19,7 @@ function fakeWallet(o:{arkade:number;canWithdraw?:boolean}){
  const topUps:{need:number;title:string}[]=[],checked:bigint[]=[];
  const wallet={
   poolAddress:POOL,
+  assertChecked:()=>{},
   restoreLightningSpends:async()=>{},
   arkadeSats:async()=>o.arkade,
   canWithdraw:(amount:bigint)=>{checked.push(amount);return o.canWithdraw??true;},

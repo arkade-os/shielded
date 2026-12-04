@@ -48,6 +48,7 @@ export function shieldedRail(wallet:ShieldedWallet):PaymentRail{
    const to=shieldedTargetOf(req.raw),r=requestOf(req);
    if(!to)throw new Error('Not a shielded address.');
    if(!r)throw new Error('A private payment needs a whole number of sats, or one asset and its units.');
+   wallet.assertPrivatePayment(r.units,r.assetId);
    const amount=r.assetId?0:r.sats!;
    return {railId:'shielded',amount,fee:0,total:amount,...assetView(r),send:()=>wallet.pay(to,r.units,r.assetId)};
   },
@@ -70,6 +71,7 @@ export function shieldedWithdrawRail(wallet:ShieldedWallet):PaymentRail{
    const to=target(req.raw),r=requestOf(req);
    if(!to)throw new Error('Not an Arkade address this pool can pay out to.');
    if(!r)throw new Error('A withdrawal needs a whole number of sats, or one asset and its units.');
+   wallet.assertChecked();
    if(!wallet.canWithdraw(r.units,withdrawOpts(r)))throw new Error('No single note in the pool covers this amount.');
    const amount=r.sats??DUST;
    return {railId:'shielded-withdraw',amount,fee:0,total:amount,...assetView(r),meta:{to},send:()=>wallet.withdraw(to,r.units,withdrawOpts(r))};
@@ -95,6 +97,7 @@ export function poolFundedExit(wallet:ShieldedWallet,rail:PaymentRail,feeInfo:()
    if(have<quote.total)throw new Error(`No single unreserved pool note covers the ${sats(gross)} sats this exit needs, and your Arkade balance holds only ${sats(have)} sats.`);
    return quote;
   }
+  wallet.assertChecked();
   if(!wallet.canExitPrivately())throw new Error('A private on-chain exit needs the recoverable companion wallet, which is not open. Reload and try again.');
   return {...quote,railId:'shielded-exit',fee:gross-quote.amount,total:gross,
    send:async()=>wallet.exitFromPool(gross,`Sending ${sats(quote.amount)} sats on-chain`,async(coin,payout)=>(await rail.quote({...req,selectedVtxos:[coin]},{...ctx,wallet:payout})).send(),{to:btcTarget(req.raw)??req.raw,sats:quote.amount})};

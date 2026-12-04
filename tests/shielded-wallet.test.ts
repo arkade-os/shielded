@@ -24,7 +24,7 @@ import {poolApiOf,rejected,type PoolApi,type RollupPoolStatus} from '../src/shie
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
 import {failedSend,historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
-import {lnurlShieldedRail} from '../src/shielded/lightning.ts';
+import {lightningRails,lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
 import {PAUSED_ERROR,payTarget} from '../app/src/rollup-client.ts';
 import {sendTarget} from '../app/src/wallet-assets.ts';
@@ -2605,6 +2605,39 @@ test('a refusal whose cause says the outcome is open stays open, and is never re
   wallet.notes.inFlight.add(wallet.account.notes()[0]!.nullifier);
   const error=await failureOf(await wallet.pay(recipient.address,400n));
   assert.deepEqual([error.message,outcomeUnknown(error,true),runs],['lost',true,1]);
+ }finally{await wallet.dispose();}
+});
+
+const UNCHECKED_TEXT='Payments from the pool wait until it has checked this wallet\'s notes.';
+const INVOICE='lntbs210n1p4dpvmxpp58d4nqkxz5htt4ctfhyvfqnx0947fyp4uvdyg3g9j6xhahn2dytrqdqqcqzzsxqyz5vqsp5nxkcjl99y7h0uyp34xwgw6cldflucq8r7ssk06vylsjld60lfzps9qxpqysgqrf3yfzavh34pu5t8ee9perqp35z6534k6q3m5v5xckdrm4l869yrxrm4pxslwvqtzql96m69hq7sxwptw5fry9u8h3twyrdenungqxcqafud53';
+const refusedAs=(message:string)=>(error:unknown)=>{assert.deepEqual([(error as Error).message,(error as {release?:unknown}).release,outcomeUnknown(error,true)],[message,true,false]);return true;};
+
+test('a private payment above the three largest free notes is refused at its quote, released, as held when held notes would cover it, else in the Send form\'s limit line',async()=>{
+ const wallet=await open(),route=(amount:number,units?:bigint)=>wallet.router().route({raw:recipient.address,amount,...(units?{assets:[{assetId:TOKEN,amount:units}]}:{})});
+ try{
+  await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n},{amount:500n},{amount:40n,asset:assetFieldOfId(TOKEN)}]);
+  wallet.notes.inFlight.add(wallet.account.notes().find(n=>n.amount===500n)!.nullifier);
+  assert.deepEqual([(await route(900)).railId,(await route(330,40n)).railId],['shielded','shielded']);
+  for(const amount of [901,1200])await assert.rejects(route(amount),refusedAs(HELD_TEXT),String(amount));
+  await assert.rejects(route(1201),refusedAs('You can send up to 900 sats privately in one payment.'));
+  await assert.rejects(route(330,41n),refusedAs('Up to 40 units available privately.'));
+  assert.equal(wallet.inFlight.size,1,'no quote chose a note');
+ }finally{await wallet.dispose();}
+});
+
+test('an unchecked wallet refuses every quote its notes would pay, released, before choosing one, and still quotes what its Arkade coins pay',async()=>{
+ const {wallet}=await offlineWallet(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode(),btc=bech32.encode('tb',[0,...bech32.toWords(new Uint8Array(20).fill(1))]);
+ const fetchImpl=async(input:string|URL)=>{
+  const url=new URL(String(input)),option=url.searchParams.get('paymentOption');
+  return Response.json(url.pathname.endsWith('/bob')?{tag:'payRequest',callback:'https://pay.example/cb',minSendable:1000,maxSendable:100_000_000,metadata:'[["text/plain","bob"]]',paymentOptions:['shielded','arkade','lightning'].map(type=>({id:type,type}))}
+   :option==='lightning'?{pr:INVOICE,routes:[]}:{status:'OK',paymentOption:option,paymentDestination:option==='shielded'?recipient.address:elsewhere});
+ };
+ try{
+  for(const raw of [recipient.address,elsewhere,btc])await assert.rejects(wallet.router().route({raw,amount:400}),refusedAs(UNCHECKED_TEXT),raw);
+  for(const rail of lightningRails(wallet,exitPayouts().swaps!,fetchImpl as typeof fetch))
+   await assert.rejects(rail.quote({raw:rail.id==='lightning'?INVOICE:'bob@pay.example',amount:21},{} as never),refusedAs(UNCHECKED_TEXT),rail.id);
+  wallet.getSpendableVtxos=async()=>[{value:1000}] as never;
+  assert.deepEqual([(await wallet.router().route({raw:POOL_ADDRESS,amount:500})).railId,(await wallet.router().route({raw:btc,amount:600})).railId,wallet.inFlight.size],['ark','onchain',0]);
  }finally{await wallet.dispose();}
 });
 

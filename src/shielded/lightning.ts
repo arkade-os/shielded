@@ -15,6 +15,7 @@ const transient=(error:unknown)=>error instanceof LnurlTransportError||(error in
 
 export function poolFunded(wallet:ShieldedWallet,rail:PaymentRail):PaymentRail{
  return {...rail,async quote(req,ctx){
+  wallet.assertChecked();
   await wallet.restoreLightningSpends();
   if(req.amount!==undefined&&(!Number.isSafeInteger(req.amount)||req.amount<=0||!wallet.canWithdraw(BigInt(req.amount))))throw new Error(req.amount!>0&&req.amount!<DUST?POOL_FLOOR:'No single unreserved pool note covers this Lightning payment.');
   let quote:RouteQuote;
