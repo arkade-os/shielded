@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {Outcome} from '@arkade-os/swap';
-import {showReceiveDescription} from '../app/src/receive-view.ts';
-import * as receiveView from '../app/src/receive-view.ts';
+import {showReceiveDescription,showReceiveStatus} from '../app/src/receive-view.ts';
 import type {ReceivePayload} from '../app/src/wallet-receive.tsx';
 
 test('Receive describes addresses and invoices waiting for creation, payment, or replacement',()=>{
@@ -32,14 +31,14 @@ test('Receive describes addresses and invoices waiting for creation, payment, or
  }
 });
 
-test('Receive maps address, invoice and background reports to the right view',()=>{
- assert.equal(typeof receiveView.showReceiveStatus,'function','Receive exposes its status decisions');
- const idle={
-  receiverError:false,lightningStartError:false,lightningNotice:false,
-  unifiedStalled:false,unifiedAddress:false,swaps:false,startupError:false,
- };
+const idle={
+ receiverError:false,lightningStartError:false,
+ unifiedStalled:false,unifiedAddress:false,swaps:false,startupError:false,
+};
+
+test('Receive maps receiver failures and Lightning startup to the right view',()=>{
  const failed={
-  receiverError:true,lightningStartError:true,lightningNotice:true,
+  receiverError:true,lightningStartError:true,
   unifiedStalled:true,unifiedAddress:true,swaps:true,startupError:true,
  };
  const quiet={addressUnavailable:false,invoiceStartupStatus:undefined,showStartupFailure:false,showReceiverError:false,showRestart:false};
@@ -53,13 +52,12 @@ test('Receive maps address, invoice and background reports to the right view',()
   ['arkade',failed,quiet],
   ['lightning',{},quiet],
   ['lightning',{receiverError:true},addressError],
+  ['lightning',{receiverError:true,swaps:true},addressError],
   ['lightning',{lightningStartError:true},{...startupFailed,addressUnavailable:true}],
-  ['lightning',{lightningNotice:true},quiet],
   ['lightning',{receiverError:true,lightningStartError:true},{...startupFailed,addressUnavailable:true}],
-  ['lightning',{receiverError:true,lightningNotice:true},addressError],
-  ['lightning',{lightningStartError:true,lightningNotice:true},{...startupFailed,addressUnavailable:true}],
   ['lightning',{unifiedStalled:true},{...quiet,showRestart:true}],
-  ['lightning',{unifiedStalled:true,unifiedAddress:true},quiet],
+  ['lightning',{unifiedStalled:true,unifiedAddress:true},{...quiet,showRestart:true}],
+  ['lightning',{unifiedStalled:true,unifiedAddress:true,receiverError:true,swaps:true},{...quiet,showReceiverError:true,showRestart:true}],
   ['lightning',{startupError:true},{...quiet,showRestart:true}],
   ['lightning',{startupError:true,unifiedAddress:true},quiet],
   ['lightning',{receiverError:true,unifiedAddress:true,swaps:true},{...quiet,showReceiverError:true}],
@@ -67,10 +65,7 @@ test('Receive maps address, invoice and background reports to the right view',()
   ['invoice',{},waiting],
   ['invoice',{receiverError:true},waiting],
   ['invoice',{lightningStartError:true},noInvoice],
-  ['invoice',{lightningNotice:true},waiting],
   ['invoice',{receiverError:true,lightningStartError:true},noInvoice],
-  ['invoice',{receiverError:true,lightningNotice:true},waiting],
-  ['invoice',{lightningStartError:true,lightningNotice:true},noInvoice],
   ['invoice',{unifiedStalled:true},{...waiting,showRestart:true}],
   ['invoice',{unifiedStalled:true,receiverError:true,unifiedAddress:true},{...waiting,showReceiverError:true,showRestart:true}],
   ['invoice',{unifiedStalled:true,receiverError:true,lightningStartError:true},noInvoice],
@@ -80,6 +75,29 @@ test('Receive maps address, invoice and background reports to the right view',()
   ['invoice',failed,startupFailed],
  ];
  for(const [payload,flags,expected] of cases){
-  assert.deepEqual(receiveView.showReceiveStatus(payload,{...idle,...flags}),expected,`${payload} ${JSON.stringify(flags)}`);
+  const {showDescription,...status}=showReceiveStatus(payload,{...idle,...flags});
+  assert.deepEqual(status,expected,`${payload} ${JSON.stringify(flags)}`);
+ }
+});
+
+test('Receive hides the payment description when an error leaves the code unavailable',()=>{
+ const cases:Array<[ReceivePayload,Partial<typeof idle>,boolean]>=[
+  ['lightning',{receiverError:true},false],
+  ['lightning',{receiverError:true,swaps:true},false],
+  ['lightning',{lightningStartError:true},false],
+  ['lightning',{lightningStartError:true,unifiedAddress:true},true],
+  ['lightning',{receiverError:true,unifiedAddress:true},true],
+  ['lightning',{unifiedStalled:true},true],
+  ['lightning',{startupError:true},true],
+  ['invoice',{lightningStartError:true},false],
+  ['invoice',{lightningStartError:true,swaps:true},false],
+  ['invoice',{unifiedStalled:true,receiverError:true},true],
+  ['invoice',{},true],
+  ['unified',{receiverError:true,lightningStartError:true},true],
+  ['shielded',{receiverError:true,lightningStartError:true},true],
+  ['arkade',{receiverError:true,lightningStartError:true},true],
+ ];
+ for(const [payload,flags,expected] of cases){
+  assert.equal(showReceiveStatus(payload,{...idle,...flags}).showDescription,expected,`${payload} ${JSON.stringify(flags)}`);
  }
 });

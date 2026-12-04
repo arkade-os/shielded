@@ -69,14 +69,15 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  stopConfirm:copied(RW,'This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.'),checkFailed:copied(RW,'The wallet can’t check its unconfirmed payments.'),releaseFailed:copied(RW,'Couldn’t stop waiting. Nothing changed.'),journalInvalid:copied('src/native/mutations.ts','The native payment journal is invalid; funds remain reserved.'),details:copied(RW,'Details','<details><summary>Details</summary>{journalError}</details>'),dismiss:copied(RW,'Dismiss',">Dismiss</button></p></section>}"),
  fees:copied(RW,'Fees & test funds',"<summary>Fees & test funds</summary>"),intoPool:copied(RW,'Sats sent here move into the pool while this wallet is open.'),renew:copied(RW,'Renew expiring sats',">Renew expiring sats</button>"),backOn:copied(RW,'BACK ON ARKADE FROM THE POOL',"<small>BACK ON ARKADE FROM THE POOL</small>"),stayOn:copied(RW,'These sats are outside your private balance until you move them back.'),shieldAgain:copied(RW,'Shield again',">Shield again</button></div>}"),
  claimLinks:copied(RW,'Your claim links',"<h2>Your claim links</h2>"),unclaimed:copied(RW,'Unclaimed',"unclaimed:'Unclaimed'"),copyLink:copied(RW,'Copy link',"label=\"Copy link\""),takeBack:copied(RW,'Take back',">Take back</button></div>}"),
- renewNothing:copied(RW,'Nothing changed: none of your sats needed renewing.'),lightningNotice:copied(RW,'Lightning hit a problem in the background.'),reloadLightning:copied(RW,'Reload','onClick={reloadLightning}>Reload</button>'),
+ renewNothing:copied(RW,'Nothing changed: none of your sats needed renewing.'),lightningNotice:copied(RW,'Lightning hit a problem.'),reloadLightning:copied(RW,'Reload','onClick={reloadLightning}>Reload</button>'),
  dismissLightning:copied(RW,'Dismiss','()=>setLightningNotice(undefined))}>Dismiss</button>'),lightningNoticeDetails:copied(RW,'Details','<details><summary>Details</summary>{lightningNotice.message}</details>'),
+ lightningNoticeRaw:copied('src/shielded/lightning-wallet.ts','A saved Lightning receipt is unavailable; it remains unchanged.',"report(new Error('A saved Lightning receipt is unavailable; it remains unchanged.'))"),
  lightningBusy:copied('src/shielded/lightning-wallet.ts','This Lightning payment is running in another tab. It continues there, and this tab takes it over if that tab closes.'),
  limitsOff:INVOICES_OFF,noShow:copied(RW,'No invoice to show.',"lnBoundsError?'No invoice to show.'"),retryLimits:copied(RW,'Try again',">Try again</button></p><details><summary>Details</summary>{lnBoundsError}"),invoiceFailed:copied(RW,'The invoice couldn’t be made.'),retryInvoice:copied(RW,'Try again',">Try again</button></p><details><summary>Details</summary>{invoiceError}"),noInvoice:copied(RW,'No invoice to show.',"invoiceError?'No invoice to show.'"),limitsMissing:copied(RW,'No Lightning invoice limits are available.'),exactInvoice:copied(RW,'A Lightning invoice for this exact amount.'),
  receiveDetails:copied(RW,'Receive details','<summary>Receive details</summary>'),lightningPayout:copied(RW,'This Lightning address pays one Arkade payout address at a time, which this wallet derives and replaces after a payment or once a day.'),
  lightningAddressService:copied(RW,'The Lightning address stays the same and accepts payments while closed. Its service sees each payout address it serves and can link them to this receiver; payers before the next replacement share one address.'),
  receiverUnavailable:copied(RW,'Unified address unavailable'),restartReceive:copied(RW,'Restart private receive','>Restart private receive</button>'),
- receiveStalled:copied(RW,'Private receive did not finish starting.')+copied(RW,' Use Restart private receive below.'),
+ receiveStalled:copied(RW,'Private receive did not finish starting.'),activationStalled:copied(RW,'Private receive stopped making progress.'),restartInstruction:copied(RW,' Use Restart private receive.'),
  lightningStartFailed:copied(RW,'Lightning couldn’t start.','<span>Lightning couldn’t start.</span>'),retryLightningStart:copied(RW,'Try again','onClick={reloadLightning}>Try again</button>'),
  lightningStartDetails:copied(RW,'Details','<details><summary>Details</summary>{lightningStartError}</details>'),
  lightningStartRaw:copied('app/src/shielded-page.ts','Lightning could not start: ')+'Failed to fetch',noStartupInvoice:copied('app/src/receive-view.ts','No invoice to show.'),
@@ -182,10 +183,10 @@ const recovery=<Wallet tab="activity" sheet><ul><li><details open><summary><span
 const receiveDetails=<details className="stock-more"><summary>{T.receiveDetails}</summary><p className="stock-muted">{depositFeeLine(FEE)}</p><p className="stock-muted">{T.lightningPayout} {lightningMinimumLine(FEE)} {T.lightningAddressService}</p></details>;
 const portal=({children,...o}:Partial<Parameters<typeof ReceivePortal>[0]>&Pick<Parameters<typeof ReceivePortal>[0],'mode'|'payload'|'value'|'description'>)=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} onAmount={o.mode==='unified'?noop:undefined} {...o}>{o.mode==='unified'?<>{children}{receiveDetails}</>:children}</ReceivePortal></Wallet>;
 const restartReceive=<button type="button" className="stock-primary stock-mini">{T.restartReceive}</button>;
-const receiverFailure=(message:string)=>portal({mode:'unified',payload:'lightning',value:'',loading:T.receiverUnavailable,description:T.unifiedLine,action:restartReceive,children:<p className="stock-blocked" role="alert">{message}</p>});
+const receiverFailure=(message:string,{value='',amount}:{value?:string;amount?:string}={})=>portal({mode:'unified',payload:'lightning',value,qrValue:value?lightningAddressQr(value):undefined,amount,loading:T.receiverUnavailable,description:value?T.unifiedLine:undefined,action:restartReceive,children:<p className="stock-blocked" role="alert">{message}</p>});
 const lightningStartWarning=<section className="stock-warning" role="alert"><span>{T.lightningStartFailed}</span><p><button type="button" className="stock-ghost stock-mini">{T.retryLightningStart}</button></p><details><summary>{T.lightningStartDetails}</summary>{T.lightningStartRaw}</details></section>;
 function lightningNotice(busy:boolean){
- return <Wallet below={<section className="stock-warning" role="status"><span>{busy?T.lightningBusy:T.lightningNotice}</span><p>{!busy&&<button type="button" className="stock-ghost stock-mini">{T.reloadLightning}</button>}<button type="button" className="stock-ghost stock-mini">{T.dismissLightning}</button></p>{!busy&&<details><summary>{T.lightningNoticeDetails}</summary>Could not read the saved Lightning payment.</details>}</section>}/>;
+ return <Wallet below={<section className="stock-warning" role="status"><span>{busy?T.lightningBusy:T.lightningNotice}</span><p>{!busy&&<button type="button" className="stock-ghost stock-mini">{T.reloadLightning}</button>}<button type="button" className="stock-ghost stock-mini">{T.dismissLightning}</button></p>{!busy&&<details><summary>{T.lightningNoticeDetails}</summary>{T.lightningNoticeRaw}</details>}</section>}/>;
 }
 const swapFailed=copied(RW,'The swap ','`The swap ${i.outcome')+copied(RW,'failed',"'needs recovery':'failed'")+'.';
 function invoicePortal(invoiceStatus:Parameters<typeof showReceiveDescription>[1],loading:string){
@@ -318,7 +319,9 @@ export const STATES:GalleryState[]=[
 
  {id:'receive-unified',group:'receive',render:()=>portal({mode:'unified',payload:'lightning',value:LN_ADDRESS,qrValue:lightningAddressQr(LN_ADDRESS),description:T.unifiedLine})},
  {id:'receive-unified-receiver-failed',group:'receive',render:()=>receiverFailure('Failed to fetch')},
- {id:'receive-unified-receiver-stalled',group:'receive',render:()=>receiverFailure(T.receiveStalled)},
+ {id:'receive-unified-receiver-stalled',group:'receive',render:()=>receiverFailure(T.receiveStalled+T.restartInstruction)},
+ {id:'receive-unified-saved-receiver-stalled',group:'receive',render:()=>receiverFailure(T.activationStalled+T.restartInstruction,{value:LN_ADDRESS})},
+ {id:'receive-unified-receiver-stalled-invalid-amount',group:'receive',render:()=>receiverFailure(T.activationStalled+T.restartInstruction,{value:LN_ADDRESS,amount:'0'})},
  {id:'receive-unified-startup-failed',group:'receive',render:()=>portal({mode:'unified',payload:'lightning',value:LN_ADDRESS,qrValue:lightningAddressQr(LN_ADDRESS),description:T.unifiedLine,children:lightningStartWarning})},
  {id:'receive-shielded',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:SHIELDED,description:T.shieldedLine})},
  {id:'receive-arkade',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine})},
@@ -334,7 +337,7 @@ export const STATES:GalleryState[]=[
  {id:'receive-loading',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:'',loading:T.shieldedLoading,description:T.shieldedLine})},
  {id:'receive-invoice-paid-outcome',group:'receive',render:()=>invoicePortal('funded',T.paid)},
  {id:'receive-invoice-swap-failed',group:'receive',render:()=>invoicePortal('failed',swapFailed)},
- {id:'receive-invoice-startup-failed',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.noStartupInvoice,description:T.exactInvoice,children:lightningStartWarning})},
+ {id:'receive-invoice-startup-failed',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.noStartupInvoice,description:undefined,children:lightningStartWarning})},
  {id:'reach-invoice-retrying',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.invoiceChecking,description:T.exactInvoice})},
  {id:'reach-claim-reading',group:'status',render:()=><Wallet below={<section className="stock-card" tabIndex={-1}><h2>{T.forYou}</h2><p className="stock-muted">Reading the link…</p><button className="stock-ghost stock-mini">{T.dismiss}</button></section>}/>},
 ];

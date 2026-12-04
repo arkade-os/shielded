@@ -179,6 +179,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const quotes=quoteRef.current;
  const poolRef=useRef<RollupPoolStatus|undefined>(undefined);
  const busyRef=useRef(false),restoreRequested=useRef(false),restoring=useRef(false),mounted=useRef(false),createdHere=useRef(false);
+ const invoiceBusyRef=useRef(false),lnBusyRef=useRef(false);
  const cacheRef=useRef<ReturnType<typeof pageCache>|undefined>(undefined),sheetRef=useRef<ReturnType<typeof pageSheet>|undefined>(undefined);
  const sessions=useRef(new Set<()=>Promise<void>>());
  const refreshRef=useRef<{request:(network?:boolean)=>Promise<void>;waitingMs:number}|undefined>(undefined);
@@ -325,19 +326,19 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const lightning=async(action:(service:LnurlService|undefined)=>Promise<void>)=>{
   if(!wallet?.swaps||restoreRequested.current||restoring.current)return;
   const service=lnurlRef.current;
-  setLnBusy(true);setReceiverError('');
+  lnBusyRef.current=true;setLnBusy(true);setReceiverError('');
   try{await action(service);}catch(error){if(receiveCurrent(service))lnFail(error);}
-  finally{if(mounted.current&&lnurlRef.current===service)setLnBusy(false);}
+  finally{if(mounted.current&&lnurlRef.current===service){lnBusyRef.current=false;setLnBusy(false);}}
  };
  const createInvoice=async(amount:bigint)=>{
   const swaps=wallet?.swaps;if(!swaps||restoreRequested.current||restoring.current)return;
   const current=()=>mounted.current&&!restoring.current&&lnLimits.current===swaps;
-  setInvoiceBusy(true);setInvoiceError('');
+  invoiceBusyRef.current=true;setInvoiceBusy(true);setInvoiceError('');
   try{
    const r=await swaps.receive({via:'lightning',amount});
    if(current()){invoiceTried.current=undefined;setInvoice({id:r.id,bolt11:r.artifact.bolt11,outcome:r.outcome,amount,pays:r.give.amount,fee:r.fee.amount});}
   }catch(error){if(current())setInvoiceError(noSwapErrorText(error)??errorText(error));}
-  finally{if(mounted.current)setInvoiceBusy(false);}
+  finally{if(mounted.current){invoiceBusyRef.current=false;setInvoiceBusy(false);}}
  };
  // A nameless receiver is never shown: the activation that registered it names it before it resolves.
  const showReceiver=(service:LnurlService,receiver:LnurlReceiver)=>{const address=receiver.lightningAddress;if(address&&receiveCurrent(service)){const storage=receiveRecoveryStorage();if(storage)clearPrivateReceiveRestart(storage);unifiedAddressRef.current=address;setUnifiedAddress(address);unifiedStalledRef.current=false;setUnifiedStalled(false);setUnifiedStage('Unified address ready');setReceiverError('');}};
@@ -356,11 +357,11 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    showReceiver(service,await service.claimName({privately:true}));
   }));
  };
- const lightningReloadDisabled=()=>busy||handleBusy.current||actions.current!.busy;
+ const lightningReloadDisabled=(target=wallet)=>busyRef.current||handleBusy.current||actions.current!.busy||invoiceBusyRef.current||lnBusyRef.current||target?.swaps?.recoveryRunning()===true;
  const reloadLightning=()=>{if(!lightningReloadDisabled())reload();};
  const retryPrivateReceive=():boolean=>{
   if(actions.current!.busy)return false;
-  if(unifiedStalledRef.current){void retryUnified();return false;}
+  if(unifiedStalledRef.current){if(!lightningReloadDisabled())void retryUnified();return false;}
   if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
   if(startupError||receiverError)reloadLightning();
   return false;
@@ -397,6 +398,9 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   let nativeOpened=false;
  let autoRestartTimer:ReturnType<typeof setTimeout>|undefined;
  let stopReceiveWatchdogs=()=>{};
+  const stopReceiveRestarts=()=>{
+   stopReceiveWatchdogs();if(autoRestartTimer!==undefined)clearTimeout(autoRestartTimer);autoRestartTimer=undefined;
+  };
  let stopOpeningProgress=()=>{};
   const startController=new AbortController();
   unifiedStalledRef.current=false;setUnifiedStalled(false);setUnifiedStage('Starting the private Lightning service');
@@ -442,26 +446,40 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
     });
     nativeOpened=true;
     void created.started.catch(error=>{if(session.active()&&!restoring.current&&mounted.current)setPoolError(errorText(error));});
-    const reportLightningStartError=(error:unknown)=>{if(session.active()&&!restoring.current&&mounted.current)setLightningStartError(errorText(error));};
-    const reportLightningNotice=(error:unknown)=>{if(session.active()&&!restoring.current&&mounted.current)setLightningNotice({message:errorText(error),busy:error instanceof LightningSessionBusy});};
+    let lightningStartupFailed=false;
+    const reportLightningStartError=(error:unknown)=>{
+     if(session.active()&&!restoring.current&&mounted.current){
+      lightningStartupFailed=true;stopReceiveRestarts();setLightningStartError(errorText(error));
+      setLightningNotice(current=>current?.busy?undefined:current);
+     }
+    };
+    const reportLightningNotice=(error:unknown)=>{
+     if(session.active()&&!restoring.current&&mounted.current){
+      const notice={message:errorText(error),busy:error instanceof LightningSessionBusy};
+      if(notice.busy&&lightningStartupFailed)return;
+      setLightningNotice(current=>notice.busy&&current&&!current.busy?current:notice);
+     }
+    };
     const restartStalled=(message:string,stillCurrent:()=>boolean)=>{
      if(!stillCurrent()||autoRestartTimer)return;
      unifiedStalledRef.current=true;setUnifiedStalled(true);
      if(document.hidden){setReceiverError(`${message} Return to Shielded and restart private receive.`);return;}
      const storage=receiveRecoveryStorage();
-     if(!storage||!claimPrivateReceiveRestart(storage)){setReceiverError(`${message} Use Restart private receive below.`);return;}
+     if(!storage||!claimPrivateReceiveRestart(storage)){setReceiverError(`${message} Use Restart private receive.`);return;}
      setUnifiedStage('Restarting private receive');
      setReceiverError(`${message} Restarting private receive automatically once.`);
-     autoRestartTimer=setTimeout(()=>{
-     autoRestartTimer=undefined;
-     if(!stillCurrent())return;
-     restartWhenVisible(()=>document.hidden,reload,()=>{
+     const deferRestart=()=>{
       setUnifiedStage('Private receive stalled');
-      setReceiverError(`${message} Use Restart private receive below.`);
-     });
+      setReceiverError(`${message} Use Restart private receive.`);
+     };
+     autoRestartTimer=setTimeout(()=>{
+      autoRestartTimer=undefined;
+      if(!stillCurrent()||!unifiedStalledRef.current)return;
+      if(lightningReloadDisabled(created)){deferRestart();return;}
+      restartWhenVisible(()=>document.hidden,reload,deferRestart);
      },800);
     };
-   stopReceiveWatchdogs();
+   stopReceiveRestarts();
    const startupWatchdog=createProgressWatchdog(PRIVATE_RECEIVE_STALL_MS,()=>restartStalled('Private receive did not finish starting.',()=>mounted.current&&!restoring.current&&!lnurlRef.current));
    const activationWatchdog=createProgressWatchdog(PRIVATE_RECEIVE_STALL_MS,()=>restartStalled('Private receive stopped making progress.',()=>receiveCurrent(lnurl)));
    stopReceiveWatchdogs=()=>{startupWatchdog.stop();activationWatchdog.stop();};
@@ -521,9 +539,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   const close=()=>{
    stopOpeningProgress();
    startController.abort();
-   stopReceiveWatchdogs();
-   if(autoRestartTimer)clearTimeout(autoRestartTimer);
-   autoRestartTimer=undefined;
+   stopReceiveRestarts();
    const closed=session.close();for(const off of unwatch.splice(0))off();sheetOwner.stop();
    return finishClose(closed);
   };
@@ -872,12 +888,12 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const receiveValue=receiveBlocked?'':receivePayload==='arkade'?funding:receivePayload==='shielded'?address:receivePayload==='invoice'?liveInvoice?.bolt11??'':unifiedAddress;
  const receivePaymentValue=receiveMode!=='unified'&&amountNow?amountQrValue(receiveMode,receiveValue,amountNow,requestMeta&&{assetId:requestAsset,decimals:requestMeta.decimals}):undefined;
  const receiveQr=receivePayload==='invoice'?liveInvoice&&invoiceQr(liveInvoice.bolt11):receivePayload==='lightning'?receiveValue?lightningAddressQr(receiveValue):undefined:receivePaymentValue;
- const receiveDescription=receiveBlocked?'Receive is unavailable while the wallet is being restored.':!showReceiveDescription(receivePayload,shownInvoice?.outcome)?undefined:receivePayload==='arkade'?feePaused?'New deposits are paused until you accept the updated fee.':'Eligible deposits move into your private balance while this wallet is open.'
+ const receiveStatus=showReceiveStatus(receivePayload,{receiverError:!!receiverError,lightningStartError:!!lightningStartError,unifiedStalled,unifiedAddress:!!unifiedAddress,swaps:!!wallet?.swaps,startupError:!!startupError});
+ const receiveDescription=receiveBlocked?'Receive is unavailable while the wallet is being restored.':!receiveStatus.showDescription||!showReceiveDescription(receivePayload,shownInvoice?.outcome)?undefined:receivePayload==='arkade'?feePaused?'New deposits are paused until you accept the updated fee.':'Eligible deposits move into your private balance while this wallet is open.'
   :receivePayload==='invoice'?liveInvoice?invoiceLine(liveInvoice,fee):'A Lightning invoice for this exact amount.'
   :receivePayload==='lightning'?'Any Lightning wallet can pay this address.'
   :'Share this for direct private payments inside the pool.';
- const receiveStatus=showReceiveStatus(receivePayload,{receiverError:!!receiverError,lightningStartError:!!lightningStartError,lightningNotice:!!lightningNotice,unifiedStalled,unifiedAddress:!!unifiedAddress,swaps:!!wallet?.swaps,startupError:!!startupError});
- const receiveAction=!receiveBlocked&&receiveStatus.showRestart?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'} onClick={()=>{if(flushSync(retryPrivateReceive))focusReceiveCode();}}>Restart private receive</button>:undefined;
+ const receiveAction=!receiveBlocked&&receiveStatus.showRestart?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'||(unifiedStalled&&lightningReloadDisabled())} onClick={()=>{if(flushSync(retryPrivateReceive))focusReceiveCode();}}>Restart private receive</button>:undefined;
  const receiveLoading=receiveBlocked?'Restoring wallet…':receivePayload==='arkade'?'Preparing your Arkade address…':receivePayload==='shielded'?'Preparing your shielded address…'
   :receivePayload==='invoice'?receiveStatus.invoiceStartupStatus??(lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…')
   :unifiedStage==='Restarting private receive'?'Restarting private receive…':receiveStatus.addressUnavailable?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
@@ -946,7 +962,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   {feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is no longer paused.</section>}
    {ready&&poolError&&<p className="stock-blocked">{poolError}</p>}
    {ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setRenewNote(false))}>Dismiss</button></p></section>}
-   {(docked?!sheetOpen:tab==='home')&&lightningNotice&&<section className="stock-warning" role="status"><span>{lightningNotice.busy?lightningNotice.message:'Lightning hit a problem in the background.'}</span>
+   {(docked?!sheetOpen:tab==='home')&&lightningNotice&&<section className="stock-warning" role="status"><span>{lightningNotice.busy?lightningNotice.message:'Lightning hit a problem.'}</span>
     <p>{!lightningNotice.busy&&<button type="button" className="stock-ghost stock-mini" disabled={lightningReloadDisabled()} onClick={reloadLightning}>Reload</button>}<button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setLightningNotice(undefined))}>Dismiss</button></p>
     {!lightningNotice.busy&&<details><summary>Details</summary>{lightningNotice.message}</details>}
    </section>}

@@ -7,7 +7,6 @@ export const showReceiveDescription=(payload:ReceivePayload,invoiceStatus:Outcom
 type ReceiveStatusFlags={
  receiverError:boolean;
  lightningStartError:boolean;
- lightningNotice:boolean;
  unifiedStalled:boolean;
  unifiedAddress:boolean;
  swaps:boolean;
@@ -19,11 +18,13 @@ export function showReceiveStatus(payload:ReceivePayload,{
 }:ReceiveStatusFlags){
  const address=payload==='lightning',invoice=payload==='invoice',waiting=invoice&&!swaps;
  const stalledInvoice=waiting&&unifiedStalled;
+ const addressUnavailable=address&&!unifiedAddress&&(lightningStartError||receiverError);
  return {
-  addressUnavailable:address&&!unifiedAddress&&(lightningStartError||receiverError),
+  addressUnavailable,
   invoiceStartupStatus:waiting?(lightningStartError?'No invoice to show.':'Lightning is still starting…'):undefined,
+  showDescription:!addressUnavailable&&!(invoice&&lightningStartError),
   showStartupFailure:(address||invoice)&&lightningStartError,
   showReceiverError:!lightningStartError&&receiverError&&(address||stalledInvoice),
-  showRestart:!lightningStartError&&(stalledInvoice||(address&&!unifiedAddress&&(unifiedStalled||receiverError||startupError))),
+  showRestart:!lightningStartError&&(stalledInvoice||(address&&(unifiedStalled||(!unifiedAddress&&(receiverError||startupError))))),
  };
 }

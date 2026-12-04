@@ -99,7 +99,7 @@ const EXPECTED:[string,...string[]][]=[
  ['status-activity-rows-long-amount','+1,234,567,890.12345678 LONGTICKER12 · Unverified','Arkade funding · Alexandra Konstantinopoulou-Vanderbilt'],
  ['status-activity-error','Activity couldn’t be loaded.'],
  ['status-renew-nothing','Nothing changed: none of your sats needed renewing.','Dismiss'],
- ['status-lightning-notice','Lightning hit a problem in the background.','Reload','Dismiss','DetailsCould not read the saved Lightning payment.'],
+ ['status-lightning-notice','Lightning hit a problem.','Reload','Dismiss','DetailsA saved Lightning receipt is unavailable; it remains unchanged.'],
  ['status-lightning-busy','This Lightning payment is running in another tab. It continues there, and this tab takes it over if that tab closes.','Dismiss'],
  ['status-fee-accepted','New fee accepted. Shielding is no longer paused.'],
  ['status-fee-failed','Shielding is paused','Accept the new feeThe new fee couldn’t be accepted.DetailsThe wallet was closed.'],
@@ -131,7 +131,9 @@ const EXPECTED:[string,...string[]][]=[
  ['contacts-save-offer','as a contact?'],
  ['receive-unified','Any Lightning wallet can pay this address.'],
  ['receive-unified-receiver-failed','Unified address unavailable','Restart private receive','Failed to fetch'],
- ['receive-unified-receiver-stalled','Unified address unavailable','Restart private receive','Private receive did not finish starting. Use Restart private receive below.'],
+ ['receive-unified-receiver-stalled','Unified address unavailable','Restart private receive','Private receive did not finish starting. Use Restart private receive.'],
+ ['receive-unified-saved-receiver-stalled','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Restart private receive','Private receive stopped making progress. Use Restart private receive.'],
+ ['receive-unified-receiver-stalled-invalid-amount','Enter a valid amount to show your payment QR.','Restart private receive','Private receive stopped making progress. Use Restart private receive.'],
  ['receive-unified-startup-failed','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Lightning couldn’t start.','Try again','DetailsLightning could not start: Failed to fetch'],
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
@@ -178,6 +180,11 @@ test('the waiting invoice encodes the payer amount shown in its description',()=
  assert.equal(hrp,`lntbs${Number(amount.replaceAll(',',''))*10}n`);
 });
 
+test('the expand control identifies a full invoice or address',()=>{
+ assert.match(renderState('receive-invoice-waiting'),/<button[^>]*class="receive-address-value"[^>]*title="Show full invoice"/);
+ assert.match(renderState('receive-shielded'),/<button[^>]*class="receive-address-value"[^>]*title="Show full address"/);
+});
+
 test('Unified fixtures include Receive details with the fee and payout terms',()=>{
  for(const {id} of STATES.filter(state=>state.group==='receive')){
   const html=renderState(id);
@@ -188,30 +195,46 @@ test('Unified fixtures include Receive details with the fee and payout terms',()
 
 for(const [id,message] of [
  ['receive-unified-receiver-failed','Failed to fetch'],
- ['receive-unified-receiver-stalled','Private receive did not finish starting. Use Restart private receive below.'],
+ ['receive-unified-receiver-stalled','Private receive did not finish starting. Use Restart private receive.'],
 ] as const){
  test(`${id} shows the receiver alert and restart control`,()=>{
   const html=renderState(id);
   assert.match(html,/<div class="receive-empty" role="status">.*?<span>Unified address unavailable<\/span><\/div>/);
   assert.match(html,/<div class="receive-action"><button type="button" class="stock-primary stock-mini">Restart private receive<\/button><\/div>/);
   assert.ok(html.includes(`<p class="stock-blocked" role="alert">${message}</p>`));
+  assert.doesNotMatch(html,/class="receive-description"/);
  });
 }
 
-for(const [id,code] of [
- ['receive-unified-startup-failed',/<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/],
- ['receive-invoice-startup-failed',/<div class="receive-empty" role="status">.*?<span>No invoice to show\.<\/span><\/div>/],
+test('a stalled receiver with a saved name keeps its code and offers restart',()=>{
+ const html=renderState('receive-unified-saved-receiver-stalled');
+ assert.match(html,/<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/);
+ assert.match(html,/<div class="receive-action"><button type="button" class="stock-primary stock-mini">Restart private receive<\/button><\/div>/);
+ assert.match(html,/<p class="receive-description">Any Lightning wallet can pay this address\.<\/p>/);
+});
+
+test('invalid input hides the code while stalled receiver restart stays available',()=>{
+ const html=renderState('receive-unified-receiver-stalled-invalid-amount');
+ assert.match(html,/<input[^>]*aria-invalid="true"[^>]*value="0"/);
+ assert.doesNotMatch(html,/class="receive-qr-control"|<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/);
+ assert.match(html,/<div class="receive-action"><button type="button" class="stock-primary stock-mini">Restart private receive<\/button><\/div>/);
+});
+
+for(const [id,code,description] of [
+ ['receive-unified-startup-failed',/<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/,true],
+ ['receive-invoice-startup-failed',/<div class="receive-empty" role="status">.*?<span>No invoice to show\.<\/span><\/div>/,false],
 ] as const){
  test(`${id} shows the startup alert and reload action`,()=>{
   const html=renderState(id);
   assert.match(html,code);
   assert.match(html,/<section class="stock-warning" role="alert"><span>Lightning couldn’t start\.<\/span><p><button type="button" class="stock-ghost stock-mini">Try again<\/button><\/p><details><summary>Details<\/summary>Lightning could not start: Failed to fetch<\/details><\/section>/);
   assert.doesNotMatch(html,/Restart private receive|Lightning is still starting…/);
+  assert.equal(/class="receive-description"/.test(html),description);
  });
 }
 
 test('the ordinary Lightning notice offers reload, dismiss and details',()=>{
- assert.match(renderState('status-lightning-notice'),/<section class="stock-warning" role="status"><span>Lightning hit a problem in the background\.<\/span><p><button type="button" class="stock-ghost stock-mini">Reload<\/button><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><details><summary>Details<\/summary>Could not read the saved Lightning payment\.<\/details><\/section>/);
+ assert.match(renderState('status-lightning-notice'),/<section class="stock-warning" role="status"><span>Lightning hit a problem\.<\/span><p><button type="button" class="stock-ghost stock-mini">Reload<\/button><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><details><summary>Details<\/summary>A saved Lightning receipt is unavailable; it remains unchanged\.<\/details><\/section>/);
 });
 
 test('the busy Lightning notice offers only dismissal',()=>{
