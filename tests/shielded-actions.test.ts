@@ -8,10 +8,10 @@ import {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
 import type {EpochBuiltSpend} from '../packages/protocol/src/rollup/epoch-circuit.ts';
 import {rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
-import type {ShieldPlan} from '../src/shielded/pool.ts';
+import type {ArkCoin,ShieldPlan} from '../src/shielded/pool.ts';
 import {PRIVATE_SIGN_POLL_MS,PRIVATE_SUBMIT_JITTER_MS} from '../src/shielded/network-privacy.ts';
 import {submitAll} from '../src/shielded/submit.ts';
-import {NoteReservation,coversWithdrawal,mergeAssetFields,needsRenewal,nextShieldPlan,programOf,shieldTitle,shieldedSteps,topThree} from '../src/shielded/wallet.ts';
+import {NoteReservation,coinExpiry,coversWithdrawal,mergeAssetFields,needsRenewal,nextShieldPlan,programOf,shieldTitle,shieldedSteps,topThree} from '../src/shielded/wallet.ts';
 import {batchWitnessOutput} from './fixtures/batch-witness.ts';
 import {epochPool} from './fixtures/epoch-pool.ts';
 
@@ -178,6 +178,30 @@ test('renewal is offered only for coins the pool would refuse as near expiry',()
  assert.equal(needsRenewal([coin(100),coin(20)],now,floor),true);
  assert.equal(needsRenewal([{txid:'a'.repeat(64),vout:0,value:900}],now,floor),false,'a coin with no expiry needs nothing');
  assert.equal(needsRenewal([],now,floor),false);
+});
+
+test('coin expiry splits due plain coins by state and keeps the soonest future expiry',()=>{
+ const now=1_000_000,floor=25*3600_000;
+ const coin=(vout:number,value:number,expiry:Partial<ArkCoin>={}):ArkCoin=>({txid:'aa'.repeat(32),vout,value,...expiry});
+ const coins=[
+  coin(0,500,{expiresAt:now+floor,assets:[]}),
+  coin(1,2_000,{expiresAt:now+floor+1}),
+  coin(2,1,{expiresAt:now+1}),
+  coin(3,700,{expiresAt:now+floor-1}),
+  coin(4,600,{expiresAt:now,swept:false}),
+  coin(5,800,{expiresAt:now-1}),
+  coin(6,900,{expiresAt:now-1,swept:true}),
+  coin(7,4,{expiresAt:now+2,swept:true}),
+  coin(8,2_000,{expiresAt:now+floor+1,swept:true}),
+  coin(9,2_000,{swept:true}),
+  coin(10,2_000),
+  coin(11,2_000,{expiresAt:now+4,assets:[{assetId:'ee'.repeat(34),amount:1n}]}),
+  coin(12,2_000,{expiresAt:now+3}),
+  coin(13,2_000,{expiresAt:now+2,swept:true}),
+ ];
+ const excluded=(c:ArkCoin)=>c===coins[12]||c===coins[13];
+ assert.deepEqual(coinExpiry(coins,now,excluded),{expiring:1201,pastExpiry:1400,swept:904,soonestExpiry:now+1});
+ assert.deepEqual(coinExpiry([coins[8],coins[9],coins[10]],now,excluded),{expiring:0,pastExpiry:0,swept:0});
 });
 
 const poseidon=await buildPoseidon();

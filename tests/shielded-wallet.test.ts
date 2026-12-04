@@ -1146,6 +1146,20 @@ test('generic native selection excludes shield inputs and output txids while dis
  }finally{proof.resolve();await finished;await wallet.dispose();}
 });
 
+test('wallet coin expiry excludes payouts and each application reservation',async()=>{
+ const wallet=await open(),now=1_000_000;
+ const due=(byte:string,value:number)=>({...coin(byte.repeat(32),value),expiresAt:now+1});
+ const pending=due('aa',1000),used=due('bb',2000),selfSend=due('cc',4000),payout=due('dd',8000);
+ const coins=[pending,{...pending,vout:1,value:20},used,{...used,vout:1,value:30},selfSend,{...selfSend,vout:1},payout];
+ try{
+  (wallet as any).pendingOutpoints=()=>new Set([`${pending.txid}:0`]);
+  (wallet as any).used.add(`${used.txid}:0`);
+  (wallet as any).usedTxids.add(selfSend.txid);
+  wallet.account.txids.add(payout.txid);
+  assert.deepEqual(wallet.coinExpiry(coins,now),{expiring:50,pastExpiry:0,swept:0,soonestExpiry:now+1});
+ }finally{await wallet.dispose();}
+});
+
 test('overlapping native operations block shielding across coin lookup and keep the guard until both finish',async t=>{
  const wallet=await open(),input=coin(),lookup=deferred<ReturnType<typeof coin>[]>(),sent=deferred<string>(),settled=deferred<string>();
  readyDeposit(wallet);wallet.prover={prove:async()=>{throw new Error('unexpected shield');}};
@@ -2701,5 +2715,42 @@ test('renew says it started only right before it settles, and passes every error
   assert.equal(await wallet.renew(started),'renewed');assert.deepEqual([seen,calls],[1,1]);
   fail=true;
   assert.equal(await wallet.renew(started).catch((error:unknown)=>error),refused);assert.deepEqual([seen,calls],[2,2]);
+ }finally{await wallet.dispose();}
+});
+
+async function setRenewalVtxos(t:TestContext,wallet:ShieldedWallet,states:readonly {isSwept:boolean;expiresAt?:Date;expiresAtHeight?:number}[]){
+ const script=hex.encode(ArkAddress.decode(await wallet.getAddress()).pkScript),manager=await wallet.getContractManager();
+ const [contract]=await manager.getContracts({script});
+ assert.ok(contract);
+ const vtxos=states.map((state,vout)=>({...coin(),vout,script,createdAt:new Date(1),isSpent:false,isUnrolled:false,isPreconfirmed:true,commitmentTxIds:[],...state}));
+ t.mock.method(manager,'getContractsWithVtxos',async()=>[{contract,vtxos}]);
+}
+
+test('coin discovery keeps swept state even without a timestamp',async t=>{
+ const wallet=await open(),expiry=new Date(1);
+ try{
+  await setRenewalVtxos(t,wallet,[{isSwept:true,expiresAt:expiry},{isSwept:false,expiresAt:expiry},{isSwept:true,expiresAtHeight:123},{isSwept:true}]);
+  assert.deepEqual(await wallet.coins(),[
+   {...coin(),swept:true,expiresAt:1},
+   {...coin(),vout:1,swept:false,expiresAt:1},
+   {...coin(),vout:2,swept:true},
+   {...coin(),vout:3,swept:true},
+  ]);
+ }finally{await wallet.dispose();}
+});
+
+for(const [name,state,shouldRenew] of [
+ ['a swept coin due by timestamp',{isSwept:true,expiresAt:new Date(1)},true],
+ ['a past-expiry unswept coin',{isSwept:false,expiresAt:new Date(1)},true],
+ ['a swept coin with height-only expiry',{isSwept:true,expiresAtHeight:123},false],
+ ['a swept coin without expiry',{isSwept:true},false],
+ ['a swept coin outside the renewal window',{isSwept:true,expiresAt:new Date(Date.now()+26*3600_000)},false],
+] as const)test(`renew ${shouldRenew?'calls settle once with':'leaves alone'} ${name}`,async t=>{
+ const wallet=await open();
+ try{
+  await setRenewalVtxos(t,wallet,[state]);
+  const settle=t.mock.method(wallet,'settle',async()=>'renewed');
+  assert.equal((await wallet.coins()).length,1);
+  assert.deepEqual([await wallet.renew(),settle.mock.calls.map(call=>call.arguments)],shouldRenew?['renewed',[[]]]:[undefined,[]]);
  }finally{await wallet.dispose();}
 });

@@ -156,7 +156,7 @@ export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Pr
  }
 }
 
-export interface ArkCoin {txid:string;vout:number;value:number;expiresAt?:number;assets?:{assetId:string;amount:bigint}[]}
+export interface ArkCoin {txid:string;vout:number;value:number;expiresAt?:number;swept?:boolean;assets?:{assetId:string;amount:bigint}[]}
 export type ShieldPlan={kind:'btc';coins:ArkCoin[];amount:number}|{kind:'asset';coin:ArkCoin;assetId:string;units:bigint};
 export const depositFeeFor=(status:RollupPoolStatus|undefined)=>parseDepositFee(status?.pool?.depositFee);
 /** Exact only for a plan shieldPlan returned: several payouts unreduced read 0, though the coin merging them would pay. */

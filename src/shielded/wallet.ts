@@ -121,7 +121,21 @@ const feePaused=(fee:DepositFeeSchedule)=>`Deposits are paused: this pool now ch
 const validSchedule=(value:unknown,name:string)=>{const schedule=parseDepositFeeSchedule(value);if(!schedule)throw new Error(`${name} must be {fixedSats,bps}: whole, non-negative numbers, with bps at most 10000.`);return schedule;};
 export const nextShieldPlan=(coins:readonly ArkCoin[],o:{skip:(c:ArkCoin)=>boolean;used:ReadonlySet<string>;listed:ReadonlySet<string>;now:number;floorMs:number;fee?:Parameters<typeof shieldPlan>[4];maxCoins?:number})=>
  shieldPlan(coins.filter(c=>!o.skip(c)&&!o.used.has(`${c.txid}:${c.vout}`)),o.listed,o.now,o.floorMs,o.fee,o.maxCoins);
-export const needsRenewal=(coins:readonly ArkCoin[],now:number,floorMs:number)=>coins.some(c=>c.expiresAt!==undefined&&c.expiresAt-now<=floorMs);
+const isRenewalDue=(coin:ArkCoin,now:number,floorMs:number):coin is ArkCoin&{expiresAt:number}=>coin.expiresAt!==undefined&&coin.expiresAt-now<=floorMs;
+export const needsRenewal=(coins:readonly ArkCoin[],now:number,floorMs:number)=>coins.some(coin=>isRenewalDue(coin,now,floorMs));
+export function coinExpiry(coins:readonly ArkCoin[],now:number,excluded?:(coin:ArkCoin)=>boolean){
+ const expiry:{expiring:number;pastExpiry:number;swept:number;soonestExpiry?:number}={expiring:0,pastExpiry:0,swept:0};
+ for(const coin of coins){
+  if(coin.assets?.length||!isRenewalDue(coin,now,SHIELD_FLOOR_MS)||excluded?.(coin))continue;
+  if(coin.swept)expiry.swept+=coin.value;
+  else if(coin.expiresAt<=now)expiry.pastExpiry+=coin.value;
+  else{
+   expiry.expiring+=coin.value;
+   expiry.soonestExpiry=Math.min(expiry.soonestExpiry??coin.expiresAt,coin.expiresAt);
+  }
+ }
+ return expiry;
+}
 export const mergeAssetFields=(reserves:Record<string,string>|undefined)=>[BTC_ASSET,...Object.keys(reserves??{}).map(assetFieldOfId)];
 export const programOf=(address:string)=>ArkAddress.decode(address).pkScript.subarray(2);
 export const topThree=(notes:{amount:bigint}[])=>[...notes].sort((a,b)=>a.amount<b.amount?1:a.amount>b.amount?-1:0).slice(0,3).reduce((sum,n)=>sum+n.amount,0n);
@@ -554,7 +568,11 @@ export class ShieldedWallet extends Wallet {
 
  async coins():Promise<ArkCoin[]>{
   this.assertOpen();
-  return (await this.getSpendableVtxos()).map(v=>({txid:v.txid,vout:v.vout,value:v.value,...(v.expiresAt instanceof Date?{expiresAt:v.expiresAt.getTime()}:{}),...(v.assets?.length?{assets:v.assets.map(a=>({assetId:a.assetId,amount:BigInt(a.amount)}))}:{})}));
+  return (await this.getSpendableVtxos()).map(v=>({txid:v.txid,vout:v.vout,value:v.value,swept:!!v.isSwept,...(v.expiresAt instanceof Date?{expiresAt:v.expiresAt.getTime()}:{}),...(v.assets?.length?{assets:v.assets.map(a=>({assetId:a.assetId,amount:BigInt(a.amount)}))}:{})}));
+ }
+ coinExpiry(coins:readonly ArkCoin[],now=Date.now()){
+  const pending=this.pendingOutpoints?.();
+  return coinExpiry(coins,now,coin=>this.isPoolPayout(coin)||this.reserved(coin,pending));
  }
  isPoolPayout(coin:{txid:string}){return this.account.txids.has(coin.txid);}
  async restoreLightningSpends(store?:LightningSpendStore):Promise<void>{
