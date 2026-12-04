@@ -24,7 +24,7 @@ type ReceivePortalProps={
  onAmount?:(amount:string)=>void;
  request?:{options:readonly ReceiveAsset[];assetId:string;onAsset:(assetId:string)=>void};
  loading?:string;
- description:string;
+ description?:string;
  action?:ReactNode;
  children?:ReactNode;
 };
@@ -123,7 +123,7 @@ export function ReceivePortal({active=true,unified=true,mode,payload,onModeChang
      :<div className="receive-empty" role="status"><Icon name={modes[selected]?.[2]??'shield'} size={34}/><span>{invalidAmount?'Enter a valid amount to show your payment QR.':loading??'Your address will appear here.'}</span></div>}
     {displayValue&&<div className="receive-address"><span>{LABELS[payload]}</span>{short(displayValue)===displayValue?<code>{displayValue}</code>:<button type="button" className="receive-address-value" aria-expanded={expanded} title={expanded?'Show less':'Show full address'} onClick={()=>setExpanded(open=>!open)}><code>{expanded?displayValue:short(displayValue)}</code></button>}</div>}
    </div>
-   <p className="receive-description">{description}</p>
+   {description!==undefined&&<p className="receive-description">{description}</p>}
    {displayValue&&<div className="receive-controls"><CopyButton value={displayValue} label={invoice?'Copy invoice':/^bitcoin:/i.test(displayValue)?'Copy payment link':'Copy address'}/>{canShare&&<button type="button" className="receive-share" onClick={()=>void navigator.share({text:displayValue}).catch(()=>{})}><Icon name="share" size={17}/>Share</button>}</div>}
    {action&&!invalidAmount&&<div className="receive-action">{action}</div>}
   </div>

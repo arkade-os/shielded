@@ -223,6 +223,12 @@ test('the renew button hands the wallet\'s start signal to the renewal sheet, so
 });
 
 const walletPage=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+
+test('ReceivePortal gets the description decided by the wallet invoice description rule',()=>{
+ const wallet=walletPage();
+ assert.ok(/const receiveDescription=[^\r\n]*:!showReceiveDescription\(receivePayload,shownInvoice\?\.outcome\)\?undefined:/.test(wallet),'the helper controls receiveDescription');
+ assert.ok(/<ReceivePortal\b[^\r\n]*\bdescription=\{receiveDescription\}/.test(wallet),'ReceivePortal receives the computed description');
+});
 test('metadata comes from the wallet\'s own indexer, and its arrival re-renders without a network refresh',()=>{
  const wallet=walletPage(),assets=readFileSync(new URL('../app/src/wallet-assets.ts',import.meta.url),'utf8');
  const onChange=/assetMetadata\(\{storage,details:id=>wallet\.assetManager\.getAssetDetails\(id\),onChange:\(\)=>\{([^}]*)\}\}\)/.exec(wallet)?.[1]??'';

@@ -140,6 +140,8 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-invoice-no-swap','No invoice to show.','No Lightning swap is taking this amount right now.'],
  ['receive-invoice-failed','No invoice to show.','The invoice couldn’t be made.Try againDetailsFailed to fetch'],
  ['receive-loading','Preparing your shielded address…'],
+ ['receive-invoice-paid-outcome','Paid. Receiving the sats…'],
+ ['receive-invoice-swap-failed','The swap failed.'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
 
@@ -150,8 +152,32 @@ test('the gallery\'s state ids are this list, unique and in this order',()=>{
 });
 
 test('every state renders from its fixture alone and shows its own words',()=>{
- const missing=EXPECTED.filter(([id,...phrases])=>{const shown=text(renderToStaticMarkup(createElement(Fragment,null,STATES.find(candidate=>candidate.id===id)!.render())));return !phrases.every(phrase=>shown.includes(phrase));});
+ const missing=EXPECTED.filter(([id,...phrases])=>{const state=STATES.find(candidate=>candidate.id===id);if(!state)return true;const shown=text(renderToStaticMarkup(createElement(Fragment,null,state.render())));return !phrases.every(phrase=>shown.includes(phrase));});
  assert.deepEqual(missing,[]);
+});
+
+function renderState(id:string){
+ const state=STATES.find(candidate=>candidate.id===id);
+ assert.ok(state,id);
+ return renderToStaticMarkup(createElement(Fragment,null,state.render()));
+}
+
+test('paid invoice states show their outcome without an invoice description',()=>{
+ for(const id of ['receive-invoice-paid','receive-invoice-received','receive-invoice-paid-outcome']){
+  assert.doesNotMatch(renderState(id),/class="receive-description"/,id);
+ }
+});
+
+test('a failed swap shows its outcome without an invoice description',()=>{
+ assert.doesNotMatch(renderState('receive-invoice-swap-failed'),/class="receive-description"/);
+});
+
+test('invoice outcome states keep the exact amount field and its remove button',()=>{
+ for(const id of ['receive-invoice-paid','receive-invoice-received','receive-invoice-paid-outcome','receive-invoice-swap-failed']){
+  const html=renderState(id);
+  assert.match(html,/<input\b[^>]*aria-label="Exact amount in sats"/,id);
+  assert.match(html,/<button\b[^>]*aria-label="Remove amount"/,id);
+ }
 });
 
 test('every opening tag the gallery\'s page wrapper copies still stands in RollupWallet.tsx, once',()=>{

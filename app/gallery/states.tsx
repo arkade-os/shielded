@@ -11,6 +11,7 @@ import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu} from '../src/Wall
 import {LinkReview,SendResult,SendReview,paymentReview,type PaymentReview} from '../src/SendReview.tsx';
 import {ContactPicker,ContactsCard,SaveContactOffer} from '../src/WalletContacts.tsx';
 import {ReceivePortal} from '../src/wallet-receive.tsx';
+import {showReceiveDescription} from '../src/receive-view.ts';
 import {LightningRecoveryQuote} from '../src/lightning-recovery.tsx';
 import {TxSheet,type TxSource,type TxView} from '../src/tx-details.tsx';
 import {WalletBrand} from '../src/WalletHeaderActions.tsx';
@@ -169,6 +170,11 @@ const when=new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'
 const row=(kind:string,label:string,amount:string,direction:string)=><li><details><summary><span className={'stock-kind '+kind}>{label}</span><b className={direction}>{amount}</b><time>{when}</time></summary><dl><dt>{T.status}</dt><dd>{T.settled}</dd></dl></details></li>;
 const recovery=<Wallet tab="activity" sheet><ul><li><details open><summary><span className="stock-kind receive">Lightning payment · {T.waitingToShield}</span><b className="in">+50,000 sats</b><time>{new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}</time></summary><dl><dt>{T.where}</dt><dd>{T.payoutPublic}</dd><dt>{T.status}</dt><dd>{T.waitingToShield}</dd><LightningRecoveryQuote service={recoveryService} outpoint={`${TXID}:0`} disabled={false}/></dl></details></li></ul></Wallet>;
 const portal=(o:Partial<Parameters<typeof ReceivePortal>[0]>&Pick<Parameters<typeof ReceivePortal>[0],'mode'|'payload'|'value'|'description'>)=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} {...o}/></Wallet>;
+const swapFailed=copied(RW,'The swap ','`The swap ${i.outcome')+copied(RW,'failed',"'needs recovery':'failed'")+'.';
+function invoicePortal(invoiceStatus:Parameters<typeof showReceiveDescription>[1],loading:string){
+ const description=showReceiveDescription('invoice',invoiceStatus)?T.exactInvoice:undefined;
+ return portal({mode:'unified',payload:'invoice',amount:'2100',onAmount:noop,value:'',loading,description});
+}
 
 export const STATES:GalleryState[]=[
  {id:'onboarding-first',group:'first-run',render:()=>onboarding()},
@@ -298,10 +304,12 @@ export const STATES:GalleryState[]=[
  {id:'receive-arkade-expiring',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more" open><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool} 12,000{T.expiring[0]}{SHIELD_FLOOR_MS/3_600_000}{T.expiring[1]}{T.expiring[2]}</p></details><button type="button" className="stock-ghost stock-mini">{T.renew}</button></ReceivePortal></Wallet>},
  {id:'receive-arkade-private',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more" open><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool} 12,000{T.expiring[0]}{SHIELD_FLOOR_MS/3_600_000}{T.expiring[1]}</p></details><p className="stock-muted">{T.renewNeeds}</p><details className="stock-more" open><summary>{T.howOff}</summary><p className="stock-muted">{T.renewOff[0]}{PRIVATE_FLAG}{T.renewOff[1]}'{T.renewOff[2]}'{T.renewOff[3]}'{T.renewOff[4]}</p></details></ReceivePortal></Wallet>},
  {id:'receive-invoice-waiting',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:INVOICE,qrValue:invoiceQr(INVOICE),description:`${T.waitingFor}2,123${T.serviceKeeps}23${T.satsWord}${invoiceFeeClause(FEE,2123n,23n)}.`})},
- {id:'receive-invoice-paid',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.paid,description:T.exactInvoice})},
- {id:'receive-invoice-received',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.received,description:T.exactInvoice})},
+ {id:'receive-invoice-paid',group:'receive',render:()=>invoicePortal('funding',T.paid)},
+ {id:'receive-invoice-received',group:'receive',render:()=>invoicePortal('claimed',T.received)},
  {id:'receive-invoice-limits-failed',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.noShow,description:T.exactInvoice,children:<section className="stock-warning" role="alert"><span>{T.limitsOff}</span><p><button type="button" className="stock-ghost stock-mini">{T.retryLimits}</button></p><details><summary>{T.details}</summary>{T.limitsMissing}</details></section>})},
  {id:'receive-invoice-no-swap',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.noInvoice,description:T.exactInvoice,children:<p className="stock-blocked" role="alert">{NO_SWAP_LINE}</p>})},
  {id:'receive-invoice-failed',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.noInvoice,description:T.exactInvoice,children:<section className="stock-warning" role="alert"><span>{T.invoiceFailed}</span><p><button type="button" className="stock-ghost stock-mini">{T.retryInvoice}</button></p><details><summary>{T.details}</summary>Failed to fetch</details></section>})},
  {id:'receive-loading',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:'',loading:T.shieldedLoading,description:T.shieldedLine})},
+ {id:'receive-invoice-paid-outcome',group:'receive',render:()=>invoicePortal('funded',T.paid)},
+ {id:'receive-invoice-swap-failed',group:'receive',render:()=>invoicePortal('failed',swapFailed)},
 ];
