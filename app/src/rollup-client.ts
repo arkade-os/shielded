@@ -81,7 +81,7 @@ export const routeCopy=(railId:string)=>railId==='shielded'?{title:'Private paym
 const grouped=(n:number|bigint)=>n.toLocaleString('en-US');
 export const satsText=(n:number|bigint)=>`${grouped(n)} ${Number(n)===1?'sat':'sats'}`;
 export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>privateLimitLine(`${formatAssetAmount(max,decimals)} ${unit}`,capped);
-export const COMBINE_LINE='One payment can use up to three notes, or one note for Lightning, Bitcoin and Arkade payments. Combine joins your two largest notes into one.';
+export const COMBINE_LINE='One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.';
 export type SendKind='private'|'invoice'|'bitcoin'|'arkade'|'other';
 /** In the router's order: a shielded leg pays privately before an Arkade leg, an invoice or a Bitcoin address. */
 export const sendKind=(raw:string,asset=false):SendKind=>{
@@ -89,7 +89,7 @@ export const sendKind=(raw:string,asset=false):SendKind=>{
  return !to||shieldedTargetOf(to)!==undefined?'private':arkTarget(to)?'arkade':asset?'other':invoiceTarget(to)?'invoice':btcTarget(to)?'bitcoin':'other';
 };
 const ONE_NOTE={invoice:'Lightning pays from one note, fee included.',bitcoin:'A Bitcoin payment leaves the pool from one note, fee included.',arkade:'An Arkade payment leaves the pool from one note.'};
-/** The Send form's limit line for one destination class, whether Review may ask for a quote, and whether Combine would make room. */
+/** The Send form's limit line for one destination class, whether Review may ask for a quote, and whether Merge would make room. */
 export function sendLimitFor({kind,amount,free,all,unchecked,privateBrowser,unit,decimals=0}:{kind:SendKind;amount?:bigint;free:NoteView;all:NoteView;unchecked:boolean;privateBrowser:boolean;unit:string;decimals?:number}){
  if(kind==='bitcoin'&&privateBrowser)return {line:'Private networking does not carry Bitcoin payments yet.',reviewable:true,combine:false};
  if(unchecked)return {line:UNCHECKED_NOTES,reviewable:kind!=='private',combine:false};

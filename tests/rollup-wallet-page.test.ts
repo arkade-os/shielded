@@ -209,7 +209,7 @@ test('the send limit formats asset decimals',()=>{
  assert.equal(sendLimitLine(1_250_000n,'units',false),'Up to 1,250,000 units available privately.');
 });
 
-test('the send limit names the route\'s own limit, blocks Review only on the private route, and offers Combine only where joining two notes makes room',()=>{
+test('the send limit names the route\'s own limit, blocks Review only on the private route, and offers Merge only where merging two notes makes room',()=>{
  const free={count:4,largest:400n,topThree:900n,total:1000n},held={count:5,largest:500n,topThree:1200n,total:1500n},few={count:2,largest:300n,topThree:500n,total:500n};
  const limit=(kind:SendKind,amount?:bigint,o:Partial<Parameters<typeof sendLimitFor>[0]>={})=>{const {line,reviewable,combine}=sendLimitFor({kind,amount,free,all:free,unchecked:false,privateBrowser:false,unit:'sats',...o});return [line,reviewable,combine];};
  const capped='You can send up to 900 sats privately in one payment.',lightning='Lightning pays from one note, fee included. Your largest note holds 400 sats.',upTo='Up to 500 sats available privately.';
@@ -225,16 +225,16 @@ test('the send limit names the route\'s own limit, blocks Review only on the pri
  assert.deepEqual((['private','invoice','other'] as const).map(kind=>limit(kind,100n,{unchecked:true})),[[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,true,false],[UNCHECKED_NOTES,true,false]]);
 });
 
-test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Combine keeps the amount',()=>{
+test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Merge keeps the amount',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;'));
  assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendKind(sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),!!assetId),amount:assetId?units:invoiceCarriesAmount(to)?undefined:sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,unit,decimals}):undefined;'));
  assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, so the limit does too');
- assert.ok(wallet.includes("<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>void run(()=>wallet!.combine(sendField),'Combining two notes',undefined,()=>false)}/>"));
+ assert.ok(wallet.includes("<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>void run(()=>wallet!.mergeLargest(sendField),'Merging two notes',undefined,()=>false)}/>"));
  assert.equal(wallet.match(/\|\|sendLimit\?\.reviewable===false\|\|/g)?.length,2,'Review and Send as a link');
  assert.doesNotMatch(wallet,/\.merge\(|sendCapped/);
- assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning, Bitcoin and Arkade payments. Combine joins your two largest notes into one.');
- assert.equal(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine:true},onCombine:()=>{}})),`<p class="stock-muted">Up to 5 sats available privately.</p><p class="stock-muted">${COMBINE_LINE}</p><p><button type="button" class="stock-ghost stock-mini">Combine notes</button></p>`);
+ assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.');
+ assert.equal(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine:true},onCombine:()=>{}})),`<p class="stock-muted">Up to 5 sats available privately.</p><p class="stock-muted">${COMBINE_LINE}</p><p><button type="button" class="stock-ghost stock-mini">Merge two notes</button></p>`);
 });
 
 test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{

@@ -37,13 +37,13 @@ const paid:string[]=[];
 const fakeWallet=(canWithdraw:boolean)=>({poolAddress:POOL,canWithdraw:()=>canWithdraw,assertChecked:()=>{},assertPrivatePayment:()=>{},pay:async(to:string)=>{paid.push(to);return {id:'h'};},withdraw:async(to:string)=>{paid.push(to);return {id:'h'};}} as unknown as ShieldedWallet);
 const route=(raw:string,amount:number)=>{const wallet=fakeWallet(true);return new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never).use(shieldedRail(wallet)).use(shieldedWithdrawRail(wallet)).use(arkRail()).route({raw,amount});};
 
-test('compose can never send: its only handlers ask for a review, edit fields, scan, paste, pick, combine, Max or mint a link',()=>{
+test('compose can never send: its only handlers ask for a review, edit fields, scan, paste, pick, merge, Max or mint a link',()=>{
  const form=compose();
  assert.ok(form.length>0);
  assert.ok(form.startsWith('<form className="stock-send" onSubmit={e=>{e.preventDefault();getQuote();}}>'),'Enter and the primary button only ask for a quote');
  assert.doesNotMatch(form,/submit\(|quotes\.send|quote\.send/);
  const handlers=[...form.matchAll(/on(?:Click|Submit|Combine)=\{/g)].map(m=>{let depth=1,at=m.index+m[0].length;const from=at;while(depth)depth+=form[at]==='{'?1:form[at]==='}'?-1:0,at++;return form.slice(from,at-1);});
- const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>void run\(\(\)=>wallet!\.combine\(sendField\),'Combining two notes',undefined,\(\)=>false\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)$/];
+ const allowed=[/^e=>\{e\.preventDefault\(\);getQuote\(\);\}$/,/onScannerIntentChange\?\.\(true\);setScanning\(true\)/,/^\(\)=>void paste\(\)$/,/^\(\)=>void run\(\(\)=>wallet!\.mergeLargest\(sendField\),'Merging two notes',undefined,\(\)=>false\)$/,/^\(\)=>setAmount\(maxText!\)$/,/^\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)$/];
  for(const handler of handlers)assert.ok(allowed.some(rule=>rule.test(handler)),`unexpected handler in compose: ${handler}`);
  assert.equal(handlers.length,allowed.length,'every allowed handler is present once');
 });

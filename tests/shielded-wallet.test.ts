@@ -913,7 +913,7 @@ test('merge can be asked to consolidate down to a single note, and never past it
  }finally{await wallet.dispose();await lone.dispose();}
 });
 
-test('combine joins the two largest free notes now, though merge is backing off, and a failed combine backs merge off',async()=>{
+test('mergeLargest joins the two largest free notes now, though merge is backing off, and a failed mergeLargest backs merge off',async()=>{
  const wallet=await open(),seen:string[]=[];
  try{
   await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n}]);
@@ -922,9 +922,9 @@ test('combine joins the two largest free notes now, though merge is backing off,
   (wallet as any).mergeRetryAt=Date.now()+60_000;
   assert.equal(await wallet.merge(BTC_ASSET,1),undefined);
   wallet.onAction(handle=>seen.push(handle.title));
-  const handle=await wallet.combine(BTC_ASSET);
+  const handle=await wallet.mergeLargest(BTC_ASSET);
   const held=wallet.account.notes().filter(n=>wallet.inFlight.has(n.nullifier)).map(n=>n.amount).sort();
-  assert.deepEqual([handle?.title,held,seen.at(-1)],['Combining two notes',[200n,300n,400n],'Combining two notes']);
+  assert.deepEqual([handle?.title,held,seen.at(-1)],['Merging two notes',[200n,300n,400n],'Merging two notes']);
   (wallet as any).mergeRetryAt=0;
   await assert.rejects(handle!.settled(),/not proving here/);
   assert.ok((wallet as any).mergeRetryAt>Date.now());
