@@ -445,8 +445,34 @@ test('recovery stays guarded through executor handoff while the receipt waits fo
  }finally{release();await started?.catch(()=>{});await f.service[Symbol.asyncDispose]();}
 });
 
+test('closing during recovery setup prevents the executor from starting',async t=>{
+ const f=await fundedRecoveryFixture(),owner=await lightningOwner(f.base),execute=UnilateralExit.execute;
+ let enter!:()=>void,release!:()=>void,started:Promise<void>|undefined,iteratorStarted=false;
+ const executing=new Promise<void>(r=>{enter=r;}),barrier=new Promise<void>(r=>{release=r;});
+ try{
+  await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
+  t.mock.method(UnilateralExit,'execute',async(...args:Parameters<typeof execute>)=>{
+   enter();await barrier;
+   const executor=await execute(...args),iterate=executor[Symbol.asyncIterator].bind(executor);
+   t.mock.method(executor,Symbol.asyncIterator,()=>{iteratorStarted=true;return iterate();});
+   return executor;
+  });
+  started=f.service.startRecovery(f.outpoint);await Promise.race([executing,started]);
+  await f.service[Symbol.asyncDispose]();
+  const closedStartError=await f.service.startRecovery(f.outpoint).catch((error:unknown)=>error);
+  release();await started.catch(()=>{});
+  assert.equal(iteratorStarted,false);
+  await assert.rejects(started,/closed/);
+  assert.deepEqual(f.sent,[]);
+  assert.equal(f.service.recoveryRunning(),false);
+  assert.equal(f.live.has(`shielded-lightning-${owner}-onchain-exit`),false);
+  assert.equal(f.live.has(recoveryLock(owner,f.outpoint)),false);
+  assert.match(String(closedStartError),/closed/);
+ }finally{release();await started?.catch(()=>{});await f.service.pauseRecovery();await f.service[Symbol.asyncDispose]();}
+});
+
 test('a failed recovery start clears the guard and notifies after the failure',async t=>{
- const f=await fundedRecoveryFixture(),notices:boolean[]=[];let failed=false;
+ const f=await fundedRecoveryFixture(),owner=await lightningOwner(f.base),notices:boolean[]=[];let failed=false;
  try{
   await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
   t.mock.method(f.wallet,'changed',()=>{if(failed)notices.push(f.service.recoveryRunning());});
@@ -455,24 +481,27 @@ test('a failed recovery start clears the guard and notifies after the failure',a
   assert.equal(f.service.recoveryRunning(),false);
   assert.deepEqual(notices,[false]);
   assert.deepEqual(f.sent,[]);
+  assert.equal(f.live.has(`shielded-lightning-${owner}-onchain-exit`),false);
+  assert.equal(f.live.has(recoveryLock(owner,f.outpoint)),false);
  }finally{await f.service[Symbol.asyncDispose]();}
 });
 
 test('starting an already complete recovery clears the guard and notifies on return',async t=>{
- const f=await fundedRecoveryFixture(),notices:boolean[]=[];
+ const f=await fundedRecoveryFixture(),owner=await lightningOwner(f.base),notices:boolean[]=[];
  try{
   const prepared=await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint));
-  await f.journal.saveReceiveState(await lightningOwner(f.base),'onchain-recovery','active-exit',{[f.outpoint]:{...prepared,state:'complete'}});
+  await f.journal.saveReceiveState(owner,'onchain-recovery','active-exit',{[f.outpoint]:{...prepared,state:'complete'}});
   t.mock.method(f.wallet,'changed',()=>{notices.push(f.service.recoveryRunning());});
   await f.service.startRecovery(f.outpoint);
   assert.equal(f.service.recoveryRunning(),false);
   assert.deepEqual(notices,[true,false]);
   assert.deepEqual(f.sent,[]);
+  assert.equal(f.live.has(`shielded-lightning-${owner}-onchain-exit`),false);
  }finally{await f.service[Symbol.asyncDispose]();}
 });
 
 test('a duplicate recovery start preserves the first start guard',async t=>{
- const f=await fundedRecoveryFixture();
+ const f=await fundedRecoveryFixture(),owner=await lightningOwner(f.base);
  let enter!:()=>void,release!:()=>void,started:Promise<void>|undefined;
  const reading=new Promise<void>(r=>{enter=r;}),barrier=new Promise<void>(r=>{release=r;});
  try{
@@ -482,6 +511,7 @@ test('a duplicate recovery start preserves the first start guard',async t=>{
   assert.equal(f.service.recoveryRunning(),true);
   release();await assert.rejects(started,/Recovery journal unavailable/);
   assert.equal(f.service.recoveryRunning(),false);
+  assert.equal(f.live.has(`shielded-lightning-${owner}-onchain-exit`),false);
  }finally{release();await started?.catch(()=>{});await f.service[Symbol.asyncDispose]();}
 });
 

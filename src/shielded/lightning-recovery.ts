@@ -99,7 +99,7 @@ export function createLightningRecovery(o:{owner:string;pool:string;companion:Wa
   finally{await releasePayout?.();await release();}
  };
  const start=async(outpoint:string)=>{
-  if(running())throw new Error('Onchain recovery is already running.');assertOpen();
+  assertOpen();if(running())throw new Error('Onchain recovery is already running.');
   starting=true;let release:(()=>Promise<void>)|undefined,releasePayout:(()=>Promise<void>)|undefined;
   try{
    o.changed();
@@ -120,6 +120,7 @@ export function createLightningRecovery(o:{owner:string;pool:string;companion:Wa
    }});
    record.state='paused';delete record.error;await save(record);
    const executor=await UnilateralExit.execute(o.companion,pkg,{provider,signal});
+   assertOpen();
    const run=(async()=>{
     try{
      for await(const event of executor){
