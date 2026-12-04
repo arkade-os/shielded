@@ -3,7 +3,7 @@ import type {NativeMode,NativeStatus} from '../../src/native/transport.ts';
 export async function openNativeVault(start:()=>Promise<NativeStatus>,read:()=>Promise<string|null>,current:()=>boolean,expected?:{generation?:number;mode:NativeMode;current:()=>boolean}){
  if(!current())return;
  const status=await start();if(!current())return;
- if(status.phase!=='ready')throw new Error(status.error??'Tor is not ready.');
+ if(status.phase!=='ready')throw new Error(status.error??(status.mode==='direct'?'The direct connection is not ready.':'Tor is not ready.'));
  if(expected&&(expected.generation!==undefined&&status.generation!==expected.generation||(status.mode??'tor')!==expected.mode))return;
  if(expected&&!expected.current())return;
  const secret=await read();if(!current())return;

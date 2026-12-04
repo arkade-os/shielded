@@ -25,20 +25,19 @@ function fetchErrorText(error:unknown){
  if(!['GET','HEAD'].includes((error.method??'GET').toUpperCase()))return 'The wallet service request did not finish. Its outcome may be unknown. Check its status before trying again.';
  let url:URL|undefined;try{url=new URL(error.url??'');}catch{}
  const service=url?.hostname.startsWith('mempool.')||url?.pathname.includes('/api/address/')?'Bitcoin explorer':url?.pathname.includes('/v1/indexer/')?'Wallet indexer':'Wallet service';
- const native=url&&/^\/\.shielded-native-session\/[1-9]\d*\//.test(url.pathname);
  const causes:Record<string,string>={
   'Tor connection failed':'The Tor connection failed.',
   'private TLS verification failed':'The service failed secure connection verification.',
   'private HTTP handshake failed':'The service connection failed.',
   'private HTTP request failed; outcome may be unknown':'The service connection was interrupted.',
   'private request timed out; outcome may be unknown':'The service timed out.',
-  'Native network generation is retired or paused':'The private connection was paused.',
+  'Native network generation is retired or paused':'The connection was paused.',
  };
  const cause=typeof error.cause==='string'?error.cause:error.cause instanceof Error?error.cause.message:'';
  // Arti's error-kind wording only: no digits or colons, so no address or URL rides along.
  const kind=/^Tor connection failed: ([a-zA-Z][a-zA-Z ,.()/-]{0,99})$/.exec(cause)?.[1]?.replace(/\.$/,'');
  const reason=Object.hasOwn(causes,cause)?causes[cause]:kind?`The Tor connection failed (${kind}).`:undefined;
- return `${service} could not be reached${native?' through Tor':''}. Wallet data may be out of date.${reason?' '+reason:''}`;
+ return `${service} could not be reached. Wallet data may be out of date.${reason?' '+reason:''}`;
 }
 export const errorText=(error:unknown)=>pausedErrorText(error)??fetchErrorText(error)??(error instanceof Error?error.message:typeof error==='string'?error:'The action failed.');
 // Bounded: an error's cause can point back up its own chain, and the walk must still end.

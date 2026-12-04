@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import {test} from 'node:test';
+import {FetchError} from '@arkade-os/sdk';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {NativeTorHealthState} from '../app/src/native-tor-monitor.ts';
+import {readErrorText} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {default:NativeTorHealth,torPanelPosition}=await import('../app/src/NativeTorHealth.tsx');
@@ -117,10 +119,12 @@ test('a ready Tor transport distinguishes a failed service probe from a bootstra
 });
 
 test('a wallet-data problem reaches the connection panel, which owns the one Reconnect',()=>{
- const html=renderToStaticMarkup(createElement(NativeTorHealth,{health:{status:{phase:'ready',generation:1},check:'ok'},problem:'Bitcoin explorer could not be reached through Tor.',onReconnect:()=>{},onToggleTor:()=>{}}));
+ const url='https://mempool.mutinynet.arkade.sh/.shielded-native-session/1/api/address/private-address/utxo';
+ const problem=readErrorText(new FetchError('Network request failed: GET '+url,{url,method:'GET'}));
+ const html=renderToStaticMarkup(createElement(NativeTorHealth,{health:{status:{phase:'ready',generation:1},check:'ok'},problem,onReconnect:()=>{},onToggleTor:()=>{}}));
  assert.match(html,/data-health="error"/);
  assert.match(html,/Tor connected · wallet data delayed/);
- assert.match(html,/<p class="native-tor-problem">Bitcoin explorer could not be reached through Tor\.<\/p>/);
+ assert.match(html,/<p class="native-tor-problem">Bitcoin explorer could not be reached\. Wallet data may be out of date\.<\/p>/);
  assert.match(html,/<button class="native-tor-switch native-tor-reconnect" type="button"><span>Reconnect<\/span><span class="native-tor-reconnect-hint">New Tor circuits, wallet reopens<\/span><\/button>/);
  assert.doesNotMatch(render({status:{phase:'ready',generation:1},check:'ok'}),/native-tor-reconnect|wallet data delayed/);
  const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
