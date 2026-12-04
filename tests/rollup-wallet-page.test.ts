@@ -190,7 +190,7 @@ test('an invoice takes a typed amount only when it pins none, and Lightning addr
 test('the send limit checks an invoice at its own amount, an amountless one at the typed amount, and an undecodable one at none',()=>{
  const hash=bech32.toWords(new Uint8Array(32).fill(1)),words=[...Array(7).fill(0),1,hash.length>>5,hash.length&31,...hash,...Array(104).fill(0)];
  const pinned=bech32.encode('lntbs21u',words,false),open=bech32.encode('lntbs',words,false),broken=pinned.slice(0,-1)+(pinned.endsWith('q')?'p':'q');
- assert.deepEqual([pinned,`lightning:${pinned}`,`bitcoin:?lightning=${pinned}`].map(raw=>invoiceSats(raw,5n)),[2100n,2100n,2100n]);
+ assert.deepEqual([pinned,`lightning:${pinned}`,`bitcoin:?lightning=${pinned}`,pinned.toUpperCase(),`LIGHTNING:${pinned.toUpperCase()}`].map(raw=>invoiceSats(raw,5n)),[2100n,2100n,2100n,2100n,2100n],'a scanned code is often upper case');
  assert.deepEqual([invoiceSats(open,5n),invoiceSats(open),invoiceSats(broken,5n)],[5n,undefined,undefined]);
 });
 
