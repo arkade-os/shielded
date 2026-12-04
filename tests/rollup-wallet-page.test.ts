@@ -231,7 +231,9 @@ test('ReceivePortal gets the description decided by the wallet invoice descripti
 });
 
 test('claim retry focuses the claim card after showing progress',()=>{
- assert.match(walletPage(),/onClick=\{event=>\{const target=event\.currentTarget\.closest<HTMLElement>\('section\.stock-card'\);flushSync\(\(\)=>\{setClaimView\(undefined\);setClaimRead\(n=>n\+1\);\}\);target\?\.focus\(\);\}\}>Try again/);
+ const page=walletPage();
+ assert.ok(page.includes('{claim&&<section className="stock-card" tabIndex={-1}><h2>'));
+ assert.match(page,/onClick=\{event=>\{const target=event\.currentTarget\.closest<HTMLElement>\('section\.stock-card'\);flushSync\(\(\)=>\{setClaimView\(undefined\);setClaimRead\(n=>n\+1\);\}\);target\?\.focus\(\);\}\}>Try again/);
 });
 
 test('invoice limits retry focuses the Receive code area after clearing the error',()=>{
@@ -272,7 +274,7 @@ for(const [notice,handler] of [
  test(`dismissing the ${notice} moves focus past the dismissed section`,()=>{
   const page=walletPage();
   assert.match(page,new RegExp(`onClick=\\{${handler.source}\\}>Dismiss`));
-  assert.match(page,/const dismissSection=[\s\S]*?const next=[\s\S]*?DOCUMENT_POSITION_FOLLOWING[\s\S]*?!section\.contains\(target\)[\s\S]*?flushSync\(dismiss\);\s*if\(next\?\.isConnected\)\{next\.focus\(\);return;\}\s*const main=page\?\.querySelector\('main'\);\s*if\(main\)\{main\.tabIndex=-1;main\.focus\(\);\}/);
+  assert.match(page,/const dismissSection=[\s\S]*?const next=[\s\S]*?DOCUMENT_POSITION_FOLLOWING[\s\S]*?!section\.contains\(target\)[\s\S]*?!target\.matches\(':disabled,\[tabindex\^="-"\],\[aria-disabled="true"\]'\)[\s\S]*?flushSync\(dismiss\);\s*if\(next\?\.isConnected\)\{next\.focus\(\);return;\}\s*const main=page\?\.querySelector\('main'\);\s*if\(main\)\{main\.tabIndex=-1;main\.focus\(\);\}/);
  });
 }
 

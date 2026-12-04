@@ -146,7 +146,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   const section=button.closest('section')!,page=pageNode.current;
   const next=Array.from(page?.querySelectorAll<HTMLElement>('a[href],button,input,select,textarea,summary,[tabindex]')??[]).find(target=>
    (section.compareDocumentPosition(target)&Node.DOCUMENT_POSITION_FOLLOWING)!==0&&!section.contains(target)
-   &&!target.matches(':disabled,[tabindex^="-"]')&&!target.closest('[inert],[hidden]')
+   &&!target.matches(':disabled,[tabindex^="-"],[aria-disabled="true"]')&&!target.closest('[inert],[hidden]')
    &&(target.checkVisibility?.({visibilityProperty:true})??(target.getClientRects().length>0&&getComputedStyle(target).visibility==='visible')));
   flushSync(dismiss);
   if(next?.isConnected){next.focus();return;}
