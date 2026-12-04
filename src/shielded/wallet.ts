@@ -724,10 +724,7 @@ export class ShieldedWallet extends Wallet {
   return this.announce(handle);
  }
  /** `skipPayouts` is what auto-shield wants and the "Shield again" button does not: a payout is only shielded on request. */
- planFor(coins:readonly ArkCoin[],skipPayouts=true){
-  return this.pickShieldPlan(coins,skipPayouts);
- }
- private pickShieldPlan(coins:readonly ArkCoin[],skipPayouts:boolean,skipped?:(reason:ShieldSelectionSkipReason)=>void){
+ planFor(coins:readonly ArkCoin[],skipPayouts=true,skipped?:(reason:ShieldSelectionSkipReason)=>void){
   const pending=this.pendingOutpoints?.(),used=pending?new Set([...this.used,...pending]):this.used;
   const candidates=skipPayouts?coins.filter(c=>!this.isPoolPayout(c)):coins;
   return nextShieldPlan(candidates,{skip:c=>this.usedTxids.has(c.txid),used,listed:new Set(Object.keys(this.pool.status.pool?.reserves??{})),now:Date.now(),floorMs:SHIELD_FLOOR_MS,fee:{schedule:this.depositFee,exempt:c=>this.isPoolPayout(c)},maxCoins:this.maxShieldCoins,skipped});
@@ -855,7 +852,7 @@ export class ShieldedWallet extends Wallet {
   const available=coins??await this.coins();
   this.assertOpen();
   if(this.selfSending||this.nativeOperations){skipped?.('busy');return;}
-  const plan=skipped?this.pickShieldPlan(available,!coins,skipped):this.planFor(available,!coins);
+  const plan=this.planFor(available,!coins,skipped);
   if(!plan)return undefined;
   const taken=(plan.kind==='btc'?plan.coins:[plan.coin]).map(c=>`${c.txid}:${c.vout}`);
   const sentTxids:string[]=[];

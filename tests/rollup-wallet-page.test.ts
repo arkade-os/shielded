@@ -243,7 +243,7 @@ test('the Send form takes its limit from the note summary and the destination\'s
  assert.ok(wallet.includes('const sendTo=sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),sendClass=sendKind(sendTo,!!assetId);'));
  assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass===\'invoice\'?invoiceSats(sendTo,sendSats):sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
  assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, as the limit does');
- assert.ok(wallet.includes('<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()}/>'));
+ assert.ok(wallet.includes('<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()} combineReason='));
  assert.match(wallet,/run\(\(\)=>wallet!\.mergeLargest\(sendField,[^\n]+,'Merging two notes',undefined,\(\)=>false\)/);
  assert.match(wallet,/<button className="stock-primary" disabled=\{reviewDisabled\|\|sendLimit\?\.reviewable===false\}/,'Review');
  assert.match(wallet,/<button type="button" className="stock-ghost" disabled=\{[^}]*\|\|sendLimit\?\.reviewable===false\|\|[^}]*\}[^\n]*>Send as a link/,'Send as a link');
@@ -251,6 +251,22 @@ test('the Send form takes its limit from the note summary and the destination\'s
  assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.');
  assert.equal(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine:true},onCombine:()=>{}})),`<p class="stock-muted">Up to 5 sats available privately.</p><p class="stock-muted">${COMBINE_LINE}</p><p><button type="button" class="stock-ghost stock-mini">Merge two notes</button></p>`);
  assert.match(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'x',combine:true},busy:true,onCombine:()=>{}})),/<button type="button" class="stock-ghost stock-mini" disabled="">Merge two notes<\/button>/);
+});
+
+test('the Merge answer appears after its button and disappears when the limit hides the button',()=>{
+ const render=(combine:boolean)=>renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine},onCombine:()=>{},combineReason:'too-few-notes'}));
+ assert.match(render(true),/>Merge two notes<\/button><\/p><p class="stock-blocked" role="status">There aren&#x27;t two free notes to merge right now\.<\/p>/);
+ assert.doesNotMatch(render(false),/Merge two notes|free notes to merge/);
+ const wallet=walletPage();
+ assert.match(wallet,/<SendLimit [^\n]*combineReason=\{combineNote\?\.asset===sendField\?combineNote\.reason:undefined\}/);
+ assert.doesNotMatch(wallet,/<WalletActionAnswer action="combine"/);
+});
+
+test('Merge clears its answer on another press or when the button disappears',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/const combineVisible=sendVisible&&sendLimit\?\.combine===true&&!shownReview&&!shownLink&&!sent\?\.result;/);
+ assert.match(wallet,/useEffect\(\(\)=>\{if\(!combineVisible&&combineNote\)setCombineNote\(undefined\);\},\[combineVisible,combineNote\]\);/);
+ assert.match(wallet,/const combineNotes=\(\)=>\{\s*setCombineNote\(undefined\);[\s\S]*?wallet!\.mergeLargest\(sendField,reason=>\{if\(current\(\)\)setCombineNote\(\{asset:sendField,reason\}\);\}\)/);
 });
 
 test('every wallet change updates the page\'s quote funds, so the unchecked-to-checked flip reaches the quote fingerprint',()=>{
@@ -272,15 +288,24 @@ test('Renew uses the engine reason and shows it beside the action in the view th
  for(const place of ['home','receive'])assert.match(wallet,new RegExp(`renewNote\\?\\.place==='${place}'&&<WalletActionAnswer action="renew" reason=\\{renewNote\\.reason\\}`));
 });
 
-test('Shield again and Combine clear their answer on the next press and keep it beside its own control',()=>{
+test('Shield again clears its answer on the next press before saving the pressed coins',()=>{
  const wallet=walletPage();
- assert.match(wallet,/setShieldNote\(undefined\);[\s\S]*?wallet!\.shield\(coins,reason=>\{if\(current\(\)\)setShieldNote\(\{place,reason\}\);\}\)/);
+ assert.match(wallet,/setShieldNote\(undefined\);const current=sheetOwner\.session\(\),key=shieldCoinKey\(coins\);\s+void run\(\(\)=>wallet!\.shield\(coins,reason=>\{if\(current\(\)\)setShieldNote\(\{key,place,reason\}\);\}\)/);
  for(const [coins,place] of [['paidOut',"'btc'"],['a.coins','a.assetId']])assert.ok(wallet.includes(`shieldAgain(${coins},${place})`));
- assert.match(wallet,/setCombineNote\(undefined\);[\s\S]*?wallet!\.mergeLargest\(sendField,reason=>\{if\(current\(\)\)setCombineNote\(\{asset:sendField,reason\}\);\}\)/);
- assert.ok(wallet.includes('<WalletActionAnswer action="combine" reason={combineNote.reason}/>'));
 });
 
 const walletPage=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+
+test('a Shield again answer matches the same outpoints in any order and leaves a changed row',async()=>{
+ const {shieldCoinKey}=await import('../app/src/rollup-client.ts');
+ const a={txid:'a1'.repeat(32),vout:1},b={txid:'b2'.repeat(32),vout:0};
+ const key=shieldCoinKey([a,b]);
+ assert.equal(key,shieldCoinKey([{...b},{...a}]));
+ assert.notEqual(key,shieldCoinKey([a]));
+ assert.notEqual(key,shieldCoinKey([a,{...b,vout:1}]));
+ const wallet=walletPage();
+ for(const [coins,place] of [['paidOut',"'btc'"],['a.coins','a.assetId']])assert.ok(wallet.includes(`shieldNote?.place===${place}&&shieldNote.key===shieldCoinKey(${coins})&&<WalletActionAnswer action="shield"`));
+});
 
 test('ReceivePortal gets the description decided by the wallet invoice description rule',()=>{
  const wallet=walletPage();

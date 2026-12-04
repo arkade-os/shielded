@@ -460,7 +460,6 @@ export async function runPageAction(sheet:ReturnType<typeof pageSheet>,title:str
   if(!handle||!live())return false;
   owner=sheet.watch(handle,title);
   await handle.settled({timeoutMs:30*60_000});
-  if(!live())return false;
   options.settled?.();
   return true;
  }catch(error){

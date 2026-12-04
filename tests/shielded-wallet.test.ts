@@ -1271,6 +1271,25 @@ for(const [input,reason] of shieldReasons){
  });
 }
 
+test('shield forwards its coins, payout setting and skip callback to the public planner',async()=>{
+ const wallet=await open(),explicit=[coin(undefined,329)],discovered=[coin(undefined,328)];
+ const calls:unknown[][]=[],skips:string[]=[];
+ const skipped=(reason:string)=>{skips.push(reason);};
+ wallet.coins=async()=>discovered;
+ wallet.planFor=(coins,skipPayouts,report?:(reason:'near-expiry')=>void)=>{
+  calls.push([coins,skipPayouts,report&&report===skipped]);
+  report?.('near-expiry');
+  return undefined;
+ };
+ try{
+  assert.equal(await wallet.shield(explicit,skipped),undefined);
+  assert.equal(await wallet.shield(undefined,skipped),undefined);
+  assert.equal(await wallet.shield(explicit),undefined);
+  assert.deepEqual(calls,[[explicit,false,true],[discovered,true,true],[explicit,false,undefined]]);
+  assert.deepEqual(skips,['near-expiry','near-expiry']);
+ }finally{await wallet.dispose();}
+});
+
 test('each native entrypoint releases its guard on failure and forwards explicit arguments unchanged',async t=>{
  const wallet=await open(),input=coin(),now={type:'height',value:1} as never;
  const send:SendParams={recipients:[{address:POOL_ADDRESS,amount:330}],selectedVtxos:[input] as never};

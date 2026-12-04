@@ -906,6 +906,30 @@ test('an action the wallet announces while a user payment owns the sheet leaves 
 });
 
 const background=(title:string)=>{const gate=deferred<Error|undefined>();const handle=shieldedHandle({title,steps:['Prepare','Included'],railId:'shielded-deposit'},async()=>{const error=await gate.promise;if(error)throw error;return {};});return {handle,finish:(error?:Error)=>gate.resolve(error)};};
+test('a handle that settles after the page stops being live still reports success once',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),payment=background('Payment');
+ let live=true,settled=0;
+ const paying=page.runPageAction(sheet,'Payment',async()=>payment.handle,{live:()=>live,settled:()=>{settled++;}});
+ await flush();
+ const before=states.at(-1);
+ live=false;payment.finish();
+ const result=await paying;
+ assert.deepEqual([before?.title,before?.done],['Payment',undefined],'the handle was on the sheet and still settling when the page stopped');
+ assert.deepEqual([result,settled],[true,1]);
+});
+
+test('an empty renewal keeps a running background action on the sheet through completion',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',false);
+ const before=states.at(-1),changesBefore=states.length;
+ const txid=await renewPageCoins(async()=>undefined,sheet);
+ const during=states.slice(changesBefore);
+ bg.finish();await bg.handle.settled();await flush();
+ assert.deepEqual([before?.title,before?.done,txid],['Shielding 330 sats',undefined,undefined]);
+ assert.deepEqual(during,[],'the empty press leaves the background progress on screen');
+ assert.deepEqual([states.at(-1)?.title,states.at(-1)?.done],['Shielding 330 sats',true]);
+});
+
 test('an empty press leaves a running background action showing its progress',async()=>{
  const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats');
  sheet.announce(bg.handle,'Shielding 330 sats',false);

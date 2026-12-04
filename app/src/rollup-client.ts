@@ -31,6 +31,8 @@ export function arkAssetHoldings(coins:readonly ArkCoin[],payout:(coin:ArkCoin)=
  return [...rows.values()];
 }
 
+export const shieldCoinKey=(coins:readonly Pick<ArkCoin,'txid'|'vout'>[])=>coins.map(({txid,vout})=>`${txid}:${vout}`).sort().join(',');
+
 export const isInvoice=(raw:string)=>/^(lightning:)?ln(bc|tb|bcrt)/i.test(raw.trim());
 /** An invoice that pins its amount refuses a second one, even an equal one; the amount sits before bech32's last `1`. */
 export const invoiceCarriesAmount=(raw:string)=>{const t=raw.trim().replace(/^lightning:/i,'');return isInvoice(t)&&/\d/.test(t.slice(0,t.lastIndexOf('1')));};

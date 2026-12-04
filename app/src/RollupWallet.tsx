@@ -22,7 +22,7 @@ import {RECOVERY_LINE} from '../../src/shielded/epoch-recovery.ts';
 import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {SHIELD_FLOOR_MS,ShieldedWallet,shieldedKeysOf,type MergeSkipReason,type RenewSkipReason,type ShieldSkipReason} from '../../src/shielded/wallet.ts';
 import {DUST,bornAtFor,depositFeeFor,poolApiOf,rollupApi,type ArkCoin,type RollupPoolStatus} from '../../src/shielded/pool.ts';
-import {INVOICES_OFF,NO_SWAP_LINE,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,openPaymentRequest,payTarget,releaseLine,routeCopy,satsText,sendKind,sendLimitFor,shieldFeeOfTx,shortValue,type InvoiceBounds} from './rollup-client.ts';
+import {INVOICES_OFF,NO_SWAP_LINE,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,openPaymentRequest,payTarget,releaseLine,routeCopy,satsText,sendKind,sendLimitFor,shieldCoinKey,shieldFeeOfTx,shortValue,type InvoiceBounds} from './rollup-client.ts';
 import {WalletFeePause,acceptPageFee,currentFeeAnswer,feePauseKey,type FeeAnswer} from './wallet-fee.tsx';
 import {ASSET_DETAILS_PENDING,KIND_TEXT,UNVERIFIED,assetAmountError,assetLinkFill,assetMetadata,assetRecipientError,assetText,assetTitle,formatAssetAmount,heldAssets,holdingKind,markedUnit,parseAssetAmount,requestAssets,sendTarget,unshieldedLimitLine} from './wallet-assets.ts';
 import type {IncomingPayment} from './native-deeplink.ts';
@@ -299,11 +299,11 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   });
  };
 
- const [shieldNote,setShieldNote]=useState<{place:string;reason:ShieldSkipReason}>(),[combineNote,setCombineNote]=useState<{asset:bigint;reason:Exclude<MergeSkipReason,'cooling'>}>();
+ const [shieldNote,setShieldNote]=useState<{key:string;place:string;reason:ShieldSkipReason}>(),[combineNote,setCombineNote]=useState<{asset:bigint;reason:Exclude<MergeSkipReason,'cooling'>}>();
  useEffect(()=>{setShieldNote(undefined);setCombineNote(undefined);},[wallet]);
  const shieldAgain=(coins:readonly ArkCoin[],place:string)=>{
-  setShieldNote(undefined);const current=sheetOwner.session();
-  void run(()=>wallet!.shield(coins,reason=>{if(current())setShieldNote({place,reason});}),'Shielding again');
+  setShieldNote(undefined);const current=sheetOwner.session(),key=shieldCoinKey(coins);
+  void run(()=>wallet!.shield(coins,reason=>{if(current())setShieldNote({key,place,reason});}),'Shielding again');
  };
  const combineNotes=()=>{
   setCombineNote(undefined);const current=sheetOwner.session();
@@ -835,6 +835,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const editPayment=()=>{flushSync(()=>{quotes.clear();setQuoteRevision(v=>v+1);});amountNode.current?.focus();};
  // sendShown is written during render, not in an effect: a payment's callbacks run later, outside React, and must see whether Send was on screen in the latest render even before its effects flush.
  const sendVisible=tab==='send'&&(!docked||sheetOpen),shownReview=review??(busy?sent?.review:undefined),linkAmount=!to.trim()&&sendAsset?.shielded!==0n?assetId?units!==undefined?assetText(units,assetId,sendMeta):undefined:sendSats!==undefined?`${sats(sendSats)} sats`:undefined:undefined,linkNow=linkAmount===undefined?undefined:{amount:linkAmount,key:assetId?`${assetId}:${units}`:`btc:${sendSats}`},shownLink=keptLinkReview(linkReview,linkNow);sendShown.current=sendVisible;draft.current={to,amount,assetId,withSats};useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);useEffect(()=>{setLinkReview(undefined);},[wallet]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);useEffect(()=>{if(linkReview&&!keptLinkReview(linkReview,linkNow))setLinkReview(undefined);},[linkReview,linkNow?.key,linkNow?.amount]);
+ const combineVisible=sendVisible&&sendLimit?.combine===true&&!shownReview&&!shownLink&&!sent?.result;
+ useEffect(()=>{if(!combineVisible&&combineNote)setCombineNote(undefined);},[combineVisible,combineNote]);
 
  const fill=(code:string,replace=false)=>{
   payment.current=undefined;setSent(undefined);setLinkReview(undefined);
@@ -1027,9 +1029,9 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
         {!receiveBlocked&&receiveMode==='arkade'&&<WalletExpiryReceive expiry={expiry} {...expiryAction} onRenew={()=>void renew('receive')} fundingFee={fundingFee}/>}
         {!receiveBlocked&&receiveMode==='arkade'&&renewNote?.place==='receive'&&<WalletActionAnswer action="renew" reason={renewNote.reason} onDismiss={event=>dismissSection(event.currentTarget,()=>setRenewNote(undefined))}/>}
       </ReceivePortal>
-     {!receiveBlocked&&paidOutSats>=DUST&&<div className="stock-address"><small>BACK ON ARKADE FROM THE POOL</small><b>{sats(paidOutSats)} sats</b><p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p><button className="stock-ghost stock-mini" disabled={busy||!!feePaused} onClick={()=>shieldAgain(paidOut,'btc')}>Shield again</button>{shieldNote?.place==='btc'&&<WalletActionAnswer action="shield" reason={shieldNote.reason}/>}</div>}
+     {!receiveBlocked&&paidOutSats>=DUST&&<div className="stock-address"><small>BACK ON ARKADE FROM THE POOL</small><b>{sats(paidOutSats)} sats</b><p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p><button className="stock-ghost stock-mini" disabled={busy||!!feePaused} onClick={()=>shieldAgain(paidOut,'btc')}>Shield again</button>{shieldNote?.place==='btc'&&shieldNote.key===shieldCoinKey(paidOut)&&<WalletActionAnswer action="shield" reason={shieldNote.reason}/>}</div>}
      {!receiveBlocked&&arkAssetHoldings(coins,c=>!!wallet?.isPoolPayout(c)).map(a=>{const meta=metadata?.get(a.assetId);return <div key={a.assetId+':'+a.payout} className="stock-address"><small>{a.payout?'BACK ON ARKADE FROM THE POOL':'ARKADE ASSET'} · {assetTitle(a.assetId,meta)} · {UNVERIFIED}</small><b>{formatAssetAmount(a.units,meta?.decimals??0)} {markedUnit(meta)}</b>
-      {a.payout?<><p className="stock-muted">These units are outside your private balance until you move them back.{payoutFee}</p><button className="stock-ghost stock-mini" disabled={busy||!!feePaused} onClick={()=>shieldAgain(a.coins,a.assetId)}>Shield again</button>{shieldNote?.place===a.assetId&&<WalletActionAnswer action="shield" reason={shieldNote.reason}/>}</>
+      {a.payout?<><p className="stock-muted">These units are outside your private balance until you move them back.{payoutFee}</p><button className="stock-ghost stock-mini" disabled={busy||!!feePaused} onClick={()=>shieldAgain(a.coins,a.assetId)}>Shield again</button>{shieldNote?.place===a.assetId&&shieldNote.key===shieldCoinKey(a.coins)&&<WalletActionAnswer action="shield" reason={shieldNote.reason}/>}</>
        :reserves.includes(a.assetId)?<p className="stock-muted">{(fee&&listedAssetLine(a.coins,fee,new Set(reserves),Date.now(),SHIELD_FLOOR_MS,!!feePaused))||'Listed in the pool, so it moves in on its own.'}</p>
        :listingFull?<p className="stock-blocked">{listingFull}</p>
        :listed===a.assetId?<p className="stock-muted">Listing sent; the pool registers it within a minute.</p>
@@ -1044,8 +1046,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
      {amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">{amountError}</p>}
      {arkAssetRecipient&&<label>Sats with it<input name="with-sats" inputMode="numeric" value={withSats} placeholder={String(DUST)} aria-invalid={!!carrierError||undefined} aria-describedby={carrierError?'stock-with-sats-error':undefined} onChange={e=>setWithSats(e.target.value)}/></label>}
      {carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}
-      {sendLimit?<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()}/>:<p className="stock-muted">{synced&&sendAsset?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):'Syncing your wallet…'}</p>}
-      {combineNote?.asset===sendField&&<WalletActionAnswer action="combine" reason={combineNote.reason}/>}
+      {sendLimit?<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()} combineReason={combineNote?.asset===sendField?combineNote.reason:undefined}/>:<p className="stock-muted">{synced&&sendAsset?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):'Syncing your wallet…'}</p>}
      <details className="stock-more"><summary>Where each kind of payment goes</summary><p className="stock-muted">A shielded address pays privately inside the pool. An Arkade address leaves the pool, and the amount and destination become public.{batchStreams?' A Bitcoin address leaves the pool through a fresh key used only for that payment, so it is not linked to your deposit address.':' Private networking does not carry Bitcoin payments yet.'}{!lightningOn?' This server does not carry Lightning payments over private networking yet.':PRIVATE?` Lightning funds its swap directly from one pool note. With private networking on, it pays invoices and Lightning addresses at ${new URL(LNURL_BASE).host}, not addresses at other services yet.`:' Lightning funds its swap directly from one pool note.'} A claim link pays whoever opens it first.</p>{lightningOn&&to.trim()&&<p className="stock-muted">Review contacts the payment service for Lightning invoices and addresses. It shares the invoice or address and amount; payment happens after you confirm the quote.</p>}</details>
      {quoteError&&<p className="stock-blocked">{quoteError}</p>}
      <button className="stock-primary" disabled={reviewDisabled||sendLimit?.reviewable===false} aria-busy={busy||quoting}>{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Checking…'}</>:'Review'}</button>
