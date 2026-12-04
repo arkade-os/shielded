@@ -16,7 +16,7 @@ import {createPasskeyRevealOwner} from './passkey-reveal.ts';
 import {IndexedDBShieldedNoteRepository} from '../../src/shielded/repository.ts';
 import {LNURL_BASE} from '../../src/shielded/lightning.ts';
 import {IndexedDbLightningRepository} from '../../src/shielded/lightning-repository.ts';
-import {createLightningWallet,createPrivateLightning,lightningOwner} from '../../src/shielded/lightning-wallet.ts';
+import {LightningSessionBusy,createLightningWallet,createPrivateLightning,lightningOwner} from '../../src/shielded/lightning-wallet.ts';
 import {METHODS_NOT_WITHDRAWN,METHODS_REFUSED,createLnurlReceive,privateReceiveNotice,type LnurlReceiver} from '../../src/shielded/lnurl-receive.ts';
 import {RECOVERY_LINE} from '../../src/shielded/epoch-recovery.ts';
 import {epochIdle} from '../../src/shielded/epoch-sync.ts';
@@ -40,7 +40,7 @@ import {CopyButton,Icon,WalletBalanceNotice,maskAmount} from './components.tsx';
 import {ActivityLink,REVEAL_LINE,TxSheet,explorerUrl,txOf,when,type TxKind,type TxView} from './tx-details.tsx';
 import {QrCode,Scanner} from './wallet-qr.tsx';
 import {ReceivePortal,SATS_AMOUNT_ERROR,amountQrValue,keptInvoice,needsInvoice,receiveAmount,sendAmount,invoiceRequestAmount,typedAmount,type ReceiveMode} from './wallet-receive.tsx';
-import {showReceiveDescription} from './receive-view.ts';
+import {showReceiveDescription,showReceiveStatus} from './receive-view.ts';
 import {LightningRecoveryQuote} from './lightning-recovery.tsx';
 import {Soundbar,soundbarItem,useMedia} from './wallet-soundbar.tsx';
 import {CONTACTS_KEY,RECENTS_KEY,RECENTS_ON_KEY,contactAddressError,contactNameOf,contactNames,readContacts,readRecents,recentsOn,recordRecent} from './wallet-contacts.ts';
@@ -157,7 +157,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const dockLens=useRef<HTMLSpanElement>(null),mainLens=useRef<HTMLSpanElement>(null);
  const [listed,setListed]=useState(''),[restoreError,setRestoreError]=useState(''),[clearError,setClearError]=useState(''),[clearing,setClearing]=useState(false),[pullSyncError,setPullSyncError]=useState(''),[retrying,setRetrying]=useState(false),[renewNote,setRenewNote]=useState(false),[showView,setShowView]=useState(false),[showFull,setShowFull]=useState(false),[securityView,setSecurityView]=useState<WalletSecurityView|null>(null),[restoreStarted,setRestoreStarted]=useState(false),[aboutOpen,setAboutOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[phraseChecked,setPhraseChecked]=useState(false);
  const [listingError,setListingError]=useState<{id:string;message:string}>();
- const [invoice,setInvoice]=useState<Invoice>(),[lnAmount,setLnAmount]=useState(''),[lnAmountFor,setLnAmountFor]=useState(''),[unifiedAddress,setUnifiedAddress]=useState(''),[lnBusy,setLnBusy]=useState(false),[lnError,setLnError]=useState(''),[payoutWatchError,setPayoutWatchError]=useState(''),[unifiedStage,setUnifiedStage]=useState('Reading your saved receiver'),[unifiedStalled,setUnifiedStalled]=useState(false),[lnBounds,setLnBounds]=useState<InvoiceBounds>();
+ const [invoice,setInvoice]=useState<Invoice>(),[lnAmount,setLnAmount]=useState(''),[lnAmountFor,setLnAmountFor]=useState(''),[unifiedAddress,setUnifiedAddress]=useState(''),[lnBusy,setLnBusy]=useState(false),[payoutWatchError,setPayoutWatchError]=useState(''),[unifiedStage,setUnifiedStage]=useState('Reading your saved receiver'),[unifiedStalled,setUnifiedStalled]=useState(false),[lnBounds,setLnBounds]=useState<InvoiceBounds>();
+ const [receiverError,setReceiverError]=useState(''),[lightningStartError,setLightningStartError]=useState(''),[lightningNotice,setLightningNotice]=useState<{message:string;busy:boolean}>();
  const [documentVisible,setPageVisible]=useState(()=>!document.hidden),[nativeActive,setNativeActive]=useState(true);
  const pageVisible=documentVisible&&nativeActive;
  const handledResumeScanner=useRef<number|undefined>(undefined);
@@ -318,13 +319,13 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
 
  const lnFail=(error:unknown)=>{
   // A refused method shows from the service's saved state, so no later action can clear it; the tick makes the effect read it.
-  if(methodsFailure(error))setTick(t=>t+1);else setLnError(noSwapErrorText(error)??errorText(error));
+  if(methodsFailure(error))setTick(t=>t+1);else setReceiverError(noSwapErrorText(error)??errorText(error));
  };
  const receiveCurrent=(service:LnurlService|undefined)=>mounted.current&&!restoreRequested.current&&!restoring.current&&lnurlRef.current===service;
  const lightning=async(action:(service:LnurlService|undefined)=>Promise<void>)=>{
   if(!wallet?.swaps||restoreRequested.current||restoring.current)return;
   const service=lnurlRef.current;
-  setLnBusy(true);setLnError('');
+  setLnBusy(true);setReceiverError('');
   try{await action(service);}catch(error){if(receiveCurrent(service))lnFail(error);}
   finally{if(mounted.current&&lnurlRef.current===service)setLnBusy(false);}
  };
@@ -339,7 +340,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   finally{if(mounted.current)setInvoiceBusy(false);}
  };
  // A nameless receiver is never shown: the activation that registered it names it before it resolves.
- const showReceiver=(service:LnurlService,receiver:LnurlReceiver)=>{const address=receiver.lightningAddress;if(address&&receiveCurrent(service)){const storage=receiveRecoveryStorage();if(storage)clearPrivateReceiveRestart(storage);unifiedAddressRef.current=address;setUnifiedAddress(address);unifiedStalledRef.current=false;setUnifiedStalled(false);setUnifiedStage('Unified address ready');setLnError('');}};
+ const showReceiver=(service:LnurlService,receiver:LnurlReceiver)=>{const address=receiver.lightningAddress;if(address&&receiveCurrent(service)){const storage=receiveRecoveryStorage();if(storage)clearPrivateReceiveRestart(storage);unifiedAddressRef.current=address;setUnifiedAddress(address);unifiedStalledRef.current=false;setUnifiedStalled(false);setUnifiedStage('Unified address ready');setReceiverError('');}};
  // An activation rejects with a method error only after its bind has landed, so the address exists and is shown.
  const bound=async(service:LnurlService|undefined,action:(service:LnurlService)=>Promise<void>)=>{
   if(!service)throw new Error('The wallet is still loading.');
@@ -350,16 +351,18 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   }
  };
  const retryUnified=()=>{
-  if(unifiedStalledRef.current){const storage=receiveRecoveryStorage();if(storage)clearPrivateReceiveRestart(storage);unifiedStalledRef.current=false;setUnifiedStalled(false);setLnError('');setUnifiedStage('Restarting private receive');reload();return Promise.resolve();}
+  if(unifiedStalledRef.current){const storage=receiveRecoveryStorage();if(storage)clearPrivateReceiveRestart(storage);unifiedStalledRef.current=false;setUnifiedStalled(false);setReceiverError('');setUnifiedStage('Restarting private receive');reload();return Promise.resolve();}
   return lightning(service=>bound(service,async service=>{
    showReceiver(service,await service.claimName({privately:true}));
   }));
  };
+ const lightningReloadDisabled=()=>busy||handleBusy.current||actions.current!.busy;
+ const reloadLightning=()=>{if(!lightningReloadDisabled())reload();};
  const retryPrivateReceive=():boolean=>{
   if(actions.current!.busy)return false;
   if(unifiedStalledRef.current){void retryUnified();return false;}
   if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
-  if((startupError||lnError)&&!busy&&!handleBusy.current)reload();
+  if(startupError||receiverError)reloadLightning();
   return false;
  };
 
@@ -387,7 +390,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  useEffect(()=>{
   if(!initialPool||!secret||restoring.current)return;
   reportStartupStage('Preparing private wallet keys');
-  unifiedAddressRef.current='';payoutWatchRevision.current=0;setUnifiedAddress('');setLnError('');setPrivateNotice('');setPayoutWatchError('');setInvoice(undefined);setInvoiceError('');setListingError(undefined);
+  unifiedAddressRef.current='';payoutWatchRevision.current=0;setUnifiedAddress('');setReceiverError('');setLightningStartError('');setLightningNotice(undefined);setPrivateNotice('');setPayoutWatchError('');setInvoice(undefined);setInvoiceError('');setListingError(undefined);
   const status=initialPool,network=status.network;
   const operator=typeof network?.serverKey==='string'&&/^[0-9a-f]{64}$/i.test(network.serverKey)&&(network.exitDelay?.type==='blocks'||network.exitDelay?.type==='seconds')&&Number.isSafeInteger(network.exitDelay.value)&&network.exitDelay.value>0?{serverPubKey:network.serverKey,exitDelay:{type:network.exitDelay.type,value:network.exitDelay.value}}:undefined;
   let journal:IndexedDbLightningRepository;
@@ -439,21 +442,22 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
     });
     nativeOpened=true;
     void created.started.catch(error=>{if(session.active()&&!restoring.current&&mounted.current)setPoolError(errorText(error));});
-    const reportLightning=(error:unknown)=>{if(session.active()&&!restoring.current&&mounted.current)setLnError(errorText(error));};
+    const reportLightningStartError=(error:unknown)=>{if(session.active()&&!restoring.current&&mounted.current)setLightningStartError(errorText(error));};
+    const reportLightningNotice=(error:unknown)=>{if(session.active()&&!restoring.current&&mounted.current)setLightningNotice({message:errorText(error),busy:error instanceof LightningSessionBusy});};
     const restartStalled=(message:string,stillCurrent:()=>boolean)=>{
      if(!stillCurrent()||autoRestartTimer)return;
      unifiedStalledRef.current=true;setUnifiedStalled(true);
-     if(document.hidden){setLnError(`${message} Return to Shielded and restart private receive.`);return;}
+     if(document.hidden){setReceiverError(`${message} Return to Shielded and restart private receive.`);return;}
      const storage=receiveRecoveryStorage();
-     if(!storage||!claimPrivateReceiveRestart(storage)){setLnError(`${message} Use Restart private receive below.`);return;}
+     if(!storage||!claimPrivateReceiveRestart(storage)){setReceiverError(`${message} Use Restart private receive below.`);return;}
      setUnifiedStage('Restarting private receive');
-     setLnError(`${message} Restarting private receive automatically once.`);
+     setReceiverError(`${message} Restarting private receive automatically once.`);
      autoRestartTimer=setTimeout(()=>{
      autoRestartTimer=undefined;
      if(!stillCurrent())return;
      restartWhenVisible(()=>document.hidden,reload,()=>{
       setUnifiedStage('Private receive stalled');
-      setLnError(`${message} Use Restart private receive below.`);
+      setReceiverError(`${message} Use Restart private receive below.`);
      });
      },800);
     };
@@ -481,7 +485,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
        if(unifiedAddressRef.current){activationWatchdog.stop();if(methodsFailure(error))lnFail(error);return;}
        if(attempt<2){
         activationWatchdog.arm();
-        setLnError(`${errorText(error)} Retrying privately…`);
+        setReceiverError(`${errorText(error)} Retrying privately…`);
         setTimeout(()=>{void activate(attempt+1);},800*2**attempt);
        }else{activationWatchdog.stop();lnFail(error);}
       }
@@ -493,10 +497,10 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    startupWatchdog.arm();
     starting=startPageLightning({
      pairing,
-     swaps:(paired,signal)=>createPrivateLightning({wallet:created!,companion:paired,journal,onError:reportLightning,signal,...(nativeHost?nativeSwapConfig():PRIVATE?privateSwapConfig(PRIVATE):{})}),
+     swaps:(paired,signal)=>createPrivateLightning({wallet:created!,companion:paired,journal,onError:reportLightningNotice,signal,...(nativeHost?nativeSwapConfig():PRIVATE?privateSwapConfig(PRIVATE):{})}),
       lnurl:async(paired,swaps,signal)=>createLnurlReceive({identity:created!.identity,companion:paired,journal,owner:await lightningOwner(paired),pool:status.pool!.token,baseUrl:LNURL_BASE,signal,onStage:stage=>{if(mounted.current&&!restoring.current){startupWatchdog.stop();activationWatchdog.arm();setUnifiedStage(stage);}},...(lnurlFetchFor?{fetchFor:lnurlFetchFor}:{}),...(operator?{operator}:{}),onPayouts:async(payouts,payoutSignal)=>(await swaps).registerPayouts(payouts,payoutSignal),onPayoutError:(error,revision)=>{if(revision>=payoutWatchRevision.current&&session.active()&&mounted.current&&!restoring.current){payoutWatchRevision.current=revision;setPayoutWatchError(errorText(error));}},onPayoutReady:revision=>{if(revision>=payoutWatchRevision.current&&session.active()&&mounted.current&&!restoring.current){payoutWatchRevision.current=revision;setPayoutWatchError('');}},shieldedAddress:()=>created!.shieldedAddress()}),
      signal:startController.signal,
-     onLnurl:startLnurl,active:()=>session.active(),handOver:parts=>{companion=parts.companion;lnurl=parts.lnurl;created!.swaps=parts.swaps;},report:reportLightning,
+     onLnurl:startLnurl,active:()=>session.active(),handOver:parts=>{companion=parts.companion;lnurl=parts.lnurl;created!.swaps=parts.swaps;},report:reportLightningStartError,
     });
     startingRef.current=starting;void starting.then(parts=>{
      if(startingRef.current===starting)startingRef.current=undefined;
@@ -540,7 +544,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    if(createdHere.current){busyRef.current=false;setBusy(false);}
    const parts=await starting;
    if(!parts||!current())return;
-   unwatch.push(parts.swaps.onUpdate(({swap,outcome})=>{if(current()&&lnurlRef.current===parts.lnurl)setInvoice(i=>i?.id===swap.id?{...i,outcome,...(swap.failure?{failure:swap.failure}:{})}:i);}));
+   unwatch.push(parts.swaps.onUpdate(({swap,outcome})=>{if(current()&&lnurlRef.current===parts.lnurl)setInvoice(i=>i?.id===swap.id?{...i,outcome,failure:swap.failure}:i);}));
    setTick(t=>t+1);
   }).catch(error=>{if(current()){setStartupError(errorText(error));setStartupFailure(errorText(error));if(createdHere.current){busyRef.current=false;setBusy(false);}}});
    return()=>{lnurlPaymentScope.abort();void close().catch(()=>{});};
@@ -592,7 +596,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  useEffect(()=>{
   const service=lnurlRef.current;if(!wallet||!unifiedAddress||!service||!receiveCurrent(service))return;
   let stop=false;
-  void service.privateReceiveState().then(next=>{if(!stop&&receiveCurrent(service))setPrivateNotice(privateReceiveNotice(next));},error=>{if(!stop&&receiveCurrent(service))setLnError(errorText(error));});
+  void service.privateReceiveState().then(next=>{if(!stop&&receiveCurrent(service))setPrivateNotice(privateReceiveNotice(next));},error=>{if(!stop&&receiveCurrent(service))setReceiverError(errorText(error));});
   return()=>{stop=true;};
  },[wallet,tick,unifiedAddress,lnBusy,restoreStarted]);
  useEffect(()=>{lnLimits.current=wallet?.swaps;lnLimitsRead.current++;setLnBounds(undefined);setLnBoundsError('');},[wallet,wallet?.swaps]);
@@ -872,11 +876,11 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   :receivePayload==='invoice'?liveInvoice?invoiceLine(liveInvoice,fee):'A Lightning invoice for this exact amount.'
   :receivePayload==='lightning'?'Any Lightning wallet can pay this address.'
   :'Share this for direct private payments inside the pool.';
- const privateReceiveRecovery=!receiveBlocked&&receiveMode==='unified'&&!unifiedAddress&&(unifiedStalled||!!lnError||!!startupError);
- const receiveAction=privateReceiveRecovery?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'} onClick={()=>{if(flushSync(retryPrivateReceive))focusReceiveCode();}}>Restart private receive</button>:undefined;
+ const receiveStatus=showReceiveStatus(receivePayload,{receiverError:!!receiverError,lightningStartError:!!lightningStartError,lightningNotice:!!lightningNotice,unifiedStalled,unifiedAddress:!!unifiedAddress,swaps:!!wallet?.swaps,startupError:!!startupError});
+ const receiveAction=!receiveBlocked&&receiveStatus.showRestart?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'} onClick={()=>{if(flushSync(retryPrivateReceive))focusReceiveCode();}}>Restart private receive</button>:undefined;
  const receiveLoading=receiveBlocked?'Restoring wallet…':receivePayload==='arkade'?'Preparing your Arkade address…':receivePayload==='shielded'?'Preparing your shielded address…'
-  :receivePayload==='invoice'?!wallet?.swaps?'Lightning is still starting…':lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…'
-  :unifiedStage==='Restarting private receive'?'Restarting private receive…':lnError?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
+  :receivePayload==='invoice'?receiveStatus.invoiceStartupStatus??(lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…')
+  :unifiedStage==='Restarting private receive'?'Restarting private receive…':receiveStatus.addressUnavailable?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
  const historyItems=rows.map(item=>{
   const kind=item.intent?.kind,received=activityReceived(item),direction=historyDirection(item),newest=item.txs[item.txs.length-1]!;
   const label=item.intent?.label??(received?'Arkade funding':'Arkade payment');
@@ -942,6 +946,10 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   {feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is no longer paused.</section>}
    {ready&&poolError&&<p className="stock-blocked">{poolError}</p>}
    {ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setRenewNote(false))}>Dismiss</button></p></section>}
+   {(docked?!sheetOpen:tab==='home')&&lightningNotice&&<section className="stock-warning" role="status"><span>{lightningNotice.busy?lightningNotice.message:'Lightning hit a problem in the background.'}</span>
+    <p>{!lightningNotice.busy&&<button type="button" className="stock-ghost stock-mini" disabled={lightningReloadDisabled()} onClick={reloadLightning}>Reload</button>}<button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setLightningNotice(undefined))}>Dismiss</button></p>
+    {!lightningNotice.busy&&<details><summary>Details</summary>{lightningNotice.message}</details>}
+   </section>}
    {ready&&feeNotice&&!feePaused&&<p className="stock-blocked" role="alert">{feeNotice}</p>}
    {readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}
   {!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped':'The pool is being set up':'Connecting to the pool'}</h2><p className="stock-muted">{startupError||poolError||pool?.message}</p></div></section>}
@@ -970,7 +978,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
         {wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(readLnBounds);focusReceiveCode();}}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}
         {wantsInvoice&&invoiceAmount!==undefined&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(()=>{invoiceTried.current=undefined;setInvoiceError('');setInvoiceRetry(n=>n+1);});focusReceiveCode();}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}
         {privateNotice&&<p className="stock-blocked" role="alert">{privateNotice}</p>}
-        {lnError&&<p className="stock-blocked" role="alert">{lnError}</p>}
+        {receiveStatus.showStartupFailure&&<section className="stock-warning" role="alert"><span>Lightning couldn’t start.</span><p><button type="button" className="stock-ghost stock-mini" disabled={lightningReloadDisabled()} onClick={reloadLightning}>Try again</button></p><details><summary>Details</summary>{lightningStartError}</details></section>}
+        {receiveStatus.showReceiverError&&<p className="stock-blocked" role="alert">{receiverError}</p>}
         {payoutWatchError&&<p className="stock-blocked" role="alert">Payout watches are still catching up: {payoutWatchError} Shielded will retry them without blocking your address.</p>}
         <details className="stock-more"><summary>Receive details</summary>{feeLine&&<p className="stock-muted">{feeLine}{feePaused&&` ${PAUSED_LINE}`}</p>}<p className="stock-muted">This Lightning address pays one Arkade payout address at a time, which this wallet derives and replaces after a payment or once a day. {lightningMinimumLine(fee)} The Lightning address stays the same and accepts payments while closed. Its service sees each payout address it serves and can link them to this receiver; payers before the next replacement share one address.{PRIVATE&&' With private networking on, this site\'s server makes the requests to that service for you: the service sees the server\'s IP address instead of yours, and the server sees this Lightning address, its access token and your shielded address. Payouts this address received before this browser opened the wallet are not looked for; to recover those, turn private networking off and open the wallet again.'}</p></details>
        </>}
