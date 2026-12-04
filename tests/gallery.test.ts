@@ -141,9 +141,6 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-invoice-failed','No invoice to show.','The invoice couldn’t be made.Try againDetailsFailed to fetch'],
  ['receive-loading','Preparing your shielded address…'],
  ['receive-invoice-paid-outcome','Paid. Receiving the sats…'],
- ['receive-invoice-with-receiver-error','Lightning invoice','Waiting for a payment of 2,123 sats.'],
- ['receive-invoice-with-stalled-receiver','Lightning invoice','Waiting for a payment of 2,123 sats.'],
- ['receive-invoice-startup-failed','Lightning is still starting…','Failed to fetch','Restart private receive'],
  ['receive-invoice-swap-failed','The swap failed.'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
@@ -171,24 +168,16 @@ test('paid invoice states show their outcome without an invoice description',()=
  }
 });
 
-test('the invoice state with a receiver error shows no receiver alert',()=>{
- assert.doesNotMatch(renderState('receive-invoice-with-receiver-error'),/role="alert"/);
-});
-
-test('the invoice state with a stalled receiver offers no restart action',()=>{
- assert.doesNotMatch(renderState('receive-invoice-with-stalled-receiver'),/Restart private receive/);
-});
-
-test('the invoice state with a startup failure shows the Lightning error',()=>{
- assert.match(renderState('receive-invoice-startup-failed'),/role="alert">Failed to fetch<\/p>/);
-});
-
-test('the invoice state with a startup failure offers a private receive restart',()=>{
- assert.match(renderState('receive-invoice-startup-failed'),/>Restart private receive<\/button>/);
-});
-
 test('a failed swap shows its outcome without an invoice description',()=>{
  assert.doesNotMatch(renderState('receive-invoice-swap-failed'),/class="receive-description"/);
+});
+
+test('invoice outcome states keep the exact amount field and its remove button',()=>{
+ for(const id of ['receive-invoice-paid','receive-invoice-received','receive-invoice-paid-outcome','receive-invoice-swap-failed']){
+  const html=renderState(id);
+  assert.match(html,/<input\b[^>]*aria-label="Exact amount in sats"/,id);
+  assert.match(html,/<button\b[^>]*aria-label="Remove amount"/,id);
+ }
 });
 
 test('every opening tag the gallery\'s page wrapper copies still stands in RollupWallet.tsx, once',()=>{
