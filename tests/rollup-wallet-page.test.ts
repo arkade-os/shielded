@@ -228,7 +228,8 @@ test('the send limit names the route\'s own limit, blocks Review only on the pri
 test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Combine keeps the amount',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;'));
- assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendKind(sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),!!assetId),amount:assetId?units:sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,unit,decimals}):undefined;'));
+ assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendKind(sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),!!assetId),amount:assetId?units:invoiceCarriesAmount(to)?undefined:sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,unit,decimals}):undefined;'));
+ assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, so the limit does too');
  assert.ok(wallet.includes("<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>void run(()=>wallet!.combine(sendField),'Combining two notes',undefined,()=>false)}/>"));
  assert.equal(wallet.match(/\|\|sendLimit\?\.reviewable===false\|\|/g)?.length,2,'Review and Send as a link');
  assert.doesNotMatch(wallet,/\.merge\(|sendCapped/);
