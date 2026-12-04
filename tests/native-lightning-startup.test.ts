@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {setImmediate as flush} from 'node:timers/promises';
 import 'fake-indexeddb/auto';
 import {DefaultVtxo,MnemonicIdentity,RestIndexerProvider,SingleKey,type Wallet} from '@arkade-os/sdk';
 import {InMemoryAssetSwapRepository,type SwapClient,type SwapClientConfig} from '@arkade-os/swap';
@@ -14,10 +15,11 @@ import type {ShieldedWallet} from '../src/shielded/wallet.ts';
 import {startPageLightning} from '../app/src/shielded-page.ts';
 
 const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return {promise,resolve};};
-const bounded=async<T,>(promise:Promise<T>,stage='startup',timeout=1500)=>{
+const realSetTimeout=setTimeout,realClearTimeout=clearTimeout;
+const bounded=async<T,>(promise:Promise<T>,stage:string,timeout=30_000)=>{
  let timer:ReturnType<typeof setTimeout>|undefined;
- try{return await Promise.race([promise,new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error(`${stage} waited for the unrelated HD look-ahead scan`)),timeout);})]);}
- finally{clearTimeout(timer);}
+ try{return await Promise.race([promise,new Promise<never>((_resolve,reject)=>{timer=realSetTimeout(()=>reject(new Error(`${stage} did not complete`)),timeout);})]);}
+ finally{realClearTimeout(timer);}
 };
 async function fixture(){
  const secret=hex.encode(crypto.getRandomValues(new Uint8Array(32))),identity=MnemonicIdentity.fromMnemonic(recoveryPhraseOf(secret),{isMainnet:false});
@@ -44,11 +46,13 @@ async function fixture(){
  const indexer=new IsolatedIndexerProvider('https://ark.example',undefined,base,60_000);
  const providers={arkProvider:{getInfo:async()=>info},indexerProvider:indexer,onchainProvider:{getCoins:async()=>[],getTransactions:async()=>[],getChainTip:async()=>({height:1,time:1}),watchAddresses:async()=>()=>{}}};
  return {secret,pubKey,baseline,providers:providers as unknown as Parameters<typeof createLightningWallet>[1],indexer,bootEntered,payoutEntered,readScripts,
+  get bootHeld(){return held;},get payoutHeld(){return holdPayout;},
   releaseBoot(){held=false;boot.resolve();},holdPayout(){holdPayout=true;},releasePayout(){holdPayout=false;payout.resolve();}};
 }
 
-test('native Lightning can bind its payouts without holding the unified address behind swap startup',async()=>{
+test('native Lightning can bind its payouts without holding the unified address behind swap startup',async t=>{
  const f=await fixture(),journal=new InMemoryLightningRepository(),stages:string[]=[];let active=true,binds=0,finished=0;
+ const payoutRegistered=deferred();
  const main={self:{owner:1n},pool:{status:{pool:{token:'pool'}}},changed(){},getAddress:async()=>'test-address'} as unknown as ShieldedWallet;
  const clientFactory=()=>({ready:Promise.resolve(),start:async()=>{},onUpdate:()=>()=>{},[Symbol.asyncDispose]:async()=>{}}) as unknown as SwapClient;
  const aliases:unknown[]=[],receiver={handle:'ab'.repeat(32),username:null,lightningAddress:null,domain:'lnurl.example',status:'active',lnurl:'LNURL1SESSION',nameless:true,sessionLnurl:'LNURL1SESSION'};
@@ -60,14 +64,17 @@ test('native Lightning can bind its payouts without holding the unified address 
  const start=startPageLightning({
   pairing:createLightningWallet(f.secret,{...f.providers,lazyInitialization:true}),
   swaps:companion=>createPrivateLightning({wallet:main,companion,journal,clientFactory:clientFactory as (config:SwapClientConfig)=>SwapClient,repositoryFor:()=>new InMemoryAssetSwapRepository(),acquireSession:async()=>async()=>{}}),
-  lnurl:async(companion,swaps)=>createLnurlReceive({identity:SingleKey.fromHex('22'.repeat(32)),companion,journal,owner:await lightningOwner(companion),pool:'pool',baseUrl:'https://lnurl.example',fetch:fetcher,watchStartupGraceMs:20,onStage:stage=>stages.push(stage),onPayouts:async rows=>{await (await swaps).registerPayouts(rows);finished++;}}),
+  lnurl:async(companion,swaps)=>createLnurlReceive({identity:SingleKey.fromHex('22'.repeat(32)),companion,journal,owner:await lightningOwner(companion),pool:'pool',baseUrl:'https://lnurl.example',fetch:fetcher,watchStartupGraceMs:20,onStage:stage=>stages.push(stage),onPayouts:async rows=>{await (await swaps).registerPayouts(rows);finished++;payoutRegistered.resolve();}}),
   signal:new AbortController().signal,active:()=>active,handOver(){},report(error){throw error;},
  });
  let parts:Awaited<typeof start>;
  try{
   await bounded(f.bootEntered.promise,'first look-ahead read');
   parts=await bounded(start,'Lightning handover');assert.ok(parts);
+  assert.equal(f.bootHeld,true,'handover completed with the look-ahead read held');
+  t.mock.timers.enable({apis:['setTimeout']});
   f.holdPayout();const unified=parts.lnurl.ensureUnified();
+  void unified.catch(()=>{});
   await bounded(f.payoutEntered.promise,'payout hydration');
   assert.deepEqual(stages.slice(0,4),[
    'Reading your saved receiver',
@@ -75,19 +82,25 @@ test('native Lightning can bind its payouts without holding the unified address 
    'Registering your unified address',
    'Restoring payout watches',
   ]);
-  const result=await bounded(unified,`unified receiver after ${stages.join(', ')}`,6_000);
+  t.mock.timers.tick(19);await flush();
+  assert.equal(stages[4],undefined,'binding waited through the payout grace');
+  t.mock.timers.tick(1);await flush();
+  assert.equal(stages[4],'Binding your payment routes','binding started at 20 ms while payout hydration was pending');
+  const result=await bounded(unified,'unified receiver binding');
   assert.equal(result.lnurl,'LNURL1SESSION');assert.equal(binds,1);
   assert.equal(finished,0);
+  assert.equal(f.bootHeld,true);assert.equal(f.payoutHeld,true);
+  t.mock.timers.reset();
   f.releasePayout();
-  for(let i=0;i<20&&!finished;i++)await new Promise(resolve=>setTimeout(resolve,10));
-  assert.equal(finished,1);await new Promise(resolve=>setImmediate(resolve));
+  await bounded(payoutRegistered.promise,'payout registration');
+  await flush();assert.equal(finished,1);
   const manager=await parts.companion.getContractManager(),[registered]=await parts.lnurl.payouts();
   assert.equal((await manager.getContracts({script:[registered!.script]}))[0]?.watch,'watched');
-  f.releaseBoot();await bounded(manager.whenBooted());assert.ok(f.readScripts.size>=43);assert.equal(manager.getSyncState().mode,'online');
+  f.releaseBoot();await bounded(manager.whenBooted(),'look-ahead completion');assert.ok(f.readScripts.size>=43);assert.equal(manager.getSyncState().mode,'online');
   const legacyScript=hex.encode(new DefaultVtxo.Script({pubKey:f.pubKey,serverPubKey:hex.decode(info.signerPubkey.slice(-64)),csvTimelock:{type:'seconds',value:BigInt(info.unilateralExitDelay)}}).pkScript);
    assert.ok(f.readScripts.has(legacyScript),'fixture actually read the default legacy funding script');
   }finally{
-  active=false;f.releaseBoot();f.releasePayout();parts??=await start;
+  t.mock.timers.reset();active=false;f.releaseBoot();f.releasePayout();parts??=await start;
   let disposalError:unknown;
   for(let i=0;i<10;i++){
    try{await parts?.lnurl.dispose();disposalError=undefined;break;}catch(error){disposalError=error;await new Promise(resolve=>setTimeout(resolve,10));}

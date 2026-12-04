@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {setImmediate as flush} from 'node:timers/promises';
 import {MnemonicIdentity,SingleKey,type CreateContractParams,type Wallet} from '@arkade-os/sdk';
 import {bech32m,hex} from '@scure/base';
 import {CHECK_EVERY_MS,HD_REFUSED,METHODS_NOT_WITHDRAWN,METHODS_REFUSED,RECOVERY_GAP,ROTATE_AFTER_MS,SEALED_RECOVERY,createLnurlReceive,privateReceiveNotice,receiveBranch,receiveDestination,type LnurlPayout} from '../src/shielded/lnurl-receive.ts';
@@ -234,17 +235,31 @@ test('unified setup reports progress through local state, Tor service work, watc
  ]);
 });
 
-test('a slow Lightning handoff cannot hold the unified address behind swap startup',async()=>{
- const f=setup();let release!:()=>void,finished=0,ready=0,attempts=0;const held=new Promise<void>(resolve=>{release=resolve;});
- const service=createLnurlReceive({...f.config,watchStartupGraceMs:20,onPayouts:async(_rows,signal)=>{attempts++;await held;if(!signal.aborted)finished++;},onPayoutReady:()=>ready++});
- const receiver=await Promise.race([service.ensureUnified(),new Promise<never>((_resolve,reject)=>setTimeout(()=>reject(new Error('unified address waited for swap startup')),250))]);
- assert.equal(receiver.lnurl,sessionLnurl);
- assert.equal(f.bound().length,1);assert.deepEqual([finished,ready,attempts],[0,0,1]);
- await service.check();assert.equal(attempts,1);
- release();await new Promise(resolve=>setImmediate(resolve));
- assert.deepEqual([finished,ready],[1,1]);
+test('a slow Lightning handoff cannot hold the unified address behind swap startup',{timeout:30_000},async t=>{
+ const f=setup();let release!:()=>void,started!:()=>void,finished=0,ready=0,attempts=0,binding=false;
+ const held=new Promise<void>(resolve=>{release=resolve;}),entered=new Promise<void>(resolve=>{started=resolve;});
+ const service=createLnurlReceive({...f.config,watchStartupGraceMs:20,
+  onStage:stage=>{if(stage==='Binding your payment routes')binding=true;},
+  onPayouts:async(_rows,signal)=>{attempts++;started();await held;if(!signal.aborted)finished++;},onPayoutReady:()=>ready++,
+ });
+ t.mock.timers.enable({apis:['setTimeout']});
+ const activation=service.ensureUnified();
+ try{
+  await Promise.race([entered,activation]);assert.equal(attempts,1,'payout watch started');
+  t.mock.timers.tick(19);await flush();
+  assert.equal(binding,false,'binding waited through the payout grace');
+  t.mock.timers.tick(1);await flush();
+  assert.equal(binding,true,'binding started at 20 ms while the payout watch was pending');
+  const receiver=await activation;
+  assert.equal(receiver.lnurl,sessionLnurl);
+  assert.equal(f.bound().length,1);assert.deepEqual([finished,ready,attempts],[0,0,1]);
   await service.check();assert.equal(attempts,1);
- await service.dispose();
+  release();await flush();
+  assert.deepEqual([finished,ready],[1,1]);
+  await service.check();assert.equal(attempts,1);
+ }finally{
+  release();t.mock.timers.reset();await service.dispose();
+ }
 });
 
 test('a payout watch that fails after startup reports separately and retries without replacing the address',async()=>{
