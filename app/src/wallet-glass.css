@@ -314,21 +314,18 @@
  .wallet-onboarding-privacy>summary,
  .stock-page .stock-soundbar button.stock-soundbar-dismiss,
  .stock-page .wallet-balance-notice>button,
- .stock-page .native-tor-health[data-compact]>.native-tor-trigger:not(.native-wallet-controls *),
  .stock-page .tx-sheet>p.stock-muted>a,
  .stock-page .stock-review>.stock-caution+details>summary{position:relative}
  .wallet-onboarding-privacy>summary::after,
  .stock-page .stock-soundbar button.stock-soundbar-toggle::after,
  .stock-page .stock-soundbar button.stock-soundbar-dismiss::after,
  .stock-page .wallet-balance-notice>button::after,
- .stock-page .native-tor-health[data-compact]>.native-tor-trigger:not(.native-wallet-controls *)::after,
  .stock-page .tx-sheet>p.stock-muted>a::after,
  .stock-page .stock-review>.stock-caution+details>summary::after{content:'';position:absolute;background:transparent}
  .wallet-onboarding-privacy>summary::after{inset:0 0 -14px}
  .stock-page .stock-soundbar button.stock-soundbar-toggle::after{inset:-5px}
  .stock-page .stock-soundbar button.stock-soundbar-dismiss::after{inset:-7px 0}
  .stock-page .wallet-balance-notice>button::after{inset:-10px;clip-path:inset(0 round 0 20px 20px 0)}
- .stock-page .native-tor-health[data-compact]>.native-tor-trigger:not(.native-wallet-controls *)::after{inset:-7px -7px -7px -15px}
  .stock-page .tx-sheet>p.stock-muted>a::after{inset:-13px 0 -14px}
  .stock-page .stock-review>.stock-caution+details>summary::after{inset:-25px 0 0}
 }

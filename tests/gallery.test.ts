@@ -252,6 +252,12 @@ test('the busy Lightning notice offers only dismissal',()=>{
  assert.match(renderState('status-lightning-busy'),/<section class="stock-warning" role="status"><span>This Lightning payment is running in another tab\. It continues there, and this tab takes it over if that tab closes\.<\/span><p><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><\/section>/);
 });
 
+test('the native sync error fixture puts the compact connection and Lock in the header controls',()=>{
+ const header=renderState('status-sync-error-native').match(/<header class="stock-header">[\s\S]*?<\/header>/)?.[0]??'';
+ assert.match(header,/<div class="app-header-status"><div class="native-wallet-controls"><div class="native-tor-health"[^>]*data-compact="true"[^>]*><button\b[^>]*class="native-tor-trigger"/);
+ assert.match(header,/<button class="native-wallet-lock" type="button" aria-label="Lock wallet">[\s\S]*?<\/button><\/div><button\b[^>]*aria-label="Settings"/);
+});
+
 test('paid invoice states show their outcome without an invoice description',()=>{
  for(const id of ['receive-invoice-paid','receive-invoice-received','receive-invoice-paid-outcome']){
   assert.doesNotMatch(renderState(id),/class="receive-description"/,id);
@@ -408,7 +414,6 @@ for(const [name,selector,inset,clip] of [
  ['soundbar steps','.stock-page .stock-soundbar button.stock-soundbar-toggle','-5px'],
  ['soundbar dismiss','.stock-page .stock-soundbar button.stock-soundbar-dismiss','-7px 0'],
  ['balance notice dismiss','.stock-page .wallet-balance-notice>button','-10px','inset(0 round 0 20px 20px 0)'],
- ['native connection indicator','.stock-page .native-tor-health[data-compact]>.native-tor-trigger:not(.native-wallet-controls *)','-7px -7px -7px -15px'],
  ['browser explorer link','.stock-page .tx-sheet>p.stock-muted>a','-13px 0 -14px'],
  ['unknown send Details','.stock-page .stock-review>.stock-caution+details>summary','-25px 0 0'],
 ] satisfies TouchExtender[]){
