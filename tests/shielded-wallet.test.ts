@@ -20,7 +20,7 @@ import {WATCHDOG_MS,epochCatchUp} from '../src/shielded/epoch-sync.ts';
 import {epochFreshAccount,epochMatchesPool} from '../src/shielded/epoch-checkpoint.ts';
 import {epochTransferBody,type EpochSpendBody} from '../src/shielded/epoch-pool.ts';
 import type {SubmitMember} from '../src/shielded/submit.ts';
-import {poolApiOf,rejected,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
+import {poolApiOf,rejected,type ArkCoin,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
 import {errorText,failedSend,historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
@@ -957,6 +957,31 @@ test('a mergeLargest that lands makes the joined note the largest free note and 
  }finally{await wallet.dispose();}
 });
 
+for(const method of ['merge','mergeLargest'] as const)for(const reason of ['stopped','too-few-notes'] as const){
+ test(`${method} reports ${reason} once when it cannot start`,async()=>{
+  const wallet=await open(),skips:string[]=[];
+  const skipped=(value:string)=>{skips.push(value);};
+  try{
+   if(reason==='stopped')await wallet.dispose();
+   else await fundPrivate(wallet,[{amount:400n}]);
+   const result=method==='merge'?await wallet.merge(BTC_ASSET,1,skipped):await wallet.mergeLargest(BTC_ASSET,skipped);
+   assert.deepEqual([result,skips],[undefined,[reason]]);
+  }finally{if(reason!=='stopped')await wallet.dispose();}
+ });
+}
+
+test('merge reports cooling once after a failed merge',async()=>{
+ const wallet=await open(),skips:string[]=[];
+ try{
+  await fundPrivate(wallet,[{amount:400n},{amount:500n}]);
+  wallet.prover={prove:async()=>{throw new Error('proof failed');}};
+  const handle=await wallet.merge(BTC_ASSET,1);
+  assert.ok(handle);await assert.rejects(handle.settled(),/proof failed/);
+  const result=await wallet.merge(BTC_ASSET,1,reason=>{skips.push(reason);});
+  assert.deepEqual([result,skips],[undefined,['cooling']]);
+ }finally{await wallet.dispose();}
+});
+
 test('accepting a lower schedule never lowers the one already accepted',async()=>{
  const wallet=await open({depositFee:feeOf(500)});
  try{
@@ -1193,6 +1218,56 @@ test('overlapping native operations block shielding across coin lookup and keep 
   const handle=await wallet.shield([input]);assert.ok(handle);await assert.rejects(handle.settled(),/unexpected shield/);
  }finally{lookup.resolve([]);sent.resolve('sent');settled.resolve('settled');await Promise.all([sending,settling]);await wallet.dispose();}
 });
+
+for(const method of ['shield','renew'] as const)for(const timing of ['before','after'] as const){
+ test(`${method} reports busy once ${timing} reading coins`,async t=>{
+  const wallet=await open(),lookup=deferred<ArkCoin[]>(),sent=deferred<string>(),skips:string[]=[];
+  let reads=0;
+  wallet.coins=async()=>{reads++;return lookup.promise;};
+  t.mock.method(Wallet.prototype,'send',async()=>sent.promise);
+  const skipped=(reason:string)=>{skips.push(reason);};
+  const start=()=>method==='shield'?wallet.shield(undefined,skipped):wallet.renew(undefined,skipped);
+  const earlier=timing==='after'?start():undefined;
+  const sending=wallet.send({address:POOL_ADDRESS,amount:330});
+  try{
+   const attempt=earlier??start();
+   lookup.resolve([{...coin(),...(method==='renew'?{expiresAt:Date.now()}: {})}]);
+   assert.deepEqual([await attempt,reads,skips],[undefined,timing==='after'?1:0,['busy']]);
+  }finally{lookup.resolve([]);sent.resolve('sent');await sending;await wallet.dispose();}
+ });
+}
+
+const shieldReasons=[
+ ['explicit empty input','nothing-to-shield'],['empty coin discovery','nothing-to-shield'],['automatic payouts','nothing-to-shield'],
+ ['held outpoint','already-moving'],['held transaction','already-moving'],['pending outpoint','already-moving'],
+ ['expiring payout','near-expiry'],['small payout','below-minimum'],['unlisted asset','unlisted-asset'],['two listed assets','mixed-assets'],
+] as const;
+for(const [input,reason] of shieldReasons){
+ test(`shield reports ${reason} once for ${input}`,async()=>{
+  const wallet=await open(),skips:string[]=[];
+  const candidate:ArkCoin=coin(),otherAsset='bb'.repeat(32);
+  let coins:ArkCoin[]|undefined=[candidate];
+  try{
+   switch(input){
+   case 'explicit empty input':coins=[];break;
+   case 'empty coin discovery':coins=undefined;wallet.coins=async()=>[];break;
+   case 'automatic payouts':coins=undefined;wallet.account.txids.add(candidate.txid);wallet.coins=async()=>[candidate];break;
+   case 'held outpoint':(wallet as any).used.add(`${candidate.txid}:${candidate.vout}`);break;
+   case 'held transaction':(wallet as any).usedTxids.add(candidate.txid);break;
+   case 'pending outpoint':(wallet as any).pendingOutpoints=()=>new Set([`${candidate.txid}:${candidate.vout}`]);break;
+   case 'expiring payout':wallet.account.txids.add(candidate.txid);candidate.expiresAt=Date.now()+24*3600_000;break;
+   case 'small payout':wallet.account.txids.add(candidate.txid);candidate.value=329;break;
+   case 'unlisted asset':candidate.assets=[{assetId:TOKEN,amount:1n}];break;
+   case 'two listed assets':
+    wallet.pool.status.pool!.reserves={[TOKEN]:'10',[otherAsset]:'10'};
+    candidate.assets=[{assetId:TOKEN,amount:1n},{assetId:otherAsset,amount:1n}];
+    break;
+   }
+   const result=await wallet.shield(coins,value=>{skips.push(value);});
+   assert.deepEqual([result,skips],[undefined,[reason]]);
+  }finally{await wallet.dispose();}
+ });
+}
 
 test('each native entrypoint releases its guard on failure and forwards explicit arguments unchanged',async t=>{
  const wallet=await open(),input=coin(),now={type:'height',value:1} as never;
@@ -2730,6 +2805,15 @@ test('renew says it started only right before it settles, and passes every error
   assert.equal(await wallet.renew(started),'renewed');assert.deepEqual([seen,calls],[1,1]);
   fail=true;
   assert.equal(await wallet.renew(started).catch((error:unknown)=>error),refused);assert.deepEqual([seen,calls],[2,2]);
+ }finally{await wallet.dispose();}
+});
+
+test('renew reports nothing-due once without starting settlement',async()=>{
+ const wallet=await open(),skips:string[]=[];let starts=0;
+ wallet.coins=async()=>[coin()];
+ try{
+  const result=await wallet.renew(()=>{starts++;},reason=>{skips.push(reason);});
+  assert.deepEqual([result,starts,skips],[undefined,0,['nothing-due']]);
  }finally{await wallet.dispose();}
 });
 

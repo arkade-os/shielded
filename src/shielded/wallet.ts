@@ -24,7 +24,7 @@ import type {ExitPayout,PrivateLightningService} from './lightning-wallet.ts';
 import type {LightningRepository} from './lightning-repository.ts';
 import {lightningRails} from './lightning.ts';
 import {feeRefused,sameLightningSpendRequest,submitLightningSpend,validateLightningSpend,type LightningSpendRecord,type LightningSpendStore} from './lightning-spend.ts';
-import {DUST,HELD_NOTES,POOL_NOT_ADMITTING,UNCHECKED_NOTES,depositFeeFor,noteCapped,pickNote,planFeeOf,poolApiOf,privateLimitLine,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
+import {DUST,HELD_NOTES,POOL_NOT_ADMITTING,UNCHECKED_NOTES,depositFeeFor,noteCapped,pickNote,planFeeOf,poolApiOf,privateLimitLine,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type ShieldPlanSkipReason,type SpendStatus} from './pool.ts';
 import {SHIELDED_PRIORITY,poolFundedExit,shieldedRail,shieldedWithdrawRail,unshieldedAssetRail} from './rails.ts';
 import type {SentRecord,ShieldedNoteRepository,ShieldedSnapshot} from './repository.ts';
 import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './submit.ts';
@@ -35,6 +35,10 @@ export type {ShieldedSyncProgress,SyncProgressObserver} from './sync-progress.ts
 
 export interface ShieldedPoolConfig {origin:string;status:RollupPoolStatus}
 export interface ShieldedProver {prove(built:EpochBuiltSpend,circuit:'spend'|'join'):Promise<Groth16Proof>;joinReady?():boolean}
+export type MergeSkipReason='stopped'|'cooling'|'too-few-notes';
+type ShieldSelectionSkipReason=ShieldPlanSkipReason|'nothing-to-shield'|'already-moving';
+export type ShieldSkipReason=ShieldSelectionSkipReason|'busy';
+export type RenewSkipReason='busy'|'nothing-due';
 export type ShieldedWalletConfig=WalletConfig&{pool:ShieldedPoolConfig;secret:string;hash:Hash;prover:ShieldedProver;shieldedRepository?:ShieldedNoteRepository;lightningSpendStore?:LightningSpendStore;bornAt?:number;maxDepositFee?:DepositFeeSchedule;fetcher?:typeof fetch;networkPrivacy?:boolean;poolPage?:number;batchSwaps?:boolean;maxShieldCoins?:number;pendingNullifiers?:()=>ReadonlySet<bigint>;pendingOutpoints?:()=>ReadonlySet<string>;lnurlFetch?:typeof fetch;claimFetch?:typeof fetch;onSyncProgress?:SyncProgressObserver;
  /** Called once with the Arkade address, synchronously and before the pool sync; a throw aborts create. */
  onArkAddress?:(address:string)=>void};
@@ -119,8 +123,12 @@ const sats=(value:bigint|number)=>Number(value).toLocaleString('en-US'),short=(i
 export const shieldTitle=(plan:ShieldPlan,fee=0n)=>(plan.kind==='btc'?`Shielding ${sats(plan.amount)} sats`:`Shielding ${sats(plan.units)} units of asset ${short(plan.assetId)}`)+(fee>0n?` with a ${sats(fee)}-sat deposit fee`:'');
 const feePaused=(fee:DepositFeeSchedule)=>`Deposits are paused: this pool now charges a deposit fee of ${sats(fee.fixedSats)} sats or ${fee.bps} bps of the deposit, whichever is more, which is above what this wallet has accepted. Once it is shown, accept it with acceptDepositFee({fixedSats:${fee.fixedSats},bps:${fee.bps}}), or pass maxDepositFee of at least that.`;
 const validSchedule=(value:unknown,name:string)=>{const schedule=parseDepositFeeSchedule(value);if(!schedule)throw new Error(`${name} must be {fixedSats,bps}: whole, non-negative numbers, with bps at most 10000.`);return schedule;};
-export const nextShieldPlan=(coins:readonly ArkCoin[],o:{skip:(c:ArkCoin)=>boolean;used:ReadonlySet<string>;listed:ReadonlySet<string>;now:number;floorMs:number;fee?:Parameters<typeof shieldPlan>[4];maxCoins?:number})=>
- shieldPlan(coins.filter(c=>!o.skip(c)&&!o.used.has(`${c.txid}:${c.vout}`)),o.listed,o.now,o.floorMs,o.fee,o.maxCoins);
+export function nextShieldPlan(coins:readonly ArkCoin[],o:{skip:(c:ArkCoin)=>boolean;used:ReadonlySet<string>;listed:ReadonlySet<string>;now:number;floorMs:number;fee?:Parameters<typeof shieldPlan>[4];maxCoins?:number;skipped?:(reason:ShieldSelectionSkipReason)=>void}){
+ if(!coins.length){o.skipped?.('nothing-to-shield');return;}
+ const available=coins.filter(c=>!o.skip(c)&&!o.used.has(`${c.txid}:${c.vout}`));
+ if(!available.length){o.skipped?.('already-moving');return;}
+ return shieldPlan(available,o.listed,o.now,o.floorMs,o.fee,o.maxCoins,o.skipped);
+}
 const isRenewalDue=(coin:ArkCoin,now:number,floorMs:number):coin is ArkCoin&{expiresAt:number}=>coin.expiresAt!==undefined&&coin.expiresAt-now<=floorMs;
 export const needsRenewal=(coins:readonly ArkCoin[],now:number,floorMs:number)=>coins.some(coin=>isRenewalDue(coin,now,floorMs));
 export function coinExpiry(coins:readonly ArkCoin[],now:number,excluded?:(coin:ArkCoin)=>boolean){
@@ -717,8 +725,12 @@ export class ShieldedWallet extends Wallet {
  }
  /** `skipPayouts` is what auto-shield wants and the "Shield again" button does not: a payout is only shielded on request. */
  planFor(coins:readonly ArkCoin[],skipPayouts=true){
+  return this.pickShieldPlan(coins,skipPayouts);
+ }
+ private pickShieldPlan(coins:readonly ArkCoin[],skipPayouts:boolean,skipped?:(reason:ShieldSelectionSkipReason)=>void){
   const pending=this.pendingOutpoints?.(),used=pending?new Set([...this.used,...pending]):this.used;
-  return nextShieldPlan(coins,{skip:c=>this.usedTxids.has(c.txid)||(skipPayouts&&this.isPoolPayout(c)),used,listed:new Set(Object.keys(this.pool.status.pool?.reserves??{})),now:Date.now(),floorMs:SHIELD_FLOOR_MS,fee:{schedule:this.depositFee,exempt:c=>this.isPoolPayout(c)},maxCoins:this.maxShieldCoins});
+  const candidates=skipPayouts?coins.filter(c=>!this.isPoolPayout(c)):coins;
+  return nextShieldPlan(candidates,{skip:c=>this.usedTxids.has(c.txid),used,listed:new Set(Object.keys(this.pool.status.pool?.reserves??{})),now:Date.now(),floorMs:SHIELD_FLOOR_MS,fee:{schedule:this.depositFee,exempt:c=>this.isPoolPayout(c)},maxCoins:this.maxShieldCoins,skipped});
  }
  /** Sealed only, like pace(): native is private too but keeps the 1 s id poll and posts at once. */
  private deps():SubmitDeps{
@@ -836,14 +848,14 @@ export class ShieldedWallet extends Wallet {
   return manager;
  }
 
- async shield(coins?:readonly ArkCoin[]):Promise<ShieldedPaymentHandle|undefined>{
+ async shield(coins?:readonly ArkCoin[],skipped?:(reason:ShieldSkipReason)=>void):Promise<ShieldedPaymentHandle|undefined>{
   this.assertOpen();this.assertFeeAccepted();
   if(this.lightningStore){await this.restoreLightningSpends();this.assertOpen();}
-  if(this.selfSending||this.nativeOperations)return undefined;
+  if(this.selfSending||this.nativeOperations){skipped?.('busy');return;}
   const available=coins??await this.coins();
   this.assertOpen();
-  if(this.selfSending||this.nativeOperations)return undefined;
-  const plan=this.planFor(available,!coins);
+  if(this.selfSending||this.nativeOperations){skipped?.('busy');return;}
+  const plan=skipped?this.pickShieldPlan(available,!coins,skipped):this.planFor(available,!coins);
   if(!plan)return undefined;
   const taken=(plan.kind==='btc'?plan.coins:[plan.coin]).map(c=>`${c.txid}:${c.vout}`);
   const sentTxids:string[]=[];
@@ -892,8 +904,9 @@ export class ShieldedWallet extends Wallet {
   await this.shield();
  }
  mergeableAssets(){return mergeAssetFields(this.pool.status.pool?.reserves);}
- async merge(asset?:bigint,above?:number):Promise<ShieldedPaymentHandle|undefined>{
-  if(this.stopped||Date.now()<this.mergeRetryAt)return undefined;
+ async merge(asset?:bigint,above?:number,skipped?:(reason:MergeSkipReason)=>void):Promise<ShieldedPaymentHandle|undefined>{
+  if(this.stopped){skipped?.('stopped');return;}
+  if(Date.now()<this.mergeRetryAt){skipped?.('cooling');return;}
   for(const field of asset===undefined?this.mergeableAssets():[asset]){
    const plan=await this.notes.pick(()=>this.account.consolidate(this.self,field,this.inFlight,above),chosen=>chosen?chosen.inputs.map(n=>n.nullifier):[]);
    if(!plan)continue;
@@ -902,13 +915,13 @@ export class ShieldedWallet extends Wallet {
    this.hold(nullifiers,handle,()=>{this.mergeRetryAt=Date.now()+RETRY_MS;});
    return this.announce(handle);
   }
-  return undefined;
+  skipped?.('too-few-notes');
  }
  /** Asked for by the person, so it skips merge's back-off; failing still sets it, so background merges do not retry at once. */
- async mergeLargest(asset=BTC_ASSET):Promise<ShieldedPaymentHandle|undefined>{
-  if(this.stopped)return undefined;
+ async mergeLargest(asset=BTC_ASSET,skipped?:(reason:Exclude<MergeSkipReason,'cooling'>)=>void):Promise<ShieldedPaymentHandle|undefined>{
+  if(this.stopped){skipped?.('stopped');return;}
   const plan=await this.notes.pick(()=>this.account.joinLargest(this.self,asset,this.inFlight),chosen=>chosen?chosen.inputs.map(n=>n.nullifier):[]);
-  if(!plan)return undefined;
+  if(!plan){skipped?.('too-few-notes');return;}
   const handle=shieldedHandle({title:'Merging two notes',steps:shieldedSteps.merge,railId:'shielded-merge'},step=>this.submit([{built:plan.built}],step,MERGE_WAIT_MS));
   this.hold(plan.inputs.map(n=>n.nullifier),handle,()=>{this.mergeRetryAt=Date.now()+RETRY_MS;});
   return this.announce(handle);
@@ -1014,10 +1027,11 @@ export class ShieldedWallet extends Wallet {
   }));
  }
  /** The pool refuses coins near expiry; a batch swap renews them, after which auto-shield picks them up. */
- async renew(started?:()=>void):Promise<string|undefined>{
-  if(this.nativeOperations||this.selfSending)return undefined;
+ async renew(started?:()=>void,skipped?:(reason:RenewSkipReason)=>void):Promise<string|undefined>{
+  if(this.nativeOperations||this.selfSending){skipped?.('busy');return;}
   const pending=this.pendingOutpoints?.(),coins=(await this.coins()).filter(coin=>!pending?.has(`${coin.txid}:${coin.vout}`));
-  if(this.nativeOperations||this.selfSending||!needsRenewal(coins,Date.now(),SHIELD_FLOOR_MS))return undefined;
+  if(this.nativeOperations||this.selfSending){skipped?.('busy');return;}
+  if(!needsRenewal(coins,Date.now(),SHIELD_FLOOR_MS)){skipped?.('nothing-due');return;}
   started?.();const txid=await this.settle();
   this.retryAt=0;await this.sync();this.changed();
   return txid;
