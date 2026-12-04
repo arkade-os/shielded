@@ -219,7 +219,13 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    const reserved=exitScripts.has(coin.script)?await acquireSession(exitReservation(owner,coin.script)).catch(()=>undefined):async()=>{};
    if(!reserved)continue;
    const controller=new AbortController();shieldingControllers.set(outpoint,controller);
-   const task=(async()=>{try{const release=await acquireSession(recoveryLock(owner,outpoint));try{
+   const task=(async()=>{try{
+    const release=await acquireSession(recoveryLock(owner,outpoint)).catch(error=>{
+     if(error instanceof LightningSessionBusy)return undefined;
+     throw error;
+    });
+    if(!release)return;
+    try{
     if(await recovery.held(outpoint))return;
     const attempts=(await journal.list(String(wallet.self.owner),pool)).filter(record=>record.kind==='shield'&&record.reference===outpoint),existing=attempts.find(record=>record.state!=='dropped'),baseId=`lightning-shield-${outpoint}`;
     let id=existing?.id??baseId;

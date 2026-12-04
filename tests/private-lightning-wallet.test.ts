@@ -16,6 +16,7 @@ import {IndexedDbLightningRepository,InMemoryLightningRepository,type LightningR
 import {LightningSessionBusy,artifactWallet,createPrivateLightning,lightningOwner,lightningSigner,materializeLightningArtifact,sealedContractReads,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
 import {PAYOUT_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
 import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shielded/lightning-exit-witness.ts';
+import {recoveryLock} from '../src/shielded/lightning-recovery.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
 import {outcomeUnknown,pageActivityHistory} from '../app/src/shielded-page.ts';
@@ -673,6 +674,26 @@ test('a conclusively dropped payout shielding attempt retries under a new id wit
   await service.registerPayouts([payout]);await flushTasks();
   assert.equal(attemptIds.length,2);assert.notEqual(attemptIds[0],attemptIds[1]);assert.deepEqual(references,[`${coin.txid}:0`,`${coin.txid}:0`]);
   assert.deepEqual((await journal.list(owner,pool)).map(record=>record.state),['dropped','included']);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('payout shielding waits quietly for its lock and reports other task failures',async t=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});
+  const payout=(await journal.payouts(await lightningOwner(f.base),pool))[0]!,coin=payoutCoin(payout.script,1000);
+  f.base.getVtxos=async()=>[coin] as never;
+  const failure=new Error('Payout shield failed'),shield=t.mock.method(f.wallet,'shieldLightning',async()=>{throw failure;});
+  const release=await f.acquireSession(recoveryLock(await lightningOwner(f.base),`${coin.txid}:${coin.vout}`));
+  try{
+   await service.registerPayouts([payout]);await flushTasks();
+   assert.deepEqual(errors,[],'another holder shielding the payout does not report a Lightning error');
+   assert.equal(shield.mock.callCount(),0);
+  }finally{await release();}
+  await service.registerPayouts([payout]);await flushTasks();
+  assert.equal(shield.mock.callCount(),1,'the next scan retries after the holder releases the lock');
+  assert.deepEqual(errors,[failure],'an unrelated failure in the shielding task still reaches onError');
  }finally{await service[Symbol.asyncDispose]();}
 });
 
