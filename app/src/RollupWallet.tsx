@@ -42,7 +42,7 @@ import {ActivityLink,REVEAL_LINE,TxSheet,explorerUrl,txOf,when,type TxKind,type 
 import {QrCode,Scanner} from './wallet-qr.tsx';
 import {ReceivePortal,SATS_AMOUNT_ERROR,amountQrValue,keptInvoice,needsInvoice,receiveAmount,sendAmount,invoiceRequestAmount,typedAmount,type ReceiveMode} from './wallet-receive.tsx';
 import {showReceiveDescription,showReceiveStatus} from './receive-view.ts';
-import {readPrivateReceiveNotice,updateReceiveError,type ReceiveError} from './receive-diagnostics.ts';
+import {readPrivateReceiveNotice,updateReceiveError,visibleReceiveError,type ReceiveError} from './receive-diagnostics.ts';
 import {LightningRecoveryQuote} from './lightning-recovery.tsx';
 import {Soundbar,soundbarItem,useMedia} from './wallet-soundbar.tsx';
 import {CONTACTS_KEY,RECENTS_KEY,RECENTS_ON_KEY,contactAddressError,contactNameOf,contactNames,readContacts,readRecents,recentsOn,recordRecent} from './wallet-contacts.ts';
@@ -161,7 +161,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const [listingError,setListingError]=useState<{id:string;message:string}>();
  const [invoice,setInvoice]=useState<Invoice>(),[lnAmount,setLnAmount]=useState(''),[lnAmountFor,setLnAmountFor]=useState(''),[unifiedAddress,setUnifiedAddress]=useState(''),[lnBusy,setLnBusy]=useState(false),[payoutWatchError,setPayoutWatchError]=useState(''),[unifiedStage,setUnifiedStage]=useState('Reading your saved receiver'),[unifiedStalled,setUnifiedStalled]=useState(false),[lnBounds,setLnBounds]=useState<InvoiceBounds>();
  const [receiveErrors,setReceiveErrors]=useState<ReceiveError[]>([]),[lightningStartError,setLightningStartError]=useState(''),[lightningNotice,setLightningNotice]=useState<{message:string;busy:boolean}>();
- const receiverError=receiveErrors.at(-1)?.message??'';
+ const receiverError=visibleReceiveError(receiveErrors);
  const setReceiveError=(source:ReceiveError['source'],message:string)=>setReceiveErrors(errors=>updateReceiveError(errors,source,message));
  const setReceiverError=(message:string)=>setReceiveError('receiver',message);
  const [documentVisible,setPageVisible]=useState(()=>!document.hidden),[nativeActive,setNativeActive]=useState(true);
@@ -514,7 +514,12 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
       }
      };
      void activate();
-    service.start((error,source)=>{if(current()&&receiveCurrent(service))lnFail(error,source);},source=>{if(current()&&receiveCurrent(service))setReceiveError(source,'');});
+    service.start((error,source)=>{
+     if(current()&&receiveCurrent(service)){
+      if(methodsFailure(error))setReceiveError(source,'');
+      lnFail(error,source);
+     }
+    },source=>{if(current()&&receiveCurrent(service))setReceiveError(source,'');});
     };
    if(pairing){
    startupWatchdog.arm();

@@ -16,7 +16,7 @@ import {encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {Soundbar,soundbarItem} from '../app/src/wallet-soundbar.tsx';
 import {SendLimit,invoiceSats} from '../app/src/SendLimit.tsx';
-import {readPrivateReceiveNotice,updateReceiveError,type ReceiveError} from '../app/src/receive-diagnostics.ts';
+import {readPrivateReceiveNotice,updateReceiveError,visibleReceiveError,type ReceiveError} from '../app/src/receive-diagnostics.ts';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {SHIELD_FLOOR_MS,shieldTitle} from '../src/shielded/wallet.ts';
@@ -326,13 +326,22 @@ test('a private receive state read reports its own error and clears it on succes
 });
 
 test('receiver maintenance reports and clears the operation that finished',()=>{
- assert.match(walletPage(),/service\.start\(\(error,source\)=>\{if\(current\(\)&&receiveCurrent\(service\)\)lnFail\(error,source\);\},source=>\{if\(current\(\)&&receiveCurrent\(service\)\)setReceiveError\(source,''\);\}\);/);
+ const wallet=walletPage();
+ assert.match(wallet,/service\.start\(\(error,source\)=>\{\s*if\(current\(\)&&receiveCurrent\(service\)\)/);
+ assert.match(wallet,/source=>\{if\(current\(\)&&receiveCurrent\(service\)\)setReceiveError\(source,''\);\}\);/);
+});
+
+test('a maintenance methods failure clears that operation before refreshing the private notice',()=>{
+ assert.match(walletPage(),/service\.start\(\(error,source\)=>\{\s*if\(current\(\)&&receiveCurrent\(service\)\)\{\s*if\(methodsFailure\(error\)\)setReceiveError\(source,''\);\s*lnFail\(error,source\);/);
+});
+
+test('the receiver alert uses the shared error selector',()=>{
+ assert.match(walletPage(),/const receiverError=visibleReceiveError\(receiveErrors\);/);
 });
 
 test('publication, listener registration, and private receive state settle independently',async()=>{
  let errors:ReceiveError[]=[],notice='';
  const report=(source:ReceiveError['source'],message:string)=>{errors=updateReceiveError(errors,source,message);};
- const visible=()=>errors.at(-1)?.message;
  const saved=deferred<string>(),registered=deferred<void>();
  const state={on:false,pending:false,refused:true,withdrawing:false,listed:null};
  const firstRead=deferred<typeof state>(),nextRead=deferred<typeof state>();
@@ -344,17 +353,34 @@ test('publication, listener registration, and private receive state settle indep
  report('listener','Listener could not start');
  firstRead.reject(new Error('Private receive state is unavailable'));await first;
  const recovery=read(nextRead.promise);
- assert.equal(visible(),'Private receive state is unavailable');
+ assert.equal(visibleReceiveError(errors),'Private receive state is unavailable');
  saved.resolve('saved@example.com');await publication;
  assert.deepEqual(errors.map(error=>error.source),['listener','state']);
  nextRead.resolve(state);await recovery;
  assert.match(notice,/did not keep the private receive address/);
- assert.equal(visible(),'Listener could not start');
+ assert.equal(visibleReceiveError(errors),'Listener could not start');
  report('poll','Listener could not start');
  registered.resolve();await registration;
  assert.deepEqual(errors,[{source:'poll',message:'Listener could not start'}]);
  report('poll','');
- assert.equal(visible(),undefined);
+ assert.equal(visibleReceiveError(errors),'');
+});
+
+for(const outcome of ['resolved','rejected'] as const){
+ test(`an obsolete ${outcome} private receive read leaves the current notice and error intact`,async()=>{
+  const state={on:false,pending:false,refused:true,withdrawing:false,listed:null};
+  const result=deferred<typeof state>(),notices:string[]=[],reports:string[]=[];
+  const reading=readPrivateReceiveNotice({privateReceiveState:()=>result.promise},()=>false,message=>notices.push(message),message=>reports.push(message));
+  if(outcome==='resolved')result.resolve(state);else result.reject(new Error('Private receive state is unavailable'));
+  await reading;
+  assert.deepEqual(notices,[]);
+  assert.deepEqual(reports,[]);
+ });
+}
+
+test('clearing an absent receive error preserves the current array',()=>{
+ const errors:ReceiveError[]=[{source:'listener',message:'Listener could not start'}];
+ assert.strictEqual(updateReceiveError(errors,'poll',''),errors);
 });
 
 test('starting a wallet session clears all three Lightning states',()=>{

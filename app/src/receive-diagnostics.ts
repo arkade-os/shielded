@@ -3,6 +3,8 @@ import {errorText} from './shielded-page.ts';
 
 export type ReceiveError={source:'receiver'|'listener'|'poll'|'state';message:string};
 
+export const visibleReceiveError=(errors:readonly ReceiveError[])=>errors.at(-1)?.message??'';
+
 export function updateReceiveError(errors:ReceiveError[],source:ReceiveError['source'],message:string){
  const next=errors.filter(error=>error.source!==source);
  return message?[...next,{source,message}]:next.length===errors.length?errors:next;
