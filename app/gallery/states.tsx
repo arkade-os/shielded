@@ -9,7 +9,7 @@ import PasskeyFallbackSheet,{deviceLockName} from '../src/PasskeyFallbackSheet.t
 import {NativeUpdateLink} from '../src/AppUpdates.tsx';
 import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu} from '../src/WalletSecurityMenu.tsx';
 import {LinkReview,SendResult,SendReview,paymentReview,type PaymentReview} from '../src/SendReview.tsx';
-import {SendLimit} from '../src/SendLimit.tsx';
+import {SendLimit,invoiceSats} from '../src/SendLimit.tsx';
 import {ContactPicker,ContactsCard,SaveContactOffer} from '../src/WalletContacts.tsx';
 import {ReceivePortal} from '../src/wallet-receive.tsx';
 import {showReceiveDescription} from '../src/receive-view.ts';
@@ -163,9 +163,11 @@ const contacts=[{name:LONG_NAME,address:SHIELDED,at:AT},{name:'Bo',address:ARK,a
 const clearView=(walletBusy:boolean)=><><p className="stock-blocked"><strong>{T.clearHead}</strong>{T.clearTail}</p><p className="stock-muted">{T.clearPending}</p><button type="button" className="stock-danger" disabled={walletBusy}>{T.clearNow}</button>{walletBusy&&<p className="stock-muted">{T.wait}</p>}</>;
 const FEE={fixedSats:200,bps:50};
 const send=(child:ReactNode)=><Wallet tab="send" sheet>{child}</Wallet>;
-const NOTES={count:5,largest:90_000n,topThree:184_250n,total:250_000n};
+const NOTES={count:5,largest:90_000n,topThree:184_250n,total:250_000n},SMALL={count:3,largest:1_500n,topThree:3_000n,total:3_000n};
 const limit=(o:Partial<Parameters<typeof sendLimitFor>[0]>={})=><SendLimit limit={sendLimitFor({kind:'private',free:NOTES,all:NOTES,unchecked:false,privateBrowser:false,lightning:true,unit:'sats',...o})} onCombine={noop}/>;
 const limitForm=(typed:string,o:Partial<Parameters<typeof sendLimitFor>[0]>={})=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue={typed}/></label></div>{limit({amount:typed?BigInt(typed):undefined,...o})}</form>);
+const FROM_INVOICE=copied(RW,'From the invoice',"placeholder={invoiceCarriesAmount(to)?'From the invoice':undefined}");
+const invoiceForm=(o:Partial<Parameters<typeof sendLimitFor>[0]>)=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-to"><label>{T.to}<input id="stock-to" defaultValue={INVOICE} autoComplete="off" spellCheck={false}/></label></div><div className="stock-amount"><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue="" placeholder={FROM_INVOICE}/></label></div>{limit({kind:'invoice',amount:invoiceSats(INVOICE),...o})}</form>);
 const lightning=(memo:string)=>paymentReview({railId:'lightning',amount:2100,fee:23,total:2123,meta:{expiresAt:AT/1000}},{to:invoiceWith(memo)});
 const privateReview=paymentReview({railId:'shielded',amount:25000,fee:0,total:25000},{to:SHIELDED});
 const review=(r:PaymentReview,o:Partial<Parameters<typeof SendReview>[0]>={})=>send(<SendReview review={r} onSend={noop} onEdit={noop} onReviewAgain={noop} {...o}/>);
@@ -352,4 +354,6 @@ export const STATES:GalleryState[]=[
  {id:'send-limit-bitcoin',group:'send',render:()=>limitForm('',{kind:'bitcoin'})},
  {id:'send-limit-bitcoin-private',group:'send',render:()=>limitForm('',{kind:'bitcoin',privateBrowser:true})},
  {id:'send-limit-arkade',group:'send',render:()=>limitForm('',{kind:'arkade'})},
+ {id:'send-limit-invoice-own-amount',group:'send',render:()=>invoiceForm({free:SMALL,all:SMALL})},
+ {id:'send-limit-invoice-lightning-off',group:'send',render:()=>invoiceForm({lightning:false})},
 ];

@@ -160,6 +160,8 @@ const EXPECTED:[string,...string[]][]=[
  ['send-limit-bitcoin','A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 90,000 sats.'],
  ['send-limit-bitcoin-private','Private networking does not carry Bitcoin payments yet.'],
  ['send-limit-arkade','An Arkade payment leaves the pool from one note. Your largest note holds 90,000 sats.'],
+ ['send-limit-invoice-own-amount','Lightning pays from one note, fee included. Your largest note holds 1,500 sats.One payment can use up to three notes','Merge two notes'],
+ ['send-limit-invoice-lightning-off','This server does not carry Lightning payments over private networking yet.'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
 
