@@ -49,7 +49,7 @@ test('compose can never send: its only handlers ask for a review, edit fields, s
 });
 
 test('the review step has no editable field and only buttons that do not submit a form',()=>{
- for(const html of [view(),view({expired:'This quote expired. Review again for a new one.'}),view({busy:true})]){
+ for(const html of [view(),view({expired:'The fee and total have expired. Review again for current ones.'}),view({busy:true})]){
   assert.doesNotMatch(html,/<(input|select|textarea|form)\b/);
   assert.equal(html.match(/<button /g)?.length,html.match(/<button type="button"/g)?.length);
  }
@@ -91,8 +91,8 @@ test('an invoice shows its own amount, its memo and itself shortened',()=>{
 
 test('an expired quote offers Review again and never Send',()=>{
  let again=0;
- const html=view({expired:'This quote expired. Review again for a new one.',onReviewAgain:()=>{again++;}});
- assert.ok(html.includes('<p class="stock-caution" role="alert">This quote expired. Review again for a new one.</p>'),'a condition, not a failure');
+ const html=view({expired:'The fee and total have expired. Review again for current ones.',onReviewAgain:()=>{again++;}});
+ assert.ok(html.includes('<p class="stock-caution" role="alert">The fee and total have expired. Review again for current ones.</p>'),'a condition, not a failure');
  assert.ok(html.includes('>Review again</button>'));
  assert.doesNotMatch(html,/>Send /);
  const live=page();
@@ -150,9 +150,9 @@ test('an expired quote stays readable as expired, while read, confirm and send b
  assert.equal(quotes.read(context).expired,undefined);
  t.mock.timers.tick(5_000);
  const read=quotes.read(context);
- assert.deepEqual([read.quote,read.error,read.expired],[undefined,'This quote expired. Review again for a new one.',expiring]);
+ assert.deepEqual([read.quote,read.error,read.expired],[undefined,'The fee and total have expired. Review again for current ones.',expiring]);
  clock=10_000;assert.equal(quotes.confirmable(context),false);
- await assert.rejects(quotes.send(context,expiring),/The payment changed/);
+ await assert.rejects(quotes.send(context,expiring),/Something changed after you reviewed this payment/);
 });
 
 test('a sent payment says what went where, then offers Done and Send another',()=>{
@@ -163,12 +163,12 @@ test('a sent payment says what went where, then offers Done and Send another',()
 });
 
 test('a failed payment says Not sent with its message; one that may still land says Not confirmed yet and opens Activity',()=>{
- const result=(unknown:boolean)=>renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),error:'The payment changed. Review its route again.',unknown,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
+ const result=(unknown:boolean)=>renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),error:'Something changed after you reviewed this payment. Review it again.',unknown,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
  const buttons=(html:string)=>[...html.matchAll(/<button type="button"[^>]*>([^<]+)/g)].map(m=>m[1]);
  const failed=result(false),pending=result(true);
- assert.ok(failed.includes('<h3 tabindex="-1">Not sent</h3><p class="stock-blocked" role="alert">The payment changed. Review its route again.</p>'));
+ assert.ok(failed.includes('<h3 tabindex="-1">Not sent</h3><p class="stock-blocked" role="alert">Something changed after you reviewed this payment. Review it again.</p>'));
  assert.deepEqual(buttons(failed),['Back to payment']);
- assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">The wallet could not confirm what happened to this payment. Check Activity before you try again.</p><p class="stock-muted">The payment changed. Review its route again.</p>'),'claims only what the wallet knows, then the error, always');
+ assert.ok(pending.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">This payment may still go through. The wallet couldn’t confirm it, so check Activity before you send it again.</p><details><summary>Details</summary>Something changed after you reviewed this payment. Review it again.</details><button'),'claims only what the wallet knows, then the error under Details, always');
  const own=renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),error:'The request went out and no answer came back, so it may have run.',unknown:true,own:true,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
  assert.ok(own.includes('<h3 tabindex="-1">Not confirmed yet</h3><p class="stock-caution" role="alert">The request went out and no answer came back, so it may have run.</p><button'),'the wallet\'s own may-still-go-through message is the caution itself, with no second line');
  assert.deepEqual(buttons(pending),['Open Activity','Back to payment'],'the safe action is the default when a retry could pay twice');
@@ -188,10 +188,20 @@ test('Not sent needs proof: after the handle only a released verdict says nothin
  assert.equal(outcomeUnknown(released(true,released(false,new Error('x'))),true),true,'an unreleased verdict beats a released one');
  assert.equal(outcomeUnknown(new Error('settle timeout'),true),true,'rule 4: the SDK settle timeout once the payment exists');
  assert.equal(outcomeUnknown(new Error('The pool did not answer (network error).'),true),true);
- assert.equal(outcomeUnknown(new Error('The payment changed. Review its route again.'),false),false,'before the handle a plain failure is not sent');
+ assert.equal(outcomeUnknown(new Error('Something changed after you reviewed this payment. Review it again.'),false),false,'before the handle a plain failure is not sent');
  assert.deepEqual(failedSend(new Error('lost',{cause:Object.assign(new Error('x'),{code:'outcome-unknown'})}),true),{unknown:true,error:'lost',own:true},'the wallet\'s own may-still-go-through message, marked as such');
  assert.deepEqual(failedSend(new Error('settle timeout'),true),{unknown:true,error:'settle timeout'});
- assert.deepEqual(failedSend(new Error('The payment changed. Review its route again.'),false),{unknown:false,error:'The payment changed. Review its route again.'});
+ assert.deepEqual(failedSend(new Error('Something changed after you reviewed this payment. Review it again.'),false),{unknown:false,error:'Something changed after you reviewed this payment. Review it again.'});
+});
+
+test('a payment that changed after its review is refused before anything is sent, so it reads Not sent',async()=>{
+ const CHANGED='Something changed after you reviewed this payment. Review it again.';
+ let sent=0;const quotes=pageQuotes(()=>{}),context={wallet:{},revision:1,key:'k'},shown={railId:'shielded',send:async()=>{sent++;}} as never;
+ quotes.load(context,async()=>shown);await new Promise(resolve=>setTimeout(resolve,0));
+ const error=await quotes.send(context,{...(shown as object)} as never).catch(e=>e);
+ assert.deepEqual([error.message,sent,failedSend(error,false).unknown],[CHANGED,0,false]);
+ const submit=page().slice(page().indexOf('const submit=()=>'),page().indexOf('started=true;'));
+ assert.equal(submit.split(`throw new Error('${CHANGED}')`).length,3,'both wallet checks throw it before the payment exists');
 });
 
 test('the result shows only while Send stays open on this payment, and every way out leaves it',()=>{
@@ -263,8 +273,8 @@ test('on phones the sheet closes only once the payment exists; a failure before 
 
 test('dismissing the status row removes only what it shows: the failure, never a later action',()=>{
  const seen:unknown[]=[],sheet=pageSheet(state=>seen.push(state));
- sheet.begin('Private payment').fail(new Error('The payment changed. Review its route again.'));
- assert.equal((seen.at(-1) as {error?:string}).error,'The payment changed. Review its route again.');
+ sheet.begin('Private payment').fail(new Error('Something changed after you reviewed this payment. Review it again.'));
+ assert.equal((seen.at(-1) as {error?:string}).error,'Something changed after you reviewed this payment. Review it again.');
  sheet.clear();
  assert.equal(seen.at(-1),undefined);
  sheet.begin('Shielding').update(s=>({...s,current:1}));
@@ -345,7 +355,7 @@ test('an asset send totals the asset, with the sats that leave beside it, and ne
 test('expiry swaps the label of the same button slot, and a mounting review takes focus on its heading',()=>{
  type El={type:unknown;key:string|null;props:{children?:unknown;tabIndex?:number;ref?:unknown}};
  const tree=(props:Partial<Parameters<typeof SendReview>[0]>)=>(SendReview({review:paymentReview(quote(),{to:ADDRESS}),onSend:()=>{},onEdit:()=>{},onReviewAgain:()=>{},...props}) as unknown as El).props.children as (El|false|undefined)[];
- const live=tree({}),expired=tree({expired:'This quote expired. Review again for a new one.'});
+ const live=tree({}),expired=tree({expired:'The fee and total have expired. Review again for current ones.'});
  assert.equal(live.length,expired.length,'the alert slot holds its place when empty, so no sibling shifts');
  const slot=live.findIndex(child=>child&&child.type==='button');
  assert.deepEqual([(live[slot] as El).type,(expired[slot] as El).type,(live[slot] as El).key,(expired[slot] as El).key],['button','button',null,null],'same type, same index, no key: React keeps the DOM node, so focus on Send stays on Review again');
@@ -374,7 +384,7 @@ test('a link review belongs to the exact amount it opened for: once that changes
 test('an expired review drops its Valid until row; the caution already says it expired',()=>{
  const review=paymentReview(quote({meta:{expiresAt:1_900_000_000}}),{to:ADDRESS});
  assert.ok(rows(view({review})).includes('Valid until'));
- assert.deepEqual(rows(view({review,expired:'This quote expired. Review again for a new one.'})),['You send','To','Fee','Total','Route']);
+ assert.deepEqual(rows(view({review,expired:'The fee and total have expired. Review again for current ones.'})),['You send','To','Fee','Total','Route']);
 });
 
 test('a memo past MEMO_FOLD, about three lines on a phone, folds into a native disclosure clamped to two lines with a Show all cue; a shorter one renders as before',()=>{

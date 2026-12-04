@@ -679,7 +679,7 @@ test('a shown quote expires on screen at its deadline, while a cleared or replac
  quotes.load(context,async()=>expiring);await flush();
  t.mock.timers.tick(4_999);assert.deepEqual([quotes.read(context).quote,quotes.confirmable(context)],[expiring,true]);
  const before=renders;t.mock.timers.tick(1);
- assert.deepEqual([quotes.read(context).quote,quotes.read(context).error,renders,quotes.confirmable(context)],[undefined,'This quote expired. Review again for a new one.',before+1,false]);
+ assert.deepEqual([quotes.read(context).quote,quotes.read(context).error,renders,quotes.confirmable(context)],[undefined,'The fee and total have expired. Review again for current ones.',before+1,false]);
  quotes.load(context,async()=>({...expiring,meta:{expiresAt:1_000_010}}) as RouteQuote);await flush();quotes.clear();t.mock.timers.tick(10_000);assert.deepEqual(quotes.read(context),{});
  quotes.load(context,async()=>({...expiring,meta:{expiresAt:1_000_030}}) as RouteQuote);await flush();
  const plain=quoteOf('shielded');quotes.load(context,async()=>plain);await flush();t.mock.timers.tick(10_000);assert.equal(quotes.read(context).quote,plain);
@@ -877,14 +877,14 @@ test('an action the wallet announces while a user payment owns the sheet leaves 
  sheet.begin('Private payment');sheet.announce(payment,'Sending 500 sats',true);
  const owner=sheet.watch(payment,'Private payment');assert.equal(states.at(-1).title,'Sending 500 sats','the handle keeps its own title');
  sheet.announce(fake(),'Shielding 330 sats',true);
- owner.fail(new Error('The payment changed. Review its route again.'));
- assert.equal(states.at(-1).title,'Sending 500 sats');assert.equal(states.at(-1).error,'The payment changed. Review its route again.');
+ owner.fail(new Error('Something changed after you reviewed this payment. Review it again.'));
+ assert.equal(states.at(-1).title,'Sending 500 sats');assert.equal(states.at(-1).error,'Something changed after you reviewed this payment. Review it again.');
  sheet.announce(fake(),'Merging two notes',false);assert.equal(states.at(-1).title,'Merging two notes','with no user action running, a wallet action still shows');
 });
 
 const background=(title:string)=>{const gate=deferred<Error|undefined>();const handle=shieldedHandle({title,steps:['Prepare','Included'],railId:'shielded-deposit'},async()=>{const error=await gate.promise;if(error)throw error;return {};});return {handle,finish:(error?:Error)=>gate.resolve(error)};};
 const userPayment=async(sheet:ReturnType<typeof pageSheet>,outcome:'ok'|'fail')=>{
- const gate=deferred(),own=shieldedHandle({title:'Sending 500 sats',steps:['Prove','Sent'],railId:'shielded'},async()=>{await gate.promise;if(outcome==='fail')throw new Error('The payment changed. Review its route again.');return {};});
+ const gate=deferred(),own=shieldedHandle({title:'Sending 500 sats',steps:['Prove','Sent'],railId:'shielded'},async()=>{await gate.promise;if(outcome==='fail')throw new Error('Something changed after you reviewed this payment. Review it again.');return {};});
  sheet.begin('Private payment');sheet.announce(own,'Sending 500 sats',true);const owner=sheet.watch(own,'Private payment');
  return {own,owner,end:async()=>{gate.resolve();await own.settled().catch(error=>owner.fail(error));await flush();}};
 };
@@ -899,7 +899,7 @@ test('a background action deferred behind a user payment and still running takes
 test('a background action that failed while deferred shows its failure after the payment\'s failure is dismissed',async()=>{
  const states:any[]=[],sheet=pageSheet(s=>states.push(s)),pay=await userPayment(sheet,'fail'),bg=background('Shielding 330 sats');
  sheet.announce(bg.handle,'Shielding 330 sats',true);bg.finish(new Error('The pool dropped this spend.'));await bg.handle.settled().catch(()=>{});
- await pay.end();sheet.release();assert.equal(states.at(-1).error,'The payment changed. Review its route again.');
+ await pay.end();sheet.release();assert.equal(states.at(-1).error,'Something changed after you reviewed this payment. Review it again.');
  sheet.clear();assert.equal(states.at(-1).title,'Shielding 330 sats');assert.equal(states.at(-1).error,'The pool dropped this spend.');
 });
 test('a background action that succeeded while deferred shows nothing more',async()=>{

@@ -55,7 +55,7 @@ test('a Bitcoin tx reads esplora\'s tx, then the tip for its confirmations',asyn
 
 test('an unconfirmed tx asks for no tip, an unknown one is not found yet, and a failed tip read drops only the count',async()=>{
  const pending=services({[`https://esplora.test/api/tx/${BATCH}`]:{body:{txid:BATCH,weight:400,fee:150,status:{confirmed:false}}}});
- assert.deepEqual(await readTx('bitcoin',BATCH,pending.source),{state:'found',facts:[['Status','In the mempool, not confirmed yet'],['Fee','150 sats · 1.5 sat/vB']]});
+ assert.deepEqual(await readTx('bitcoin',BATCH,pending.source),{state:'found',facts:[['Status','On the Bitcoin network, not confirmed yet'],['Fee','150 sats · 1.5 sat/vB']]});
  assert.equal(pending.asked.length,1);
  assert.deepEqual(await readTx('bitcoin',BATCH,services({}).source),{state:'missing'});
  const tipless=facts(await readTx('bitcoin',BATCH,services({[`https://esplora.test/api/tx/${BATCH}`]:{body:ESPLORA_TX},'https://esplora.test/api/blocks':new Error('Tor connection failed')}).source));
@@ -125,4 +125,10 @@ test('the sheet shows the txid with copy and the row\'s facts while it loads, an
  assert.doesNotMatch(sheet({view:{...view,explorer:undefined}}),/Open in explorer/,'a private wallet gets no explorer action');
  const reveal=sheet({view:{kind:'reveal',value:'https://shielded.mutinynet.arkade.sh/verify#e30',title:'Sent privately',facts:[]}});
  assert.ok(reveal.includes(REVEAL_LINE.replace("'",'&#x27;')));assert.doesNotMatch(reveal,/From the|Loading/);
+});
+
+test('a missing or unreadable transaction says so in the sheet\'s own words, with Check again in its own row and the raw text under Details',()=>{
+ const source=readFileSync(new URL('../app/src/tx-details.tsx',import.meta.url),'utf8');
+ assert.ok(source.includes(":read.state==='missing'?<><p className=\"stock-muted\">This transaction isn’t listed yet. New ones can take a moment to appear.</p><p>{again}</p></>"));
+ assert.ok(source.includes(':<section className="stock-warning" role="alert"><span>This transaction’s details couldn’t be loaded.</span><p>{again}</p><details><summary>Details</summary>{read.message}</details></section>}</div>}'));
 });

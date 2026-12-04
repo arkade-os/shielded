@@ -75,7 +75,7 @@ test('a locked native wallet and failed setup connection keep reconnect availabl
  assert.doesNotMatch(locked,/<button[^>]*disabled[^>]*>Unlock and reconnect/);
  const failed=render({transport:'tor',setup:true,busy:false,torHealth:{status:{phase:'error',generation:3},check:'idle'}});
  assert.match(failed,/<button[^>]*disabled[^>]*>Create wallet/);
- assert.match(failed,/<button[^>]*>Retry connection<\/button>/);
+ assert.match(failed,/<button[^>]*>Reconnect<\/button>/);
 });
 
 test('a host that still reports the background explains the wait and keeps reconnect live',()=>{
@@ -136,7 +136,7 @@ test('a native wallet whose vault lost its key offers Try again, restore and era
  assert.ok(restoring.includes('This replaces the missing wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning payments still in progress on this device may need the old data.'));assert.doesNotMatch(restoring,/<textarea/);
  assert.match(flow(props,['Restore with recovery phrase','Enter recovery phrase']),/<textarea[^>]*placeholder="Enter your recovery phrase"[\s\S]*>Restore wallet<\/button>/);
  const erasing=flow(props,['Erase this device’s wallet data']);
- assert.ok(erasing.includes('Without the recovery phrase this wallet cannot be recovered, and pending Lightning swaps kept only on this device are lost.'));
+ assert.ok(erasing.includes('Without the recovery phrase this wallet cannot be recovered, and Lightning payments still in progress on this device are lost.'));
  assert.match(erasing,/<button class="wallet-onboarding-primary" type="button" autofocus="">Keep wallet data<\/button>/,'a second Enter keeps the data');
  assert.match(flow(props,['Erase this device’s wallet data','Keep wallet data']),/>Try again<\/button>/);assert.equal(erased,0);
  flow(props,['Erase this device’s wallet data','Erase wallet data']);assert.equal(erased,1);assert.equal(retried,1);
@@ -335,4 +335,10 @@ test('"A wallet already exists in this browser. Reload to open it." comes with R
  assert.match(html,/<p id="[^"]*" class="wallet-onboarding-error" role="alert">A wallet already exists in this browser\. Reload to open it\.<\/p><div class="wallet-onboarding-actions"><button class="wallet-onboarding-secondary" type="button">Reload<\/button><\/div>/);
  assert.doesNotMatch(render({error:WALLET_EXISTS}),/>Reload<\/button>/);
  assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes('onReload={restoreError.startsWith(WALLET_EXISTS)?reload:undefined}'),'the suffixed passkey variant too');
+});
+
+test('the restore warning and an unfinished setup speak of payments in progress, not swaps or vault storage',()=>{
+ const source=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
+ assert.ok(source.includes('>If a Lightning payment is still in progress, keep the data on the device that started it: the phrase alone can’t finish it.</p>'));
+ assert.ok(render({pendingSetup:true}).includes('A wallet setup isn’t finished. Finish it with the same passkey or recovery phrase.'));
 });

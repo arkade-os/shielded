@@ -36,7 +36,7 @@ export async function readTx(kind:TxKind,txid:string,source:TxSource,signal?:Abo
    const {ok,status,body:tx}=await get(`${source.esplora}/tx/${txid}`);
    if(!ok)return refused(status,tx);
    if(tx?.txid!==txid||typeof tx.status?.confirmed!=='boolean')return UNREADABLE;
-   const facts:TxFact[]=[['Status',tx.status.confirmed?'Confirmed':'In the mempool, not confirmed yet']],height=tx.status.block_height;
+   const facts:TxFact[]=[['Status',tx.status.confirmed?'Confirmed':'On the Bitcoin network, not confirmed yet']],height=tx.status.block_height;
    if(tx.status.confirmed&&Number.isSafeInteger(height)){
     facts.push(['Block height',height.toLocaleString('en-US')]);
     const tip=await get(`${source.esplora}/blocks`).then(blocks=>blocks.ok?blocks.body?.[0]?.height:undefined,()=>undefined);
@@ -119,8 +119,8 @@ export function TxSheet({view,source,native,onClose}:{view:TxView;source:TxSourc
     :<div className="tx-sheet-read" aria-live="polite"><small>From {SOURCE[kind]}</small>
      {!read?<p className="stock-muted">Loading…</p>
       :read.state==='found'?<Facts facts={read.facts}/>
-      :read.state==='missing'?<p className="stock-muted">Not found yet: {SOURCE[kind]} has no record of this transaction. A new one can take a moment to appear. {again}</p>
-      :<p className="stock-blocked" role="alert">Could not read this transaction. {read.message} {again}</p>}</div>}
+      :read.state==='missing'?<><p className="stock-muted">This transaction isn’t listed yet. New ones can take a moment to appear.</p><p>{again}</p></>
+      :<section className="stock-warning" role="alert"><span>This transaction’s details couldn’t be loaded.</span><p>{again}</p><details><summary>Details</summary>{read.message}</details></section>}</div>}
    {view.explorer&&(native?<div className="tx-sheet-explorer"><button type="button" className="stock-ghost stock-mini" onClick={()=>{setBlocked(false);void openUrl(view.explorer!).catch(()=>setBlocked(true));}}>Open in explorer ↗</button><p className="stock-muted">{EXPLORER_WARNING}</p>
      {blocked&&<><p className="stock-blocked" role="alert">The explorer could not be opened. Copy its link instead.</p><div className="stock-copy"><code>{view.explorer}</code><CopyButton value={view.explorer}/></div></>}</div>
     :<p className="stock-muted"><a href={view.explorer} target="_blank" rel="noreferrer">Open in explorer ↗</a></p>)}

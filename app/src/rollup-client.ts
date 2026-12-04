@@ -79,7 +79,8 @@ const grouped=(n:number|bigint)=>n.toLocaleString('en-US');
 export const satsText=(n:number|bigint)=>`${grouped(n)} ${Number(n)===1?'sat':'sats'}`;
 /** `notes` counts the spendable ones. topThree caps a payment at three; notes in flight or awaiting recovery are another gap, which the line does not explain and merging does not close. */
 export const noteCapped=(max:bigint,balance:bigint,notes:number)=>max>0n&&max<balance&&notes>3;
-export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>`Up to ${formatAssetAmount(max,decimals)} ${unit} ${capped?'in one payment, which can combine at most three of your notes':'available privately'}.`;
+export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>capped?`You can send up to ${formatAssetAmount(max,decimals)} ${unit} privately in one payment.`:`Up to ${formatAssetAmount(max,decimals)} ${unit} available privately.`;
+export const COMBINE_LINE='Your balance is held in separate notes, and one private payment can use three of them. To send more at once, merge the smallest notes, two at a time.';
 const charges=(fee:DepositFeeSchedule|undefined):fee is DepositFeeSchedule=>!!(fee&&(fee.fixedSats||fee.bps));
 const feeTerms=({fixedSats,bps}:DepositFeeSchedule)=>{
  const fixed=satsText(fixedSats),share=`${bps/100}% of each deposit`;
@@ -121,7 +122,7 @@ export function listedAssetLine(coins:readonly ArkCoin[],fee:DepositFeeSchedule|
 }
 export const invoiceFeeClause=(fee:DepositFeeSchedule|undefined,pays:bigint,swapFee:bigint)=>{
  const payout:ShieldPlan={kind:'btc',coins:[],amount:Number(pays-swapFee)},owed=planFeeOf(payout,fee);
- return owed&&shieldableWithFee(payout,fee)?` and the deposit fee takes ${grouped(owed)}`:'';
+ return owed&&shieldableWithFee(payout,fee)?` and the deposit fee takes ${satsText(owed)}`:'';
 };
 const LIGHTNING_REST='move into the pool while this page is open; smaller payouts stay outside and are never combined automatically.';
 /** The deposit rule only grows with the amount, so bisection finds the least payout it lets in, exactly. */
@@ -146,7 +147,7 @@ export function invoiceBounds(markets:readonly Market[],{give,take}:{give:{asset
 }
 export const invoiceLimitsLine=({min,max}:InvoiceBounds)=>`Invoices from ${grouped(min)} to ${satsText(max)}.`;
 export const invoiceInRange=(bounds:InvoiceBounds|undefined,amount:bigint)=>!bounds||amount>=bounds.min&&amount<=bounds.max;
-export const NO_SWAP_LINE='No Lightning swap is taking this amount right now.';
+export const NO_SWAP_LINE='No Lightning swap is taking this amount right now.',INVOICES_OFF='Lightning invoices aren’t available right now.';
 /** A receive no market serves reads in the page's words, not the SDK's route text; swap names the class, as its own isSwapError does. */
 export const noSwapErrorText=(error:unknown)=>error instanceof Error&&error.name==='UnsupportedRoute'?NO_SWAP_LINE:undefined;
 
