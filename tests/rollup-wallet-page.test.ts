@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {Transaction} from '@arkade-os/sdk';
 import {AmbiguousDestination,UnsupportedRoute,btcOn,type Market} from '@arkade-os/swap';
 import {marketOf,resolveRoute} from '@arkade-os/swap/advanced';
-import {base64,hex} from '@scure/base';
+import {base64,bech32,hex} from '@scure/base';
 import {rollupWitness} from '../src/rollup/covenant.ts';
 import {batchWitnessOutput,witnessOutput} from './fixtures/batch-witness.ts';
 import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitFor,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue,type SendKind} from '../app/src/rollup-client.ts';
@@ -14,7 +14,7 @@ import type {EpochHistoryEntry,EpochOwnedNote} from '../packages/protocol/src/ro
 import {encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {Soundbar,soundbarItem} from '../app/src/wallet-soundbar.tsx';
-import {SendLimit} from '../app/src/SendLimit.tsx';
+import {SendLimit,invoiceSats} from '../app/src/SendLimit.tsx';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {SHIELD_FLOOR_MS,shieldTitle} from '../src/shielded/wallet.ts';
@@ -187,6 +187,13 @@ test('an invoice takes a typed amount only when it pins none, and Lightning addr
  assert.deepEqual(['alice@pay.example','LNURL1DP68GURN8GHJ7',open].map(isInvoice),[false,false,true]);
 });
 
+test('the send limit checks an invoice at its own amount, an amountless one at the typed amount, and an undecodable one at none',()=>{
+ const hash=bech32.toWords(new Uint8Array(32).fill(1)),words=[...Array(7).fill(0),1,hash.length>>5,hash.length&31,...hash,...Array(104).fill(0)];
+ const pinned=bech32.encode('lntbs21u',words,false),open=bech32.encode('lntbs',words,false),broken=pinned.slice(0,-1)+(pinned.endsWith('q')?'p':'q');
+ assert.deepEqual([pinned,`lightning:${pinned}`,`bitcoin:?lightning=${pinned}`].map(raw=>invoiceSats(raw,5n)),[2100n,2100n,2100n]);
+ assert.deepEqual([invoiceSats(open,5n),invoiceSats(open),invoiceSats(broken,5n)],[5n,undefined,undefined]);
+});
+
 test('the status sheet names the step in progress, then the outcome',()=>{
  const a={steps:['Pick notes','Prove the payment on this device','Submit to the pool'],current:1};
  assert.equal(sheetLine(a),'Step 2 of 3: Prove the payment on this device');
@@ -230,8 +237,9 @@ test('the send limit names the route\'s own limit, blocks Review where only pool
 test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Merge keeps the amount',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;'));
- assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendKind(sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),!!assetId),amount:assetId?units:invoiceCarriesAmount(to)?undefined:sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
- assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, so the limit does too');
+ assert.ok(wallet.includes('const sendTo=sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),sendClass=sendKind(sendTo,!!assetId);'));
+ assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass===\'invoice\'?invoiceSats(sendTo,sendSats):sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
+ assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, as the limit does');
  assert.ok(wallet.includes("<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>void run(()=>wallet!.mergeLargest(sendField),'Merging two notes',undefined,()=>false)}/>"));
  assert.equal(wallet.match(/\|\|sendLimit\?\.reviewable===false\|\|/g)?.length,2,'Review and Send as a link');
  assert.doesNotMatch(wallet,/\.merge\(|sendCapped/);
