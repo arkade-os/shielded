@@ -789,7 +789,7 @@ export class ShieldedWallet extends Wallet {
  assertPrivatePayment(amount:bigint,asset?:string){
   this.assertChecked();
   const {free,all}=this.noteSummary(asset?assetFieldOfId(asset):BTC_ASSET);
-  if(amount>free.topThree)throw new ReservationFailure(amount<=all.topThree?HELD_NOTES:privateLimitLine(`${sats(free.topThree)} ${asset?'units':'sats'}`,noteCapped(free.topThree,free.total,free.count)),true);
+  if(amount>free.topThree)throw new ReservationFailure(amount<=all.topThree?HELD_NOTES:privateLimitLine(`${free.topThree.toLocaleString('en-US')} ${asset?'units':'sats'}`,noteCapped(free.topThree,free.total,free.count)),true);
  }
  private reserved(coin:{txid:string;vout:number},pending=this.pendingOutpoints?.()){const outpoint=`${coin.txid}:${coin.vout}`;return this.used.has(outpoint)||this.usedTxids.has(coin.txid)||pending?.has(outpoint)===true;}
  private async nativeSpend(inputs:readonly {txid:string;vout:number}[]|undefined,run:()=>Promise<string>){

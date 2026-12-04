@@ -2615,12 +2615,12 @@ const refusedAs=(message:string)=>(error:unknown)=>{assert.deepEqual([errorText(
 test('a private payment above the three largest free notes is refused at its quote, released, as held when held notes would cover it, else in the Send form\'s limit line',async()=>{
  const wallet=await open(),route=(amount:number,units?:bigint)=>wallet.router().route({raw:recipient.address,amount,...(units?{assets:[{assetId:TOKEN,amount:units}]}:{})});
  try{
-  await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n},{amount:500n},{amount:40n,asset:assetFieldOfId(TOKEN)}]);
+  await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n},{amount:500n},{amount:9_007_199_254_740_993n,asset:assetFieldOfId(TOKEN)}]);
   wallet.notes.inFlight.add(wallet.account.notes().find(n=>n.amount===500n)!.nullifier);
-  assert.deepEqual([(await route(900)).railId,(await route(330,40n)).railId],['shielded','shielded']);
+  assert.deepEqual([(await route(900)).railId,(await route(330,9_007_199_254_740_993n)).railId],['shielded','shielded']);
   for(const amount of [901,1200])await assert.rejects(route(amount),refusedAs(HELD_TEXT),String(amount));
   await assert.rejects(route(1201),refusedAs('You can send up to 900 sats privately in one payment.'));
-  await assert.rejects(route(330,41n),refusedAs('Up to 40 units available privately.'));
+  await assert.rejects(route(330,9_007_199_254_740_994n),refusedAs('Up to 9,007,199,254,740,993 units available privately.'));
   assert.equal(wallet.inFlight.size,1,'no quote chose a note');
  }finally{await wallet.dispose();}
 });
