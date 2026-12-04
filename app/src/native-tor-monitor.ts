@@ -27,7 +27,7 @@ export function createNativeTorMonitor(
  onStatusError:(error:unknown)=>void,
  isVisible:()=>boolean
 ){
- type Probe={controller:AbortController;generation:number;started:number;attempt:number;deadline?:ReturnType<typeof setTimeout>};
+ type Probe={controller:AbortController;generation:number;started:number;attempt:number;checkLabel:string;deadline?:ReturnType<typeof setTimeout>};
  let health:NativeTorHealthState={status:{phase:'idle',generation:0},check:'idle'},warmEvidence:NativeTorHealthState|undefined;
  let stopped=false,polling=false,revision=0,visible=isVisible(),probe:Probe|undefined,failures=0,statusFailures=0;
  let scheduled:ReturnType<typeof setTimeout>|undefined;
@@ -73,24 +73,25 @@ export function createNativeTorMonitor(
   warmEvidence=undefined;failures++;
   const delay=Math.min(TOR_CHECK_RETRY_MS*2**(failures-1),TOR_CHECK_INTERVAL_MS);
   publish({status:health.status,check:'failed',checkedAt,latencyMs,attempt:owner.attempt,retryAt:checkedAt+delay,
-   error:error instanceof Error?error.message:String(error??'Tor connection check failed')});
+   error:error instanceof Error?error.message:String(error??`${owner.checkLabel} failed`)});
   schedule(delay);
  };
  function runCheck(){
   if(stopped||!foreground()||health.status.phase!=='ready'||probe)return;
   clearTimeout(scheduled);scheduled=undefined;
-  const owner:Probe={controller:new AbortController(),generation:health.status.generation,started:Date.now(),attempt:failures+1};probe=owner;
+  const checkLabel=health.status.mode==='direct'?'Wallet service check':'Tor connection check';
+  const owner:Probe={controller:new AbortController(),generation:health.status.generation,started:Date.now(),attempt:failures+1,checkLabel};probe=owner;
   publish({status:health.status,check:'checking',attempt:owner.attempt});
   let abort=()=>{};
   const deadline=new Promise<void>((_,reject)=>{
-   abort=()=>reject(owner.controller.signal.reason??new Error('Tor connection check cancelled'));
+   abort=()=>reject(owner.controller.signal.reason??new Error(`${owner.checkLabel} cancelled`));
    owner.controller.signal.addEventListener('abort',abort,{once:true});
    owner.deadline=setTimeout(()=>{
-    const error=new Error('Tor connection check timed out');reject(error);owner.controller.abort(error);
+    const error=new Error(`${owner.checkLabel} timed out`);reject(error);owner.controller.abort(error);
    },10_000);
   });
   const request=Promise.resolve().then(()=>{
-   if(probe!==owner||owner.controller.signal.aborted)throw new Error('Tor connection check cancelled');
+   if(probe!==owner||owner.controller.signal.aborted)throw new Error(`${owner.checkLabel} cancelled`);
    return network.check(owner.controller.signal);
   });
   const cleanup=()=>{clearTimeout(owner.deadline);owner.controller.signal.removeEventListener('abort',abort);};

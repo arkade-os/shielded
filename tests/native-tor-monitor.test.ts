@@ -105,19 +105,28 @@ test('periodic probes wait between completions and manual checks never overlap',
  assert.notEqual(f.checks[0]!.signal,f.checks[1]!.signal);
 });
 
-test('a timed out probe fails visibly even when its backend ignores abort',async t=>{
- const f=fixture(t);await flush();t.mock.timers.tick(10_000);await flush();
+test('a timed out Tor probe fails visibly even when its backend ignores abort',async t=>{
+ const f=fixture(t,{phase:'ready',generation:1,mode:'tor'});await flush();t.mock.timers.tick(10_000);await flush();
  assert.equal(f.checks[0]!.signal.aborted,true);assert.equal(f.latest().check,'failed');
- assert.match(f.latest().error!,/timed out/i);assert.equal(f.latest().checkedAt,10_000);
+ assert.equal(f.latest().error,'Tor connection check timed out');assert.equal(f.latest().checkedAt,10_000);
  f.checks[0]!.result.resolve();await flush();assert.equal(f.latest().check,'failed');
  f.monitor.check();await flush();assert.equal(f.checks.length,2);
  f.checks[1]!.result.resolve();await flush();assert.equal(f.latest().check,'ok');
 });
 
-test('a rejected check without an error value still reports failure',async t=>{
- const f=fixture(t);await flush();f.checks[0]!.result.reject(undefined);await flush();
+test('a timed out direct probe reports the wallet service timeout',async t=>{
+ const f=fixture(t,{phase:'ready',generation:1,mode:'direct'});await flush();t.mock.timers.tick(10_000);await flush();
  assert.equal(f.latest().check,'failed');
+ assert.equal(f.latest().error,'Wallet service check timed out');
 });
+
+for(const [mode,error] of [['tor','Tor connection check failed'],['direct','Wallet service check failed']] as const){
+ test(`a rejected ${mode} check without an error value reports failure`,async t=>{
+  const f=fixture(t,{phase:'ready',generation:1,mode});await flush();f.checks[0]!.result.reject(undefined);await flush();
+  assert.equal(f.latest().check,'failed');
+  assert.equal(f.latest().error,error);
+ });
+}
 
 test('a failed Tor service probe retries in five seconds instead of lingering for a full interval',async t=>{
  const f=fixture(t);await flush();f.checks[0]!.result.reject(new Error('service unavailable'));await flush();
