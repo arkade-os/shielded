@@ -195,7 +195,8 @@ function lightningNotice(busy:boolean){
 }
 const emptyExpiry={expiring:0,pastExpiry:0,swept:0};
 const expiringSats={...emptyExpiry,expiring:12_000,soonestExpiry:AT+129*60_000};
-const mixedExpiry={...expiringSats,pastExpiry:508,swept:761};
+const expiredAmounts={pastExpiry:508,swept:761};
+const mixedExpiry={...expiringSats,...expiredAmounts};
 const dustExpiry=coinExpiry([
  {txid:TXID,vout:0,value:1_000,expiresAt:AT-1,swept:true},
  {txid:TXID,vout:1,value:DUST/2,expiresAt:AT-1,swept:true},
@@ -348,6 +349,7 @@ export const STATES:GalleryState[]=[
  {id:'receive-shielded',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:SHIELDED,description:T.shieldedLine})},
  {id:'receive-arkade',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine})},
  {id:'receive-arkade-details',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}>{receiveExpiry(mixedExpiry)}</ReceivePortal><div className="stock-address"><small>{T.backOn}</small><b>48,000 sats</b><p className="stock-muted">{T.stayOn}</p><button className="stock-ghost stock-mini">{T.shieldAgain}</button></div></Wallet>},
+ {id:'receive-arkade-expired',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine,children:receiveExpiry({expiring:0,...expiredAmounts})}),play:[openFees]},
  {id:'receive-arkade-expiring',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine,children:receiveExpiry(expiringSats)}),play:[openFees]},
  {id:'receive-arkade-private',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine,children:receiveExpiry(mixedExpiry,false)}),play:[openFees,press('.receive-portal .stock-more summary','How to turn it off')]},
  {id:'receive-invoice-waiting',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:String(INVOICE_PAYS-INVOICE_FEE),value:INVOICE,qrValue:invoiceQr(INVOICE),description:`${T.waitingFor}${INVOICE_PAYS.toLocaleString('en-US')}${T.serviceKeeps}${INVOICE_FEE}${T.satsWord}${invoiceFeeClause(FEE,INVOICE_PAYS,INVOICE_FEE)}.`})},
