@@ -329,6 +329,19 @@ test('consolidation joins the two smallest notes, and only when there are more t
  assert.equal(await account.consolidate(aliceTo, BTC_ASSET, new Set(), 9), undefined, 'nine notes are not above nine');
 });
 
+test('joining the largest takes the two largest usable notes, past held and slow-path ones, and needs two of them', async () => {
+ const pool = epochPool(hash, 4), account = alice(4);
+ pool.land('spend', [await pool.deposit(aliceTo, 900n)]);
+ while (pool.state.batchCount < 8) pool.land();
+ pool.land('spend', await Promise.all([100n, 400n, 300n, 200n].map(amount => pool.deposit(aliceTo, amount))));
+ await replay(account, pool.api);
+ const held = (...amounts: bigint[]) => new Set(amounts.map(amount => account.notes().find(n => n.amount === amount)!.nullifier));
+ const joined = async (inFlight = new Set<bigint>()) => (await account.joinLargest(aliceTo, BTC_ASSET, inFlight))?.inputs.map(n => n.amount);
+ assert.deepEqual(await joined(), [400n, 300n], 'the 900-sat note is off the fast path');
+ assert.deepEqual(await joined(held(400n)), [300n, 200n]);
+ assert.equal(await joined(held(400n, 300n, 200n)), undefined, 'one usable note');
+});
+
 for (const [name, shift] of [['asset', { asset: 2n * ROLLUP_FIELD, rho: 0n }], ['rho', { asset: 0n, rho: ROLLUP_FIELD }]] as const) test(`a note's ${name} is read in canonical form, so the note counts and spends`, async () => {
  const pool = epochPool(hash, 4), account = alice(4), honest = await pool.deposit(aliceTo, 1000n);
  const [note, change] = await openRollupNotes(honest.ciphertext!, aliceKeys.viewSecret);
