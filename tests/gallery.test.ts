@@ -174,7 +174,7 @@ function renderState(id:string){
 
 test('the waiting invoice encodes the payer amount shown in its description',()=>{
  const html=renderState('receive-invoice-waiting');
- const amount=text(html).match(/Waiting for a payment of ([\d,]+) sats\./)?.[1];
+ const amount=html.match(/<p class="receive-description">Waiting for a payment of ([\d,]+) sats\./)?.[1];
  assert.ok(amount);
  const hrp=html.match(/<code>(lntbs\d+[munp]?)1/)?.[1];
  assert.equal(hrp,`lntbs${Number(amount.replaceAll(',',''))*10}n`);
@@ -217,6 +217,7 @@ test('invalid input hides the code while stalled receiver restart stays availabl
  const html=renderState('receive-unified-receiver-stalled-invalid-amount');
  assert.match(html,/<input[^>]*aria-invalid="true"[^>]*value="0"/);
  assert.doesNotMatch(html,/class="receive-qr-control"|<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/);
+ assert.doesNotMatch(html,/class="receive-description"/);
  assert.match(html,/<div class="receive-action"><button type="button" class="stock-primary stock-mini">Restart private receive<\/button><\/div>/);
 });
 
