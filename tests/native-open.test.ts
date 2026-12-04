@@ -47,6 +47,13 @@ test('a failed Tor bootstrap cannot read the vault',async()=>{
  assert.equal(reads,0);
 });
 
+test('native start without an error uses the selected connection wording',async()=>{
+ const vault=async()=>{assert.fail('an unready connection cannot read the vault');};
+ for(const [mode,message] of [['tor','Tor is not ready.'],['direct','The direct connection is not ready.']] as const){
+  await assert.rejects(openNativeVault(async()=>({phase:'paused',generation:1,mode}),vault,()=>true),{message});
+ }
+});
+
 test('the vault is read only for the requested mode and a new generation',async()=>{
  for(const [status,opens] of [
   [{phase:'ready',generation:2},'blocked'],

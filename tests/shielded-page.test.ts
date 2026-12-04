@@ -465,14 +465,20 @@ test('native SDK read failures identify the service without exposing addresses o
   const url='https://mempool.mutinynet.arkade.sh/.shielded-native-session/5/api/address/private-address'+suffix;
   for(const cause of ['unexpected failure at '+url,'toString']){
    const failure=new FetchError('Network request failed: GET '+url,{url,method:'GET',cause});
-   assert.equal(page.errorText(failure),'Bitcoin explorer could not be reached through Tor. Wallet data may be out of date.');
+   assert.equal(page.errorText(failure),'Bitcoin explorer could not be reached. Wallet data may be out of date.');
   }
  }
  const url='https://mutinynet.arkade.sh/.shielded-native-session/5/v1/indexer/vtxos?scripts=private-script';
- assert.equal(page.errorText(new FetchError('Network request failed: GET '+url,{url,method:'GET',cause:'Tor connection failed'})),'Wallet indexer could not be reached through Tor. Wallet data may be out of date. The Tor connection failed.');
- assert.equal(page.errorText(new FetchError('Network request failed: GET '+url,{url,method:'GET',cause:'Tor connection failed: network directory is expired.'})),'Wallet indexer could not be reached through Tor. Wallet data may be out of date. The Tor connection failed (network directory is expired).');
- assert.equal(page.errorText(new FetchError('Network request failed: GET '+url,{url,method:'GET',cause:'Tor connection failed: '+url})),'Wallet indexer could not be reached through Tor. Wallet data may be out of date.');
+ assert.equal(page.errorText(new FetchError('Network request failed: GET '+url,{url,method:'GET',cause:'Tor connection failed'})),'Wallet indexer could not be reached. Wallet data may be out of date. The Tor connection failed.');
+ assert.equal(page.errorText(new FetchError('Network request failed: GET '+url,{url,method:'GET',cause:'Tor connection failed: network directory is expired.'})),'Wallet indexer could not be reached. Wallet data may be out of date. The Tor connection failed (network directory is expired).');
+ assert.equal(page.errorText(new FetchError('Network request failed: GET '+url,{url,method:'GET',cause:'Tor connection failed: '+url})),'Wallet indexer could not be reached. Wallet data may be out of date.');
  assert.equal(page.errorText(new FetchError('bad URL with private data',{url:'not a URL',method:'GET'})),'Wallet service could not be reached. Wallet data may be out of date.');
+});
+
+test('a paused native indexer read uses connection wording shared by both modes',()=>{
+ const url='https://mutinynet.arkade.sh/.shielded-native-session/5/v1/indexer/vtxos';
+ const cause='Native network generation is retired or paused';
+ assert.equal(page.errorText(new FetchError('Network request failed: GET '+url,{url,method:'GET',cause})),'Wallet indexer could not be reached. Wallet data may be out of date. The connection was paused.');
 });
 
 test('a failed native mutation keeps its unknown outcome and paused deposit wording',()=>{
