@@ -2625,7 +2625,7 @@ test('a private payment above the three largest free notes is refused at its quo
  }finally{await wallet.dispose();}
 });
 
-test('an unchecked wallet refuses every quote its notes would pay, released, before choosing one or asking a Lightning-address service, and still quotes what its Arkade coins pay',async()=>{
+test('an unchecked wallet refuses every quote its notes would pay, released, before choosing one; each Lightning rail\'s own quote asks no Lightning-address service first; Arkade coins still pay',async()=>{
  const {wallet}=await offlineWallet(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode(),btc=bech32.encode('tb',[0,...bech32.toWords(new Uint8Array(20).fill(1))]),asked:string[]=[];
  const fetchImpl=async(input:string|URL)=>{
   const url=new URL(String(input)),option=url.searchParams.get('paymentOption');asked.push(url.pathname);
