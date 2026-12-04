@@ -1,4 +1,5 @@
 import {Fragment,useEffect,useRef,useState,type PointerEvent} from 'react';
+import {flushSync} from 'react-dom';
 import {openUrl} from '@tauri-apps/plugin-opener';
 import {Transaction,type TxKey} from '@arkade-os/sdk';
 import {base64} from '@scure/base';
@@ -107,7 +108,7 @@ export function TxSheet({view,source,native,onClose}:{view:TxView;source:TxSourc
   void readTx(kind,view.value,source,controller.signal).then(result=>{if(!controller.signal.aborted)setRead(result);});
   return()=>controller.abort();
  },[kind,view.value,source,attempt]);
- const again=<button type="button" className="stock-ghost stock-mini" onClick={()=>setAttempt(n=>n+1)}>Check again</button>;
+ const again=<button type="button" className="stock-ghost stock-mini" onClick={event=>{const target=event.currentTarget.closest<HTMLElement>('div.tx-sheet-read');flushSync(()=>{setRead(undefined);setAttempt(n=>n+1);});target?.focus();}}>Check again</button>;
  return <dialog ref={layer} className="tx-sheet-layer" aria-labelledby="tx-sheet-title" data-pull-refresh-ignore="" onCancel={event=>{event.preventDefault();onClose();}} onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
   <section className="stock-card tx-sheet">
    <header><small>{kind?TX_KIND[kind]:'Reveal link'}</small><button ref={close} type="button" className="icon-button" aria-label="Close" onClick={onClose}><Icon name="close" size={18}/></button></header>
@@ -116,7 +117,7 @@ export function TxSheet({view,source,native,onClose}:{view:TxView;source:TxSourc
    <div className="stock-copy"><code {...hold.bind}>{view.value}</code><CopyButton value={view.value}/></div>
    {hold.note&&<small role="status">{hold.note}</small>}
    {!kind?<p className="stock-muted">{REVEAL_LINE}</p>
-    :<div className="tx-sheet-read" aria-live="polite"><small>From {SOURCE[kind]}</small>
+    :<div className="tx-sheet-read" tabIndex={-1} aria-live="polite"><small>From {SOURCE[kind]}</small>
      {!read?<p className="stock-muted">Loading…</p>
       :read.state==='found'?<Facts facts={read.facts}/>
       :read.state==='missing'?<><p className="stock-muted">This transaction isn’t listed yet. New ones can take a moment to appear.</p><p>{again}</p></>

@@ -229,6 +229,78 @@ test('ReceivePortal gets the description decided by the wallet invoice descripti
  assert.ok(/const receiveDescription=[^\r\n]*:!showReceiveDescription\(receivePayload,shownInvoice\?\.outcome\)\?undefined:/.test(wallet),'the helper controls receiveDescription');
  assert.ok(/<ReceivePortal\b[^\r\n]*\bdescription=\{receiveDescription\}/.test(wallet),'ReceivePortal receives the computed description');
 });
+
+test('claim retry focuses the claim card after showing progress',()=>{
+ const page=walletPage();
+ assert.ok(page.includes('{claim&&<section className="stock-card" tabIndex={-1}><h2>'));
+ assert.match(page,/onClick=\{event=>\{const target=event\.currentTarget\.closest<HTMLElement>\('section\.stock-card'\);flushSync\(\(\)=>\{setClaimView\(undefined\);setClaimRead\(n=>n\+1\);\}\);target\?\.focus\(\);\}\}>Try again/);
+});
+
+test('invoice limits retry focuses the Receive code area after clearing the error',()=>{
+ const page=walletPage();
+ assert.match(page,/onClick=\{\(\)=>\{flushSync\(readLnBounds\);focusReceiveCode\(\);\}\}>Try again<\/button><\/p><details><summary>Details<\/summary>\{lnBoundsError\}/);
+ assert.match(page,/const focusReceiveCode=\(\)=>pageNode\.current\?\.querySelector<HTMLElement>\('\.receive-stage'\)\?\.focus\(\)/);
+});
+
+test('invoice retry focuses the Receive code area after clearing the error',()=>{
+ assert.match(walletPage(),/onClick=\{\(\)=>\{flushSync\(\(\)=>\{invoiceTried\.current=undefined;setInvoiceError\(''\);setInvoiceRetry\(n=>n\+1\);\}\);focusReceiveCode\(\);\}\}>Try again/);
+});
+
+test('transaction retry focuses the live read region after showing progress',()=>{
+ const page=readFileSync(new URL('../app/src/tx-details.tsx',import.meta.url),'utf8');
+ assert.match(page,/onClick=\{event=>\{const target=event\.currentTarget\.closest<HTMLElement>\('div\.tx-sheet-read'\);flushSync\(\(\)=>\{setRead\(undefined\);setAttempt\(n=>n\+1\);\}\);target\?\.focus\(\);\}\}>Check again/);
+});
+
+test('private receive restart focuses the Receive code area on the in-place path',()=>{
+ const page=walletPage(),action=page.split('\n').find(line=>line.includes('const receiveAction='))??'';
+ assert.doesNotMatch(action,/unifiedStalledRef\.current\|\|!wallet\?\.swaps\|\|!lnurlRef\.current/);
+ assert.match(action,/onClick=\{\(\)=>\{if\(flushSync\(retryPrivateReceive\)\)focusReceiveCode\(\);\}\}>Restart private receive/);
+ const retry=/const retryPrivateReceive=\(\):boolean=>\{([\s\S]*?)\n \};/.exec(page)?.[1];
+ assert.equal(retry,`
+  if(actions.current!.busy)return false;
+  if(unifiedStalledRef.current){void retryUnified();return false;}
+  if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
+  if((startupError||lnError)&&!busy&&!handleBusy.current)reload();
+  return false;`);
+});
+
+for(const [notice,handler] of [
+ ['release note',/event=>dismissSection\(event\.currentTarget,\(\)=>setReleaseNote\(''\)\)/],
+ ['release error',/event=>dismissSection\(event\.currentTarget,\(\)=>setReleaseError\(''\)\)/],
+ ['empty passkey note',/event=>dismissSection\(event\.currentTarget,\(\)=>\{try\{storage\.setItem\(EMPTY_RESTORE_DISMISSED,'1'\);\}catch\{\}setEmptyDismissed\(true\);\}\)/],
+ ['renew note',/event=>dismissSection\(event\.currentTarget,\(\)=>setRenewNote\(false\)\)/],
+ ['claim card',/event=>dismissSection\(event\.currentTarget,leaveClaim\)/],
+] as const){
+ test(`dismissing the ${notice} moves focus past the dismissed section`,()=>{
+  const page=walletPage();
+  assert.match(page,new RegExp(`onClick=\\{${handler.source}\\}>Dismiss`));
+  assert.match(page,/const dismissSection=[\s\S]*?const next=[\s\S]*?DOCUMENT_POSITION_FOLLOWING[\s\S]*?!section\.contains\(target\)[\s\S]*?!target\.matches\(':disabled,\[tabindex\^="-"\],\[aria-disabled="true"\]'\)[\s\S]*?flushSync\(dismiss\);\s*if\(next\?\.isConnected\)\{next\.focus\(\);return;\}\s*const main=page\?\.querySelector\('main'\);\s*if\(main\)\{main\.tabIndex=-1;main\.focus\(\);\}/);
+ });
+}
+
+test('showing the view key focuses its copy button',()=>{
+ assert.match(walletPage(),/onClick=\{event=>\{const section=event\.currentTarget\.closest\('section'\);flushSync\(\(\)=>setShowView\(true\)\);section\?\.querySelector<HTMLElement>\('\.stock-copy button\[aria-label="Copy to clipboard"\]'\)\?\.focus\(\);\}\}>Show view key/);
+});
+
+test('showing the full viewing key focuses its copy button',()=>{
+ assert.match(walletPage(),/onClick=\{event=>\{const section=event\.currentTarget\.closest\('section'\);flushSync\(\(\)=>setShowFull\(true\)\);section\?\.querySelector<HTMLElement>\('\.stock-copy button\[aria-label="Copy to clipboard"\]'\)\?\.focus\(\);\}\}>Show full viewing key/);
+});
+
+test('creating a reveal link focuses the new activity link',()=>{
+ assert.match(walletPage(),/onClick=\{event=>\{const cell=event\.currentTarget\.closest\('dd'\);flushSync\(\(\)=>setRevealed\(r=>\(\{\.\.\.r,\[item\.id\]:link\}\)\)\);cell\?\.querySelector<HTMLElement>\('button\.stock-txlink'\)\?\.focus\(\);\}\}>Create a reveal link/);
+});
+
+test('opening Stop waiting confirmation focuses Keep waiting',()=>{
+ const page=walletPage();
+ assert.match(page,/onClick=\{\(\)=>\{flushSync\(\(\)=>\{setReleaseNote\(''\);setReleaseError\(''\);setConfirmRelease\(true\);\}\);releaseFocus\.current\?\.focus\(\);\}\}>Stop waiting/);
+ assert.match(page,/<button ref=\{releaseFocus\}[^\n]*>Keep waiting<\/button>/);
+});
+
+test('cancelling Stop waiting confirmation focuses Stop waiting',()=>{
+ const page=walletPage();
+ assert.match(page,/onClick=\{\(\)=>\{flushSync\(\(\)=>setConfirmRelease\(false\)\);releaseFocus\.current\?\.focus\(\);\}\}>Keep waiting/);
+ assert.match(page,/:<p><button ref=\{releaseFocus\}[^\n]*>Stop waiting<\/button>/);
+});
 test('metadata comes from the wallet\'s own indexer, and its arrival re-renders without a network refresh',()=>{
  const wallet=walletPage(),assets=readFileSync(new URL('../app/src/wallet-assets.ts',import.meta.url),'utf8');
  const onChange=/assetMetadata\(\{storage,details:id=>wallet\.assetManager\.getAssetDetails\(id\),onChange:\(\)=>\{([^}]*)\}\}\)/.exec(wallet)?.[1]??'';
@@ -756,10 +828,10 @@ test('a History row shows its contact name and one To row',()=>{
 
 test('Receive says what failed in its own words, keeps the raw text under Details, and puts each action in its own row',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('{wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={readLnBounds}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}'));
+ assert.ok(wallet.includes('{wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(readLnBounds);focusReceiveCode();}}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}'));
  assert.ok(wallet.includes(".catch(error=>{if(current())setLnBoundsError(errorText(error));});"),'the limits read involves no amount, so it keeps its own text');
  assert.ok(wallet.includes("lnBoundsError?'No invoice to show.'"),'the notice below already says why');assert.equal(INVOICES_OFF,'Lightning invoices aren’t available right now.');
- assert.ok(wallet.includes('{wantsInvoice&&invoiceAmount!==undefined&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{invoiceTried.current=undefined;setInvoiceError(\'\');setInvoiceRetry(n=>n+1);}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}'),'the wallet\'s own sentence stands alone');
+ assert.ok(wallet.includes('{wantsInvoice&&invoiceAmount!==undefined&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(()=>{invoiceTried.current=undefined;setInvoiceError(\'\');setInvoiceRetry(n=>n+1);});focusReceiveCode();}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}'),'the wallet\'s own sentence stands alone');
  assert.ok(wallet.includes("invoiceError?'No invoice to show.'"),'the notice below says why');
  assert.ok(wallet.includes("},[wantsInvoice,invoiceAmount,wallet?.swaps,invoiceBusy,receiveOpen,receiveBlocked,invoice,invoiceRetry]);"),'Try again goes through the settle and the invoiceBusy guard, never straight to createInvoice');
  assert.ok(wallet.includes('`Waiting for a payment of ${sats(i.pays)} sats. The Lightning service keeps ${satsText(i.fee)}${invoiceFeeClause(fee,i.pays,i.fee)}.`'));

@@ -171,12 +171,12 @@ test('the pending banner offers to stop waiting only when a shielding past its g
  const wallet=read('app/src/RollupWallet.tsx'),banner=/\{nativePending&&<section className="stock-warning" role="status">([\s\S]*?)<\/section>\}/.exec(wallet)?.[1]??'';
  assert.ok(banner.startsWith('<strong>Some payments aren’t confirmed yet</strong><span>The money they used stays set aside until the wallet can tell whether they went through. It checks about every minute.</span>'),banner.slice(0,200));
  assert.match(banner,/\{releasable>0&&\(confirmRelease\s*\?/,'no button that could do nothing, and the action asks before it releases');
- assert.ok(banner.includes('<p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button type="button" className="stock-ghost stock-mini" onClick={()=>setConfirmRelease(false)}>Keep waiting</button></p>'),'the confirm is its own block, its buttons in a row of their own');
+ assert.ok(banner.includes('<p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button ref={releaseFocus} type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(()=>setConfirmRelease(false));releaseFocus.current?.focus();}}>Keep waiting</button></p>'),'the confirm is its own block, its buttons in a row of their own');
  assert.equal((banner.match(/>Stop waiting<\/button>/g)??[]).length,2,'one button opens the confirm, one does the release');
  assert.doesNotMatch(banner,/Shield again|reserved|inputs/,'a released coin can stay in this session\'s used set, so nothing promises it is shielded again');
  assert.match(banner,/onClick=\{releaseReserved\}/);
  assert.doesNotMatch(banner,/releaseNote&&/);
- assert.match(wallet,/<\/section>\}\s*\{releaseNote&&<section className="stock-warning" role="status"><span>\{releaseNote\}<\/span>[\s\S]*?onClick=\{\(\)=>setReleaseNote\(''\)\}>Dismiss</,'the result outlives the banner, which unmounts once nothing is reserved');
+ assert.match(wallet,/<\/section>\}\s*\{releaseNote&&<section className="stock-warning" role="status"><span>\{releaseNote\}<\/span>[\s\S]*?onClick=\{event=>dismissSection\(event\.currentTarget,\(\)=>setReleaseNote\(''\)\)\}>Dismiss</,'the result outlives the banner, which unmounts once nothing is reserved');
  const handler=/const releaseReserved=\(\)=>\{([\s\S]*?)\n \};/.exec(wallet)?.[1]??'';
  assert.match(handler,/nativeHost\?forceReleaseNativeJournal\(POOL_ORIGIN\):PRIVATE!\.journal\.forceRelease\(PRIVATE!\.poolOrigin\)/,'both paths release through the journal, never the component');
  assert.doesNotMatch(handler,/settledNullifiers/,'a payment is never released by hand, whatever the wallet would say');
@@ -205,8 +205,8 @@ test('a release that throws is not a failed check: it says so in the release not
  const wallet=read('app/src/RollupWallet.tsx'),handler=/const releaseReserved=\(\)=>\{([\s\S]*?)\n \};/.exec(wallet)?.[1]??'';
  assert.match(handler,/\}catch\(error\)\{setReleaseError\(errorText\(error\)\);\}$/);
  assert.doesNotMatch(handler,/setJournalError/);
- assert.ok(wallet.includes('{releaseNote&&<section className="stock-warning" role="status"><span>{releaseNote}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseNote(\'\')}>Dismiss</button></p></section>}\n   {releaseError&&<section className="stock-warning" role="status"><span>Couldn’t stop waiting. Nothing changed.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseError(\'\')}>Dismiss</button></p>{!SEND_PATH_ONLY.test(releaseError)&&<details><summary>Details</summary>{releaseError}</details>}</section>}'));
- assert.ok(wallet.includes("onClick={()=>{setReleaseNote('');setReleaseError('');setConfirmRelease(true);}}"),'a new attempt starts without the last one\'s line');
+ assert.ok(wallet.includes('{releaseNote&&<section className="stock-warning" role="status"><span>{releaseNote}</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setReleaseNote(\'\'))}>Dismiss</button></p></section>}\n   {releaseError&&<section className="stock-warning" role="status"><span>Couldn’t stop waiting. Nothing changed.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setReleaseError(\'\'))}>Dismiss</button></p>{!SEND_PATH_ONLY.test(releaseError)&&<details><summary>Details</summary>{releaseError}</details>}</section>}'));
+ assert.ok(wallet.includes("onClick={()=>{flushSync(()=>{setReleaseNote('');setReleaseError('');setConfirmRelease(true);});releaseFocus.current?.focus();}}"),'a new attempt starts without the last one\'s line');
 });
 
 const PREFETCH_EFFECT=/useEffect\(\(\)=>\{\s*if\(!pool\)return;([\s\S]*?)\},\[([^\]]*)\]\);/;

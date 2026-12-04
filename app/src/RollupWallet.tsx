@@ -140,6 +140,19 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const syncRef=useRef<(()=>Promise<void>)|undefined>(undefined),wasVisible=useRef(true),pendingForeground=useRef(false);
  const dismissNotice=useCallback(()=>setNotice(undefined),[]);
  const pageNode=useRef<HTMLDivElement>(null);
+ const releaseFocus=useRef<HTMLButtonElement>(null);
+ const focusReceiveCode=()=>pageNode.current?.querySelector<HTMLElement>('.receive-stage')?.focus();
+ const dismissSection=(button:HTMLButtonElement,dismiss:()=>void)=>{
+  const section=button.closest('section')!,page=pageNode.current;
+  const next=Array.from(page?.querySelectorAll<HTMLElement>('a[href],button,input,select,textarea,summary,[tabindex]')??[]).find(target=>
+   (section.compareDocumentPosition(target)&Node.DOCUMENT_POSITION_FOLLOWING)!==0&&!section.contains(target)
+   &&!target.matches(':disabled,[tabindex^="-"],[aria-disabled="true"]')&&!target.closest('[inert],[hidden]')
+   &&(target.checkVisibility?.({visibilityProperty:true})??(target.getClientRects().length>0&&getComputedStyle(target).visibility==='visible')));
+  flushSync(dismiss);
+  if(next?.isConnected){next.focus();return;}
+  const main=page?.querySelector('main');
+  if(main){main.tabIndex=-1;main.focus();}
+ };
  const panelNode=useRef<HTMLElement>(null),panelBody=useRef<HTMLDivElement>(null),dockNode=useRef<HTMLElement>(null),mainTabsNode=useRef<HTMLElement>(null),recipientNode=useRef<HTMLInputElement>(null),amountNode=useRef<HTMLInputElement>(null),handledPaymentRequest=useRef<number|undefined>(undefined);
  const dockLens=useRef<HTMLSpanElement>(null),mainLens=useRef<HTMLSpanElement>(null);
  const [listed,setListed]=useState(''),[restoreError,setRestoreError]=useState(''),[clearError,setClearError]=useState(''),[clearing,setClearing]=useState(false),[pullSyncError,setPullSyncError]=useState(''),[retrying,setRetrying]=useState(false),[renewNote,setRenewNote]=useState(false),[showView,setShowView]=useState(false),[showFull,setShowFull]=useState(false),[securityView,setSecurityView]=useState<WalletSecurityView|null>(null),[restoreStarted,setRestoreStarted]=useState(false),[aboutOpen,setAboutOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[phraseChecked,setPhraseChecked]=useState(false);
@@ -342,11 +355,12 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    showReceiver(service,await service.claimName({privately:true}));
   }));
  };
- const retryPrivateReceive=()=>{
-  if(actions.current!.busy)return;
-  if(unifiedStalledRef.current){void retryUnified();return;}
-  if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return;}
+ const retryPrivateReceive=():boolean=>{
+  if(actions.current!.busy)return false;
+  if(unifiedStalledRef.current){void retryUnified();return false;}
+  if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
   if((startupError||lnError)&&!busy&&!handleBusy.current)reload();
+  return false;
  };
 
  const restoreWallet=async(withPasskey=false)=>{
@@ -763,7 +777,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   if(!link)return null;
   return <><dt>Reveal</dt><dd>{shown
    ?<><ActivityLink value={shown} onOpen={()=>open(shown)}/><p className="stock-muted">{REVEAL_LINE}</p></>
-   :<button type="button" className="stock-ghost stock-mini" onClick={()=>setRevealed(r=>({...r,[item.id]:link}))}>Create a reveal link</button>}</dd></>;
+   :<button type="button" className="stock-ghost stock-mini" onClick={event=>{const cell=event.currentTarget.closest('dd');flushSync(()=>setRevealed(r=>({...r,[item.id]:link})));cell?.querySelector<HTMLElement>('button.stock-txlink')?.focus();}}>Create a reveal link</button>}</dd></>;
  };
 
  const submit=()=>{if(quote){if(!quotes.confirmable(quoteContext))return;const from=draft.current;let started=false,owns=false;const dest=to.trim();void run(async()=>{setSent(review&&{review});payment.current=review;
@@ -859,7 +873,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   :receivePayload==='lightning'?'Any Lightning wallet can pay this address.'
   :'Share this for direct private payments inside the pool.';
  const privateReceiveRecovery=!receiveBlocked&&receiveMode==='unified'&&!unifiedAddress&&(unifiedStalled||!!lnError||!!startupError);
- const receiveAction=privateReceiveRecovery?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'} onClick={retryPrivateReceive}>Restart private receive</button>:undefined;
+ const receiveAction=privateReceiveRecovery?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'} onClick={()=>{if(flushSync(retryPrivateReceive))focusReceiveCode();}}>Restart private receive</button>:undefined;
  const receiveLoading=receiveBlocked?'Restoring wallet…':receivePayload==='arkade'?'Preparing your Arkade address…':receivePayload==='shielded'?'Preparing your shielded address…'
   :receivePayload==='invoice'?!wallet?.swaps?'Lightning is still starting…':lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…'
   :unifiedStage==='Restarting private receive'?'Restarting private receive…':lnError?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
@@ -916,31 +930,31 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    {journalError&&<section className="stock-warning" role="status"><span>The wallet can’t check its unconfirmed payments.</span>{!SEND_PATH_ONLY.test(journalError)&&<details><summary>Details</summary>{journalError}</details>}</section>}
    {nativePending&&<section className="stock-warning" role="status"><strong>Some payments aren’t confirmed yet</strong><span>The money they used stays set aside until the wallet can tell whether they went through. It checks about every minute.</span>
     {releasable>0&&(confirmRelease
-     ?<><p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button type="button" className="stock-ghost stock-mini" onClick={()=>setConfirmRelease(false)}>Keep waiting</button></p></>
-     :<p><button type="button" className="stock-ghost stock-mini" onClick={()=>{setReleaseNote('');setReleaseError('');setConfirmRelease(true);}}>Stop waiting</button></p>)}</section>}
-   {releaseNote&&<section className="stock-warning" role="status"><span>{releaseNote}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseNote('')}>Dismiss</button></p></section>}
-   {releaseError&&<section className="stock-warning" role="status"><span>Couldn’t stop waiting. Nothing changed.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setReleaseError('')}>Dismiss</button></p>{!SEND_PATH_ONLY.test(releaseError)&&<details><summary>Details</summary>{releaseError}</details>}</section>}
-   {restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className="stock-warning" role="status"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{try{storage.setItem(EMPTY_RESTORE_DISMISSED,'1');}catch{}setEmptyDismissed(true);}}>Dismiss</button></p></section>}
+     ?<><p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button ref={releaseFocus} type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(()=>setConfirmRelease(false));releaseFocus.current?.focus();}}>Keep waiting</button></p></>
+     :<p><button ref={releaseFocus} type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(()=>{setReleaseNote('');setReleaseError('');setConfirmRelease(true);});releaseFocus.current?.focus();}}>Stop waiting</button></p>)}</section>}
+   {releaseNote&&<section className="stock-warning" role="status"><span>{releaseNote}</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setReleaseNote(''))}>Dismiss</button></p></section>}
+   {releaseError&&<section className="stock-warning" role="status"><span>Couldn’t stop waiting. Nothing changed.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setReleaseError(''))}>Dismiss</button></p>{!SEND_PATH_ONLY.test(releaseError)&&<details><summary>Details</summary>{releaseError}</details>}</section>}
+   {restoredByPasskey&&!emptyDismissed&&historyRead&&!rows.length&&!historyError&&balance===0n&&<section className="stock-warning" role="status"><span>This passkey&apos;s wallet is empty. If you expected funds, restore with that wallet&apos;s recovery phrase instead.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>{try{storage.setItem(EMPTY_RESTORE_DISMISSED,'1');}catch{}setEmptyDismissed(true);})}>Dismiss</button></p></section>}
    <details className="stock-warning stock-network"><summary><strong>Mutinynet</strong><span>Test funds only.</span></summary><p>{NETWORK_NOTE}</p></details>
   {pool?.pool?.notice&&<section className="stock-warning"><strong>The pool is waiting</strong><span>{pool.pool.notice}</span></section>}
   {wallet?.operatorDown&&<section className="stock-warning" role="alert"><strong>Pool status is delayed</strong><span>We haven't refreshed the pool status recently. Checks retry automatically. If the operator stops renewing the pool, its head and payouts expire {wallet.operatorDown.headExpiresAt?`on the last observed deadline, ${when(wallet.operatorDown.headExpiresAt)}`:'within a week of its last renewal'}. To withdraw without the operator, see <a href="https://github.com/arkade-os/shielded#if-the-operator-stops">If the operator stops</a>.</span></section>}
   {wallet&&feePaused&&<section className="stock-warning" role="alert"><strong>{PAUSED_TITLE}</strong><span>{depositFeeBanner(feePaused,wallet.acceptedDepositFee)}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>acceptFee(wallet,feePaused)}>{ACCEPT_FEE}</button></p></section>}{feeError&&feePaused&&<section className="stock-warning" role="alert"><span>The new fee couldn’t be accepted.</span><details><summary>Details</summary>{feeError}</details></section>}
   {feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is no longer paused.</section>}
    {ready&&poolError&&<p className="stock-blocked">{poolError}</p>}
-   {ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setRenewNote(false)}>Dismiss</button></p></section>}
+   {ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setRenewNote(false))}>Dismiss</button></p></section>}
    {ready&&feeNotice&&!feePaused&&<p className="stock-blocked" role="alert">{feeNotice}</p>}
    {readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}
   {!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped':'The pool is being set up':'Connecting to the pool'}</h2><p className="stock-muted">{startupError||poolError||pool?.message}</p></div></section>}
   {ready&&<>
-   {claim&&<section className="stock-card"><h2>{claimView&&'mine' in claimView&&claimView.mine?'Your claim link':'A claim link for you'}</h2>
+   {claim&&<section className="stock-card" tabIndex={-1}><h2>{claimView&&'mine' in claimView&&claimView.mine?'Your claim link':'A claim link for you'}</h2>
     {claimProblem?<p className="stock-blocked">{claimProblem}</p>
      :!claimView?<p className="stock-muted">Reading the link…</p>
-     :'error' in claimView?<section className="stock-warning" role="alert"><span>This link couldn’t be read.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>setClaimRead(n=>n+1)}>Try again</button></p><details><summary>Details</summary>{claimView.error}</details></section>
+     :'error' in claimView?<section className="stock-warning" role="alert"><span>This link couldn’t be read.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>{const target=event.currentTarget.closest<HTMLElement>('section.stock-card');flushSync(()=>{setClaimView(undefined);setClaimRead(n=>n+1);});target?.focus();}}>Try again</button></p><details><summary>Details</summary>{claimView.error}</details></section>
      :!claimView.notes.length?<p className="stock-muted">This link is empty or already claimed.</p>
      :<><p><b>{holdingsText(claimView.notes,field=>wallet?.assetIdOf(field),assetLabel)}</b></p>
       <p className="stock-muted">{claimView.mine?'You created this link and nobody has claimed it yet. Taking it back returns it to your shielded balance.':'Claiming moves it privately into this wallet. Onlookers see neither the amount nor who claimed it; whoever made the link sees only that it was claimed.'}</p>
       <button className="stock-primary" disabled={busy||restoring.current||!wallet} onClick={()=>void claimNow()}>{claimView.mine?'Take back':'Claim'}</button></>}
-    <button className="stock-ghost stock-mini" onClick={leaveClaim}>Dismiss</button></section>}
+    <button className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,leaveClaim)}>Dismiss</button></section>}
     {!docked&&<nav ref={mainTabsNode} className="stock-tabs stock-main-tabs wallet-glass-track" style={{'--glass-index':['home','activity','receive','send'].indexOf(tab),'--glass-count':4} as CSSProperties} aria-label="Wallet sections"><span ref={mainLens} className="wallet-glass-lens" aria-hidden="true"/>{(['home','activity','receive','send'] as const).map(name=><button key={name} type="button" aria-current={tab===name?'page':undefined} className={tab===name?'selected':''} onClick={()=>selectTab(name)}><Icon name={NAV_ICON[name]} size={18}/>{name[0]!.toUpperCase()+name.slice(1)}</button>)}</nav>}
     <div className="stock-grid"><div className="stock-col">
      {docked&&<>{!sheetOpen&&saveOffer&&<section className="stock-card">{saveOffer}</section>}{balanceCard()}{recentPreview}</>}
@@ -953,8 +967,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
 
         {receivePaymentValue&&<p className="stock-muted" role="status">Requested {requestMeta?assetText(parseAssetAmount(amountNow,requestMeta.decimals)!,requestAsset,requestMeta):satsText(requestedAmount!)}.</p>}
         {!receiveBlocked&&receiveMode==='unified'&&<>
-        {wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={readLnBounds}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}
-        {wantsInvoice&&invoiceAmount!==undefined&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{invoiceTried.current=undefined;setInvoiceError('');setInvoiceRetry(n=>n+1);}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}
+        {wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(readLnBounds);focusReceiveCode();}}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}
+        {wantsInvoice&&invoiceAmount!==undefined&&invoiceError&&(invoiceError===NO_SWAP_LINE?<p className="stock-blocked" role="alert">{invoiceError}</p>:<section className="stock-warning" role="alert"><span>The invoice couldn’t be made.</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(()=>{invoiceTried.current=undefined;setInvoiceError('');setInvoiceRetry(n=>n+1);});focusReceiveCode();}}>Try again</button></p><details><summary>Details</summary>{invoiceError}</details></section>)}
         {privateNotice&&<p className="stock-blocked" role="alert">{privateNotice}</p>}
         {lnError&&<p className="stock-blocked" role="alert">{lnError}</p>}
         {payoutWatchError&&<p className="stock-blocked" role="alert">Payout watches are still catching up: {payoutWatchError} Shielded will retry them without blocking your address.</p>}
@@ -1003,8 +1017,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
     {securityView==='contacts'&&<ContactsCard storage={storage} contacts={contacts} recents={recents} recentsOn={recentsEnabled} onChange={()=>setContactsRevision(n=>n+1)}/>}
     {securityView==='network'&&<p className="stock-muted">{NETWORK_NOTE}</p>}
      {securityView==='phrase'&&phrasePanel(backedUp?undefined:phraseSaved)}
-     {securityView==='viewing'&&<>{wallet?<><section className="stock-security-key"><h4>View key · read only</h4>{showView?<><Copyable value={wallet.viewKey()}/><p className="stock-muted">Shows every payment this wallet receives, for an auditor or a second device. It cannot spend and cannot see which notes were spent. <a className="stock-txlink" href={`/watch#${wallet.viewKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={()=>setShowView(true)}>Show view key</button>}</section>
-       <section className="stock-security-key"><h4>Full viewing key · sees spends</h4>{showFull?<><Copyable value={wallet.fullViewingKey()}/><p className="stock-muted">Shows every note this wallet received and which ones it spent, so also how much each payment out sent, forever. It cannot spend and cannot freeze your notes. <a className="stock-txlink" href={`/watch#${wallet.fullViewingKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={()=>setShowFull(true)}>Show full viewing key</button>}</section></>:<p className="stock-muted">Viewing access is available when the wallet is ready.</p>}</>}
+     {securityView==='viewing'&&<>{wallet?<><section className="stock-security-key"><h4>View key · read only</h4>{showView?<><Copyable value={wallet.viewKey()}/><p className="stock-muted">Shows every payment this wallet receives, for an auditor or a second device. It cannot spend and cannot see which notes were spent. <a className="stock-txlink" href={`/watch#${wallet.viewKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={event=>{const section=event.currentTarget.closest('section');flushSync(()=>setShowView(true));section?.querySelector<HTMLElement>('.stock-copy button[aria-label="Copy to clipboard"]')?.focus();}}>Show view key</button>}</section>
+       <section className="stock-security-key"><h4>Full viewing key · sees spends</h4>{showFull?<><Copyable value={wallet.fullViewingKey()}/><p className="stock-muted">Shows every note this wallet received and which ones it spent, so also how much each payment out sent, forever. It cannot spend and cannot freeze your notes. <a className="stock-txlink" href={`/watch#${wallet.fullViewingKey()}`} target="_blank" rel="noreferrer">Open the read-only view ↗</a></p></>:<button type="button" className="stock-ghost stock-mini" onClick={event=>{const section=event.currentTarget.closest('section');flushSync(()=>setShowFull(true));section?.querySelector<HTMLElement>('.stock-copy button[aria-label="Copy to clipboard"]')?.focus();}}>Show full viewing key</button>}</section></>:<p className="stock-muted">Viewing access is available when the wallet is ready.</p>}</>}
       {securityView==='clear'&&<><p className="stock-blocked"><strong>This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.</strong> If you have not saved the recovery phrase, you will not be able to recover these funds here.</p>
        <p className="stock-muted">Pending Lightning swaps and payouts may still need their saved recovery records. Finish or recover them before clearing the wallet.</p>
        {clearNeedsBackup(!!secret,backedUp,phraseSeen)?<button type="button" className="stock-ghost" onClick={()=>openSecurity('phrase')}>Show recovery phrase first</button>:<><button type="button" className="stock-danger" disabled={walletBusy||receiveBlocked} onClick={()=>void clearWallet()}>{clearing?'Clearing wallet…':'Clear wallet permanently'}</button>{walletBusy&&!clearing&&<p className="stock-muted">Wait until the wallet finishes what it’s doing, then clear it.</p>}</>}

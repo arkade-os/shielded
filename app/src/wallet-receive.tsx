@@ -117,7 +117,7 @@ export function ReceivePortal({active=true,unified=true,mode,payload,onModeChang
    {modes.map(([id,label,icon],index)=><button key={id} ref={element=>{buttons.current[index]=element;}} type="button" role="tab" id={`receive-tab-${id}`} aria-selected={mode===id} aria-controls="receive-display" tabIndex={mode===id?0:-1} className={mode===id?'is-selected':''} onClick={()=>onModeChange(id)} onKeyDown={event=>keyTab(event,index)}><Icon name={icon} size={17}/><span>{label}</span></button>)}
   </div>
   <div id="receive-display" className="receive-display" role="tabpanel" aria-labelledby={`receive-tab-${mode}`}>
-   <div key={mode} className="receive-stage">
+   <div key={mode} className="receive-stage" tabIndex={-1}>
     <div className="receive-stage-copy"><span className="receive-stage-mark" aria-hidden="true"><Icon name={payload==='invoice'?'bolt':modes[selected]?.[2]??'shield'} size={17}/></span><h2>{TITLES[payload]}</h2></div>
     {displayValue?<ReceiveQrButton key={qrValue??displayValue} value={qrValue??displayValue} label={LABELS[payload].toLowerCase()} disabled={!active}/>
      :<div className="receive-empty" role="status"><Icon name={modes[selected]?.[2]??'shield'} size={34}/><span>{invalidAmount?'Enter a valid amount to show your payment QR.':loading??'Your address will appear here.'}</span></div>}
