@@ -24,6 +24,7 @@ const EPOCH_LEN=64,{pool:genesis}=await epochPool(hash,EPOCH_LEN).api<RollupPool
 const status:RollupPoolStatus={phase:'ready',message:'',pool:{token:TOKEN,address:ADDRESS,script:SCRIPT,batches:0,root:genesis!.root,head:{txid:'ab'.repeat(32),vout:0,value:1000},pending:0,padding:0,reserves:{},epoch:0,epochLen:EPOCH_LEN,prevNoteRoot:genesis!.prevNoteRoot}};
 const prover:ShieldedProver={prove:async()=>({pi_a:[],pi_b:[],pi_c:[]})};
 const clone=<T,>(v:T):T=>JSON.parse(JSON.stringify(v));
+const causes=(error:unknown)=>{const out:string[]=[];for(let e=error,n=0;e instanceof Error&&n<16;e=e.cause,n++)out.push(e.message);return out;};
 class Store implements LightningSpendStore {
  readonly rows=new Map<string,LightningSpendRecord>();
  async get(owner:string,pool:string,id:string){const r=this.rows.get(id);return r&&r.owner===owner&&r.pool===pool?clone(r):undefined;}
@@ -205,7 +206,9 @@ test('durable funding holds are refreshed before ordinary private note selection
   await fund(first);second.account=first.account;
   first.api=(async()=>{throw new Error('network unknown');}) as PoolApi;
   await assert.rejects(first.fundLightning('held',PAYMENT,destination,700n,store),/network unknown/);
-  const handle=await second.withdraw(destination,700n);await assert.rejects(handle.settled(),/No single note/);
+  const handle=await second.withdraw(destination,700n);
+  const error=await handle.settled().then(()=>assert.fail('expected a refusal'),(e:unknown)=>e);
+  assert.deepEqual([(error as Error).message,causes(error).includes('No single note covers this amount.')],['Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.',true]);
  }finally{await first.dispose();await second.dispose();}
 });
 
