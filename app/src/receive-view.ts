@@ -1,13 +1,14 @@
 import type {Outcome} from '@arkade-os/swap';
 import type {ReceivePayload} from './wallet-receive.tsx';
 
-type ReceiveViewState={payload:ReceivePayload;invoiceStatus:Outcome|undefined;lnError:string;canRestart:boolean};
+type ReceiveViewState={payload:ReceivePayload;invoiceStatus:Outcome|undefined;lnError:string;canRestart:boolean;lightningStarted:boolean};
 
-export function receiveView({payload,invoiceStatus,lnError,canRestart}:ReceiveViewState){
- const paid=invoiceStatus==='funding'||invoiceStatus==='funded'||invoiceStatus==='claimed';
+export function receiveView({payload,invoiceStatus,lnError,canRestart,lightningStarted}:ReceiveViewState){
+ const showInvoiceDescription=invoiceStatus===undefined||invoiceStatus==='open'||invoiceStatus==='accepted'||invoiceStatus==='lapsed';
+ const showReceiverRecovery=payload==='lightning'||!lightningStarted;
  return {
-  showDescription:payload!=='invoice'||!paid,
-  showLnError:payload==='lightning'&&!!lnError,
-  showRestart:payload==='lightning'&&canRestart,
+  showDescription:payload!=='invoice'||showInvoiceDescription,
+  showLnError:!!lnError&&showReceiverRecovery,
+  showRestart:canRestart&&showReceiverRecovery,
  };
 }

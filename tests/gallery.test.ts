@@ -143,6 +143,8 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-invoice-paid-outcome','Paid. Receiving the sats…'],
  ['receive-invoice-with-receiver-error','Lightning invoice','Waiting for a payment of 2,123 sats.'],
  ['receive-invoice-with-stalled-receiver','Lightning invoice','Waiting for a payment of 2,123 sats.'],
+ ['receive-invoice-startup-failed','Lightning is still starting…','Failed to fetch','Restart private receive'],
+ ['receive-invoice-swap-failed','The swap failed.'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
 
@@ -175,6 +177,18 @@ test('the invoice state with a receiver error shows no receiver alert',()=>{
 
 test('the invoice state with a stalled receiver offers no restart action',()=>{
  assert.doesNotMatch(renderState('receive-invoice-with-stalled-receiver'),/Restart private receive/);
+});
+
+test('the invoice state with a startup failure shows the Lightning error',()=>{
+ assert.match(renderState('receive-invoice-startup-failed'),/role="alert">Failed to fetch<\/p>/);
+});
+
+test('the invoice state with a startup failure offers a private receive restart',()=>{
+ assert.match(renderState('receive-invoice-startup-failed'),/>Restart private receive<\/button>/);
+});
+
+test('a failed swap shows its outcome without an invoice description',()=>{
+ assert.doesNotMatch(renderState('receive-invoice-swap-failed'),/class="receive-description"/);
 });
 
 test('every opening tag the gallery\'s page wrapper copies still stands in RollupWallet.tsx, once',()=>{

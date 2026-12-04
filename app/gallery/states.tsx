@@ -171,8 +171,10 @@ const row=(kind:string,label:string,amount:string,direction:string)=><li><detail
 const recovery=<Wallet tab="activity" sheet><ul><li><details open><summary><span className="stock-kind receive">Lightning payment · {T.waitingToShield}</span><b className="in">+50,000 sats</b><time>{new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}</time></summary><dl><dt>{T.where}</dt><dd>{T.payoutPublic}</dd><dt>{T.status}</dt><dd>{T.waitingToShield}</dd><LightningRecoveryQuote service={recoveryService} outpoint={`${TXID}:0`} disabled={false}/></dl></details></li></ul></Wallet>;
 const portal=(o:Partial<Parameters<typeof ReceivePortal>[0]>&Pick<Parameters<typeof ReceivePortal>[0],'mode'|'payload'|'value'|'description'>)=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} {...o}/></Wallet>;
 const restartReceive=copied(RW,'Restart private receive','>Restart private receive</button>');
-function invoicePortal(invoiceStatus:Parameters<typeof receiveView>[0]['invoiceStatus'],{loading,lnError='',canRestart=false}:{loading?:string;lnError?:string;canRestart?:boolean}={}){
- const {showDescription,showLnError,showRestart}=receiveView({payload:'invoice',invoiceStatus,lnError,canRestart});
+const lightningStarting=copied(RW,'Lightning is still starting…');
+const swapFailed=copied(RW,'The swap ','`The swap ${i.outcome')+copied(RW,'failed',"'needs recovery':'failed'")+'.';
+function invoicePortal(invoiceStatus:Parameters<typeof receiveView>[0]['invoiceStatus'],{loading,lnError='',canRestart=false,lightningStarted=true}:{loading?:string;lnError?:string;canRestart?:boolean;lightningStarted?:boolean}={}){
+ const {showDescription,showLnError,showRestart}=receiveView({payload:'invoice',invoiceStatus,lnError,canRestart,lightningStarted});
  const value=loading?'':INVOICE;
  const description=loading?T.exactInvoice:`${T.waitingFor}2,123${T.serviceKeeps}23${T.satsWord}${invoiceFeeClause(FEE,2123n,23n)}.`;
  return portal({mode:'unified',payload:'invoice',amount:'2100',onAmount:noop,value,qrValue:value?invoiceQr(value):undefined,loading,description:showDescription?description:undefined,
@@ -317,4 +319,6 @@ export const STATES:GalleryState[]=[
  {id:'receive-invoice-paid-outcome',group:'receive',render:()=>invoicePortal('funded',{loading:T.paid})},
  {id:'receive-invoice-with-receiver-error',group:'receive',render:()=>invoicePortal('open',{lnError:'Failed to fetch'})},
  {id:'receive-invoice-with-stalled-receiver',group:'receive',render:()=>invoicePortal('open',{canRestart:true})},
+ {id:'receive-invoice-startup-failed',group:'receive',render:()=>invoicePortal(undefined,{loading:lightningStarting,lnError:'Failed to fetch',canRestart:true,lightningStarted:false})},
+ {id:'receive-invoice-swap-failed',group:'receive',render:()=>invoicePortal('failed',{loading:swapFailed})},
 ];

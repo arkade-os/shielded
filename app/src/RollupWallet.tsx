@@ -855,7 +855,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const receivePaymentValue=receiveMode!=='unified'&&amountNow?amountQrValue(receiveMode,receiveValue,amountNow,requestMeta&&{assetId:requestAsset,decimals:requestMeta.decimals}):undefined;
  const receiveQr=receivePayload==='invoice'?liveInvoice&&invoiceQr(liveInvoice.bolt11):receivePayload==='lightning'?receiveValue?lightningAddressQr(receiveValue):undefined:receivePaymentValue;
  const privateReceiveRecovery=!receiveBlocked&&receiveMode==='unified'&&!unifiedAddress&&(unifiedStalled||!!lnError||!!startupError);
- const receiveVisibility=receiveView({payload:receivePayload,invoiceStatus:shownInvoice?.outcome,lnError,canRestart:privateReceiveRecovery});
+ const receiveVisibility=receiveView({payload:receivePayload,invoiceStatus:shownInvoice?.outcome,lnError,canRestart:privateReceiveRecovery,lightningStarted:!!wallet?.swaps});
  const receiveDescription=receiveBlocked?'Receive is unavailable while the wallet is being restored.':!receiveVisibility.showDescription?undefined:receivePayload==='arkade'?feePaused?'New deposits are paused until you accept the updated fee.':'Eligible deposits move into your private balance while this wallet is open.'
   :receivePayload==='invoice'?liveInvoice?invoiceLine(liveInvoice,fee):'A Lightning invoice for this exact amount.'
   :receivePayload==='lightning'?'Any Lightning wallet can pay this address.'
