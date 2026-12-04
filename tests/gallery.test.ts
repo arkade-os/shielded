@@ -81,9 +81,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-result-changed','Not sent','Something changed after you reviewed this payment. Review it again.'],
  ['send-compose-amount','Max','Amount (sats)','You can send up to 184,250 sats privately in one payment.','One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.','Merge two notes'],
  ['send-combine-stopped','Merge two notes','This wallet has stopped. Reload the page to try again.'],
- ['send-combine-too-few','Merge two notes',"There aren't two free notes to combine right now."],
- ['send-merge-cooling','A merge failed a moment ago. Try again in a minute.'],
- ['send-merge-too-few',"There aren't enough free notes to merge right now."],
+ ['send-combine-too-few','Merge two notes',"There aren't two free notes to merge right now."],
  ['send-paste-nothing','Nothing to paste.'],
  ['send-paste-too-long','That text is too long to be an address or an invoice.'],
  ['status-soundbar-active','Step 2 of 5: Prove the payment on this device'],
@@ -153,10 +151,9 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
  ['receive-arkade-details','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','1,269 sats expired. Renew brings them back.','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
  ['receive-shield-busy','Shield again','Another wallet task is running. Try again when it finishes.'],
- ['receive-shield-near-expiry','Shield again',"These sats expire within 25 hours, so they can't move into your private balance."],
+ ['receive-shield-near-expiry','Shield again',"These sats expire within 25 hours or already have, so they can't move into your private balance."],
  ['receive-shield-below-minimum','Shield again','This amount is too small to move into your private balance.'],
  ['receive-shield-already-moving','Shield again','These sats are already moving into your private balance.'],
- ['receive-shield-nothing',"There's nothing to move into your private balance right now."],
  ['receive-shield-unlisted-asset','Shield again',"This asset can't move into your private balance yet."],
  ['receive-shield-mixed-assets','Shield again',"This coin carries more than one asset, so it can't move into your private balance."],
  ['receive-arkade-expired','1,269 sats expired. Renew brings them back.','Renew expired sats'],
@@ -205,9 +202,19 @@ function renderState(id:string){
  return renderToStaticMarkup(createElement(Fragment,null,state.render()));
 }
 
+test('inline press answers in Send and Receive follow their action button',()=>{
+ const missingControl=STATES.filter(({group})=>group==='send'||group==='receive').filter(({id,group})=>{
+  const html=renderState(id);
+  const answer=html.indexOf('<p class="stock-blocked" role="status">');
+  const control=group==='send'?'Merge two notes':'Shield again';
+  return answer!==-1&&!html.slice(0,answer).includes(`>${control}</button>`);
+ }).map(({id})=>id);
+ assert.deepEqual(missingControl,[]);
+});
+
 test('press answer fixtures keep the answer beside its control',()=>{
  for(const [id,...phrases] of EXPECTED.filter(([id])=>id.startsWith('receive-shield-')||id.startsWith('send-combine-')||id.startsWith('receive-renew-')||id.startsWith('status-fee-')||id==='status-renew-busy')){
-  if(['receive-shield-nothing','status-fee-accepted','status-fee-failed'].includes(id))continue;
+  if(['status-fee-accepted','status-fee-failed'].includes(id))continue;
   const shown=text(renderState(id));
   const control=phrases.find(phrase=>/^(Accept the new fee|Renew|Renew expiring sats|Shield again|Merge two notes)$/.test(phrase))!;
   const answer=phrases[phrases.indexOf(control)+1]!;

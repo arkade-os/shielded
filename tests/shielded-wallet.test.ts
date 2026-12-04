@@ -1240,7 +1240,8 @@ for(const method of ['shield','renew'] as const)for(const timing of ['before','a
 const shieldReasons=[
  ['explicit empty input','nothing-to-shield'],['empty coin discovery','nothing-to-shield'],['automatic payouts','nothing-to-shield'],
  ['held outpoint','already-moving'],['held transaction','already-moving'],['pending outpoint','already-moving'],
- ['expiring payout','near-expiry'],['small payout','below-minimum'],['unlisted asset','unlisted-asset'],['two listed assets','mixed-assets'],
+ ['expiring payout','near-expiry'],['already-expired payout','near-expiry'],['small payout','below-minimum'],
+ ['unlisted asset','unlisted-asset'],['two listed assets','mixed-assets'],
 ] as const;
 for(const [input,reason] of shieldReasons){
  test(`shield reports ${reason} once for ${input}`,async()=>{
@@ -1256,6 +1257,7 @@ for(const [input,reason] of shieldReasons){
    case 'held transaction':(wallet as any).usedTxids.add(candidate.txid);break;
    case 'pending outpoint':(wallet as any).pendingOutpoints=()=>new Set([`${candidate.txid}:${candidate.vout}`]);break;
    case 'expiring payout':wallet.account.txids.add(candidate.txid);candidate.expiresAt=Date.now()+24*3600_000;break;
+   case 'already-expired payout':wallet.account.txids.add(candidate.txid);candidate.expiresAt=Date.now()-24*3600_000;candidate.swept=true;break;
    case 'small payout':wallet.account.txids.add(candidate.txid);candidate.value=329;break;
    case 'unlisted asset':candidate.assets=[{assetId:TOKEN,amount:1n}];break;
    case 'two listed assets':
