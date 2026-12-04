@@ -125,6 +125,8 @@ export const needsRenewal=(coins:readonly ArkCoin[],now:number,floorMs:number)=>
 export const mergeAssetFields=(reserves:Record<string,string>|undefined)=>[BTC_ASSET,...Object.keys(reserves??{}).map(assetFieldOfId)];
 export const programOf=(address:string)=>ArkAddress.decode(address).pkScript.subarray(2);
 export const topThree=(notes:{amount:bigint}[])=>[...notes].sort((a,b)=>a.amount<b.amount?1:a.amount>b.amount?-1:0).slice(0,3).reduce((sum,n)=>sum+n.amount,0n);
+const viewOf=(notes:{amount:bigint}[])=>({count:notes.length,largest:notes.reduce((max,n)=>n.amount>max?n.amount:max,0n),topThree:topThree(notes),total:notes.reduce((sum,n)=>sum+n.amount,0n)});
+export type NoteView=ReturnType<typeof viewOf>;
 export const coversWithdrawal=(notes:{amount:bigint;nullifier:bigint}[],carriers:{amount:bigint;nullifier:bigint}[],amount:bigint,inFlight:ReadonlySet<bigint>,asset:boolean,sats_:bigint)=>{
  const has=(list:{amount:bigint;nullifier:bigint}[],least:bigint)=>list.some(n=>!inFlight.has(n.nullifier)&&n.amount>=least);
  if(amount<=0n)return false;
@@ -261,6 +263,7 @@ export class ShieldedWallet extends Wallet {
  }
 
  get inFlight():ReadonlySet<bigint>{return this.pendingNullifiers?new Set([...this.notes.inFlight,...this.pendingNullifiers()]):this.notes.inFlight;}
+ get unchecked():boolean{return this.offline;}
  get poolAddress():string{return this.ownPoolAddress;}
  get depositFee():DepositFee|undefined{return depositFeeFor(this.pool.status);}
  get acceptedDepositFee():DepositFeeSchedule|undefined{return maxDepositFeeOf(this.maxDepositFee,this.feeAccepted);}
@@ -884,7 +887,12 @@ export class ShieldedWallet extends Wallet {
   this.listings.add(txid);await this.persist();this.changed();
   return txid;
  }
- maxPrivatePayment(asset=BTC_ASSET){try{return topThree(this.account.spendableNotes(asset,this.inFlight));}catch{return 0n;}}
+ /** `free` leaves out the notes earlier payments and wallet tasks hold, as every rail does; `all` counts them, as a retry after they let go would. */
+ noteSummary(asset=BTC_ASSET):{free:NoteView;all:NoteView}{
+  try{return {free:viewOf(this.account.spendableNotes(asset,this.inFlight)),all:viewOf(this.account.spendableNotes(asset,new Set()))};}
+  catch{return {free:viewOf([]),all:viewOf([])};}
+ }
+ maxPrivatePayment(asset=BTC_ASSET){return this.noteSummary(asset).free.topThree;}
  canWithdraw(amount:bigint,opts:{asset?:string;sats?:bigint}={}){
   try{
    const field=opts.asset?assetFieldOfId(opts.asset):BTC_ASSET;

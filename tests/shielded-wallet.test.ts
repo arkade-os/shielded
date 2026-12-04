@@ -423,6 +423,29 @@ test('private offline startup retains a saved snapshot when supplied status has 
  }finally{await wallet.dispose();}
 });
 
+test('an offline open leaves the notes unchecked, and the tick whose load checks them tells the change listeners',async()=>{
+ const {wallet,pool}=await offlineWallet(),seen:boolean[]=[];
+ try{
+  assert.equal(wallet.unchecked,true);
+  wallet.onShieldedChange(()=>seen.push(wallet.unchecked));
+  pool.down=false;await (wallet as any).tick();
+  assert.deepEqual([wallet.unchecked,seen.includes(false)],[false,true]);
+ }finally{await wallet.dispose();}
+});
+
+test('the note summary reads the notes a payment may choose now apart from held ones, per asset, and is empty, not a throw, until the account can anchor',async()=>{
+ const wallet=await open();
+ try{
+  await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n},{amount:40n,asset:assetFieldOfId(TOKEN)}]);
+  wallet.notes.inFlight.add(wallet.account.notes().find(n=>n.amount===400n)!.nullifier);
+  assert.deepEqual(wallet.noteSummary(),{free:{count:3,largest:300n,topThree:600n,total:600n},all:{count:4,largest:400n,topThree:900n,total:1000n}});
+  assert.deepEqual([wallet.noteSummary(assetFieldOfId(TOKEN)).free,wallet.maxPrivatePayment()],[{count:1,largest:40n,topThree:40n,total:40n},600n]);
+  wallet.account.spendableNotes=()=>{throw new Error('cannot anchor yet');};
+  const none={count:0,largest:0n,topThree:0n,total:0n};
+  assert.deepEqual([wallet.noteSummary(),wallet.maxPrivatePayment()],[{free:none,all:none},0n]);
+ }finally{await wallet.dispose();}
+});
+
 test('once the pool answers, an offline wallet whose saved previous-epoch root drifted reports it and is not adopted',async()=>{
  const {wallet,pool}=await offlineWallet(true);
  try{
