@@ -91,7 +91,7 @@ export const sendKind=(raw:string,asset=false):SendKind=>{
 const ONE_NOTE={invoice:'Lightning pays from one note, fee included.',bitcoin:'A Bitcoin payment leaves the pool from one note, fee included.',arkade:'An Arkade payment leaves the pool from one note.'};
 /** The Send form's limit line for one destination class, whether Review may ask for a quote, and whether Merge would make room. */
 export function sendLimitFor({kind,amount,free,all,unchecked,privateBrowser,lightning,unit,decimals=0}:{kind:SendKind;amount?:bigint;free:NoteView;all:NoteView;unchecked:boolean;privateBrowser:boolean;lightning:boolean;unit:string;decimals?:number}){
- if(kind==='bitcoin'&&privateBrowser)return {line:'Private networking does not carry Bitcoin payments yet.',reviewable:true,combine:false};
+ if(kind==='bitcoin'&&privateBrowser)return {line:'Private networking does not carry Bitcoin payments yet.',reviewable:false,combine:false};
  if(kind==='invoice'&&!lightning)return {line:'This server does not carry Lightning payments over private networking yet.',reviewable:false,combine:false};
  // Every Lightning rail, invoice or address, is pool-funded; only these two can fall back to unshielded coins.
  const coins=kind==='bitcoin'||kind==='arkade';

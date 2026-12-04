@@ -942,6 +942,18 @@ test('mergeLargest joins the two largest free notes now, though merge is backing
   (wallet as any).mergeRetryAt=0;
   await assert.rejects(handle!.settled(),/not proving here/);
   assert.ok((wallet as any).mergeRetryAt>Date.now());
+  await flush();
+  assert.deepEqual(wallet.account.notes().filter(n=>wallet.inFlight.has(n.nullifier)).map(n=>n.amount),[400n],'the failed merge frees both its notes');
+ }finally{await wallet.dispose();}
+});
+
+test('a mergeLargest that lands makes the joined note the largest free note and leaves no note reserved',async()=>{
+ const wallet=await open();
+ try{
+  const pool=await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n}]);
+  (wallet as any).submit=async(members:SubmitMember[])=>{await wallet.account.apply(pool.land('join',members.map(m=>posted(m.built))));return {};};
+  await (await wallet.mergeLargest(BTC_ASSET))!.settled();await flush();
+  assert.deepEqual([wallet.account.notes().map(n=>n.amount).sort(),wallet.noteSummary().free.largest,wallet.inFlight.size],[[100n,200n,700n],700n,0]);
  }finally{await wallet.dispose();}
 });
 

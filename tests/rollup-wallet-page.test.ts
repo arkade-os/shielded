@@ -227,7 +227,7 @@ test('the send limit names the route\'s own limit, blocks Review where only pool
  assert.deepEqual([401n,500n,501n].map(amount=>limit('invoice',amount,{all:held})),[[HELD_NOTES,false,false],[HELD_NOTES,false,false],[lightning,false,true]]);
  assert.deepEqual(limit('invoice',400n,{free:few,all:few}),['Lightning pays from one note, fee included. Your largest note holds 300 sats.',false,true],'two free notes are enough to merge');
  assert.deepEqual((['bitcoin','arkade'] as const).map(kind=>limit(kind,401n)),[['A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 400 sats.',true,true],['An Arkade payment leaves the pool from one note. Your largest note holds 400 sats.',true,true]]);
- assert.deepEqual(limit('bitcoin',401n,{privateBrowser:true,unchecked:true}),['Private networking does not carry Bitcoin payments yet.',true,false]);
+ assert.deepEqual([limit('bitcoin',401n,{privateBrowser:true}),limit('bitcoin',401n,{privateBrowser:true,unchecked:true})],[['Private networking does not carry Bitcoin payments yet.',false,false],['Private networking does not carry Bitcoin payments yet.',false,false]]);
  assert.deepEqual(limit('arkade',undefined,{unit:'USDT',decimals:2}),['An Arkade payment leaves the pool from one note. Your largest note holds 4 USDT.',true,false]);
  assert.deepEqual([undefined,5000n].map(amount=>limit('other',amount)),[[capped,true,true],[capped,true,false]],'a Lightning address keeps today\'s line');
  assert.deepEqual((['private','invoice','other','bitcoin','arkade'] as const).map(kind=>limit(kind,100n,{unchecked:true})),[[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,true,false],[UNCHECKED_NOTES,true,false]]);
@@ -246,6 +246,11 @@ test('the Send form takes its limit from the note summary and the destination\'s
  assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.');
  assert.equal(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine:true},onCombine:()=>{}})),`<p class="stock-muted">Up to 5 sats available privately.</p><p class="stock-muted">${COMBINE_LINE}</p><p><button type="button" class="stock-ghost stock-mini">Merge two notes</button></p>`);
  assert.match(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'x',combine:true},busy:true,onCombine:()=>{}})),/<button type="button" class="stock-ghost stock-mini" disabled="">Merge two notes<\/button>/);
+});
+
+test('every wallet change updates the page\'s quote funds, so the unchecked-to-checked flip reaches the quote fingerprint',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('unwatch.push(created.onShieldedChange(()=>{if(current()){funds.update();setTick(t=>t+1);}}));'));
 });
 
 test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{
