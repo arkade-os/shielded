@@ -80,6 +80,10 @@ const EXPECTED:[string,...string[]][]=[
  ['send-result-unknown-other','This payment may still go through. The wallet couldn’t confirm it, so check Activity before you send it again.','Details'],
  ['send-result-changed','Not sent','Something changed after you reviewed this payment. Review it again.'],
  ['send-compose-amount','Max','Amount (sats)','You can send up to 184,250 sats privately in one payment.','One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.','Merge two notes'],
+ ['send-combine-stopped','Merge two notes','This wallet has stopped. Reload the page to try again.'],
+ ['send-combine-too-few','Merge two notes',"There aren't two free notes to combine right now."],
+ ['send-merge-cooling','A merge failed a moment ago. Try again in a minute.'],
+ ['send-merge-too-few',"There aren't enough free notes to merge right now."],
  ['send-paste-nothing','Nothing to paste.'],
  ['send-paste-too-long','That text is too long to be an address or an invoice.'],
  ['status-soundbar-active','Step 2 of 5: Prove the payment on this device'],
@@ -99,6 +103,7 @@ const EXPECTED:[string,...string[]][]=[
  ['status-activity-rows-long-amount','+1,234,567,890.12345678 LONGTICKER12 · Unverified','Arkade funding · Alexandra Konstantinopoulou-Vanderbilt'],
  ['status-activity-error','Activity couldn’t be loaded.'],
  ['status-renew-nothing','Nothing changed: none of your sats needed renewing.','Dismiss'],
+ ['status-renew-busy','12,000 unshielded sats start expiring in 2 hours.','Renew','Another wallet task is running. Try again when it finishes.'],
  ['status-expiry-expiring','12,000 unshielded sats start expiring in 2 hours.','Renew'],
  ['status-expiry-past','508 unshielded sats expired. Renew brings them back.','Renew'],
  ['status-expiry-swept','761 unshielded sats expired. Renew brings them back.','Renew'],
@@ -109,6 +114,9 @@ const EXPECTED:[string,...string[]][]=[
  ['status-lightning-busy','This Lightning payment is running in another tab. It continues there, and this tab takes it over if that tab closes.','Dismiss'],
  ['status-fee-accepted','New fee accepted. Shielding is no longer paused.'],
  ['status-fee-failed','Shielding is paused','Accept the new feeThe new fee couldn’t be accepted.DetailsThe wallet was closed.'],
+ ['status-fee-raised','Shielding is paused','Accept the new fee','You accepted a 100-sat deposit fee. The pool has since raised it.'],
+ ['status-fee-raised-session','Shielding is paused','Accept the new fee','You accepted a 100-sat deposit fee. The pool has since raised it.','Accepted for this session, but it couldn’t be saved.'],
+ ['status-fee-changed','Shielding is paused','Accept the new fee','You accepted a 100-sat deposit fee. The pool has since changed it.'],
  ['status-balance-notice','and 2 more'],
  ['status-balance-notice-masked','Received •••'],
  ['status-update-link','Update available'],
@@ -144,8 +152,16 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
  ['receive-arkade-details','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','1,269 sats expired. Renew brings them back.','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
+ ['receive-shield-busy','Shield again','Another wallet task is running. Try again when it finishes.'],
+ ['receive-shield-near-expiry','Shield again',"These sats expire within 25 hours, so they can't move into your private balance."],
+ ['receive-shield-below-minimum','Shield again','This amount is too small to move into your private balance.'],
+ ['receive-shield-already-moving','Shield again','These sats are already moving into your private balance.'],
+ ['receive-shield-nothing',"There's nothing to move into your private balance right now."],
+ ['receive-shield-unlisted-asset','Shield again',"This asset can't move into your private balance yet."],
+ ['receive-shield-mixed-assets','Shield again',"This coin carries more than one asset, so it can't move into your private balance."],
  ['receive-arkade-expired','1,269 sats expired. Renew brings them back.','Renew expired sats'],
  ['receive-arkade-expiring','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','Renew expiring sats'],
+ ['receive-renew-busy','Renew expiring sats','Another wallet task is running. Try again when it finishes.'],
  ['receive-arkade-private','12,000 sats expire within 25 hours, so they can’t move into your private balance.','1,269 sats expired.','Renewing sats needs private networking off.How to turn it offTo renew them, turn private networking off: remove shielded-private-transport-v1 from this site\'s local storage, then open this page again without ?private=1 in its address. The wallet\'s requests then go direct, so the services it uses see this browser\'s address.'],
  ['receive-invoice-waiting','Waiting for a payment of 2,123 sats. The Lightning service keeps 23 sats and the deposit fee takes 200 sats.'],
  ['receive-invoice-paid','Paid. Receiving the sats…'],
@@ -188,6 +204,17 @@ function renderState(id:string){
  assert.ok(state,id);
  return renderToStaticMarkup(createElement(Fragment,null,state.render()));
 }
+
+test('press answer fixtures keep the answer beside its control',()=>{
+ for(const [id,...phrases] of EXPECTED.filter(([id])=>id.startsWith('receive-shield-')||id.startsWith('send-combine-')||id.startsWith('receive-renew-')||id.startsWith('status-fee-')||id==='status-renew-busy')){
+  if(['receive-shield-nothing','status-fee-accepted','status-fee-failed'].includes(id))continue;
+  const shown=text(renderState(id));
+  const control=phrases.find(phrase=>/^(Accept the new fee|Renew|Renew expiring sats|Shield again|Merge two notes)$/.test(phrase))!;
+  const answer=phrases[phrases.indexOf(control)+1]!;
+  assert.ok(shown.indexOf(control)>=0&&shown.indexOf(answer)>shown.indexOf(control),id);
+ }
+ assert.doesNotMatch(text(renderState('receive-shield-near-expiry')),/Renew them first|Renew expiring sats/);
+});
 
 test('the waiting invoice encodes the payer amount shown in its description',()=>{
  const html=renderState('receive-invoice-waiting');

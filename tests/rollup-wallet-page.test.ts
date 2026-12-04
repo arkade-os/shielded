@@ -1203,11 +1203,50 @@ test('a swept coin without a timestamp appears in neither Home nor Arkade Receiv
  }
 });
 
-test('accepting the fee says shielding is no longer paused, and a refusal keeps its raw text under Details apart from the unsaved-session line',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('{feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is no longer paused.</section>}'),'it prints only once nothing is paused');
- assert.ok(wallet.includes("  setFeeNotice('');setFeeError('');setFeeConfirmed(false);\n  const settle=(held:boolean,notice='',failed='')=>{if(mounted.current&&!restoring.current){setFeeConfirmed(held);setFeeNotice(notice);setFeeError(failed);}};\n  void target.acceptDepositFee(shown).then(()=>settle(true),error=>{if(acceptsDepositFee(shown,target.acceptedDepositFee))settle(true,'Accepted for this session, but it couldn’t be saved.');else settle(false,'',errorText(error));});"),'its own state, so the unsaved-session line is never reworded as a refusal; a later pause clears it');
- assert.ok(wallet.includes("{wallet&&feePaused&&<section className=\"stock-warning\" role=\"alert\"><strong>{PAUSED_TITLE}</strong><span>{depositFeeBanner(feePaused,wallet.acceptedDepositFee)}</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>acceptFee(wallet,feePaused)}>{ACCEPT_FEE}</button></p></section>}{feeError&&feePaused&&<section className=\"stock-warning\" role=\"alert\"><span>The new fee couldn’t be accepted.</span><details><summary>Details</summary>{feeError}</details></section>}"),'right under its button, so nothing sits between them, and shown even before the pool is ready');
- assert.ok(wallet.includes("{ready&&feeNotice&&!feePaused&&<p className=\"stock-blocked\" role=\"alert\">{feeNotice}</p>}\n")&&!wallet.includes('ready&&feeError'),'the unsaved-session line never sits under a paused banner');
- assert.ok(wallet.includes("useEffect(()=>{if(feePaused){setFeeConfirmed(false);setFeeNotice('');}else setFeeError('');},[!!feePaused]);"),'an old refusal or unsaved-session line never shows under a later fee');
+test('a refusal clears when the paused fee value changes',async()=>{
+ const page=walletPage();
+ assert.match(page,/const feeKey=feePauseKey\(feePaused\)/);
+ assert.match(page,/useEffect\(\(\)=>setFeeAnswer\(answer=>currentFeeAnswer\(answer,feeKey\)\),\[feeKey\]\);/,'clear on the paused fee value, including while shielding stays paused');
+ const {WalletFeePause,acceptPageFee,currentFeeAnswer,feePauseKey}=await import('../app/src/wallet-fee.tsx');
+ const initial={fixedSats:100,bps:10},raisedFixed={fixedSats:200,bps:10},raisedBps={fixedSats:100,bps:20};
+ const target={depositFeePaused:initial,acceptedDepositFee:undefined,async acceptDepositFee(){throw new Error('The wallet was closed.');}};
+ const answer=await acceptPageFee(target,initial);
+ const shown=(paused:typeof initial)=>renderToStaticMarkup(createElement(WalletFeePause,{paused,answer:currentFeeAnswer(answer,feePauseKey(paused)),onAccept(){}}));
+ assert.match(shown({...initial}),/Accept the new fee<\/button>[\s\S]*The new fee couldn’t be accepted\.[\s\S]*<details><summary>Details<\/summary>The wallet was closed\./);
+ for(const later of [raisedFixed,raisedBps]){
+  assert.match(shown(later),/Accept the new fee/);
+  assert.doesNotMatch(shown(later),/couldn’t be accepted|The wallet was closed/);
+ }
+ target.depositFeePaused=raisedFixed;
+ assert.equal(await acceptPageFee(target,initial),undefined,'a refusal that settles after a raise also stays out of the new notice');
+});
+
+for(const unsaved of [false,true])test(`an acceptance ${unsaved?'saved for this session':'saved'} answers below a raised fee and never reappears after a fee drop`,async()=>{
+ const page=walletPage();
+ assert.match(page,/\{wallet&&feePaused&&<WalletFeePause paused=\{feePaused\} accepted=\{wallet.acceptedDepositFee\} answer=\{shownFeeAnswer\} onAccept=\{\(\)=>acceptFee\(wallet,feePaused\)\}\/>\}/);
+ assert.match(page,/const feeConfirmed=!feePaused&&shownFeeAnswer\?\.kind==='accepted'/);
+ const {WalletFeePause,acceptPageFee,currentFeeAnswer,feePauseKey}=await import('../app/src/wallet-fee.tsx');
+ const initial={fixedSats:100,bps:0},raised={fixedSats:200,bps:50},save=deferred<void>();
+ const target:{depositFeePaused?:typeof initial;acceptedDepositFee?:typeof initial;acceptDepositFee:(shown:typeof initial)=>Promise<void>}={depositFeePaused:initial,acceptDepositFee(shown){this.acceptedDepositFee=shown;this.depositFeePaused=undefined;return save.promise;}};
+ const accept=acceptPageFee(target,initial);
+ target.depositFeePaused=raised;
+ if(unsaved)save.reject(new Error('save refused'));else save.resolve();
+ const answer=await accept;
+ const html=renderToStaticMarkup(createElement(WalletFeePause,{paused:raised,accepted:target.acceptedDepositFee,answer:currentFeeAnswer(answer,feePauseKey(raised)),onAccept(){}}));
+ assert.match(html,/Shielding is paused[\s\S]*200 sats or 0\.5%[\s\S]*Accept the new fee<\/button>[\s\S]*You accepted a 100-sat deposit fee\. The pool has since raised it\./);
+ if(unsaved)assert.match(html,/Accepted for this session, but it couldn’t be saved\./);
+ else assert.doesNotMatch(html,/couldn’t be saved/);
+ assert.doesNotMatch(html,/couldn’t be accepted|Shielding is no longer paused/);
+ assert.equal(currentFeeAnswer(answer,feePauseKey(undefined)),undefined,'a fee drop has no old acceptance to show');
+});
+
+test('an acceptance that ends the pause still says shielding resumed and distinguishes a failed save',async()=>{
+ const page=walletPage();
+ assert.match(page,/\{feeConfirmed&&<section className="stock-message" role="status" tabIndex=\{-1\} ref=\{viewActive&&!suspended\?focusOnMount:undefined\}>New fee accepted\. Shielding is no longer paused\.<\/section>\}/);
+ assert.match(page,/\{ready&&feeNotice&&<p className="stock-blocked" role="alert">\{feeNotice\}<\/p>\}/);
+ const {acceptPageFee,currentFeeAnswer,feePauseKey}=await import('../app/src/wallet-fee.tsx');
+ const shown={fixedSats:100,bps:0};
+ const accepted={depositFeePaused:undefined,acceptedDepositFee:shown,async acceptDepositFee(){throw new Error('save refused');}};
+ const answer=await acceptPageFee(accepted,shown);
+ assert.deepEqual(currentFeeAnswer(answer,feePauseKey(undefined)),{kind:'accepted',shown,pause:undefined,notice:'Accepted for this session, but it couldn’t be saved.'});
 });
