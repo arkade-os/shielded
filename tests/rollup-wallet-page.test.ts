@@ -245,7 +245,8 @@ test('the Send form takes its limit from the note summary and the destination\'s
  assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, as the limit does');
  assert.ok(wallet.includes('<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()}/>'));
  assert.match(wallet,/run\(\(\)=>wallet!\.mergeLargest\(sendField,[^\n]+,'Merging two notes',undefined,\(\)=>false\)/);
- assert.equal(wallet.match(/\|\|sendLimit\?\.reviewable===false\|\|/g)?.length,2,'Review and Send as a link');
+ assert.match(wallet,/<button className="stock-primary" disabled=\{reviewDisabled\|\|sendLimit\?\.reviewable===false\}/,'Review');
+ assert.match(wallet,/<button type="button" className="stock-ghost" disabled=\{[^}]*\|\|sendLimit\?\.reviewable===false\|\|[^}]*\}[^\n]*>Send as a link/,'Send as a link');
  assert.doesNotMatch(wallet,/\.merge\(|sendCapped/);
  assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.');
  assert.equal(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine:true},onCombine:()=>{}})),`<p class="stock-muted">Up to 5 sats available privately.</p><p class="stock-muted">${COMBINE_LINE}</p><p><button type="button" class="stock-ghost stock-mini">Merge two notes</button></p>`);
@@ -447,6 +448,13 @@ test('Restart private receive disables while a stalled restart would interrupt w
  assert.match(action,/disabled=\{[^}]*\|\|\(unifiedStalled&&lightningReloadDisabled\(\)\)\}/);
 });
 
+test('Restart private receive disables during a handle, including the in-place retry',()=>{
+ const wallet=walletPage(),action=wallet.split('\n').find(line=>line.includes('const receiveAction='))??'';
+ assert.match(action,/disabled=\{lnBusy\|\|walletBusy\|\|/);
+ assert.match(wallet,/const walletBusy=busy\|\|handleBusy\.current\|\|!!actions\.current\?\.busy;/);
+ assert.match(wallet,/const retryPrivateReceive=\(\):boolean=>\{\s*if\(busyRef\.current\|\|handleBusy\.current\|\|actions\.current!\.busy\)return false;/);
+});
+
 test('the queued receiver restart rechecks the stall and falls back while Lightning work is busy',()=>{
  assert.match(walletPage(),/autoRestartTimer=setTimeout\(\(\)=>\{\s*autoRestartTimer=undefined;\s*if\(!stillCurrent\(\)\|\|!unifiedStalledRef\.current\)return;\s*if\(lightningReloadDisabled\(created\)\)\{deferRestart\(\);return;\}\s*restartWhenVisible\(\(\)=>document\.hidden,reload,deferRestart\);/,'the timer cannot reload an advanced or busy wallet');
 });
@@ -478,7 +486,7 @@ test('private receive restart focuses the Receive code area on the in-place path
  assert.match(action,/onClick=\{\(\)=>\{if\(flushSync\(retryPrivateReceive\)\)focusReceiveCode\(\);\}\}>Restart private receive/);
  const retry=/const retryPrivateReceive=\(\):boolean=>\{([\s\S]*?)\n \};/.exec(page)?.[1];
  assert.equal(retry,`
-  if(actions.current!.busy)return false;
+  if(busyRef.current||handleBusy.current||actions.current!.busy)return false;
   if(unifiedStalledRef.current){if(!lightningReloadDisabled())void retryUnified();return false;}
   if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
   if(startupError||receiverError)reloadLightning();
@@ -605,8 +613,10 @@ test('details arriving clear the typed digits before a waiting link replays, so 
 test('while a payment link waits, neither a quote nor a claim link can start',()=>{
  const wallet=walletPage(),form=/<form className="stock-send"[\s\S]*?<\/form>/.exec(wallet)?.[0]??'';
  assert.ok(wallet.includes('sendBlocked=!!pendingLink||(!!assetId&&(!sendAsset||units===undefined))'));
- assert.match(wallet,/if\(!wallet\|\|tab!=='send'[^\n]*\|\|sendBlocked\|\|!!recipientError\|\|/);
- assert.match(form,/<button className="stock-primary" disabled=\{[^}]*\|\|sendBlocked\|\|!!recipientError\|\|!!carrierError\}/);
+ assert.match(wallet,/const quoteBlocked=\(working:boolean\)=>!wallet\|\|tab!=='send'[^\n]*\|\|sendBlocked\|\|!!recipientError\|\|!!carrierError\|\|/);
+ assert.match(wallet,/if\(!wallet\|\|quoteBlocked\(busyRef\.current\)\|\|funds\?\.wallet!==wallet\)return;/);
+ assert.match(wallet,/const reviewDisabled=quoteBlocked\(/);
+ assert.match(form,/<button className="stock-primary" disabled=\{reviewDisabled\|\|sendLimit\?\.reviewable===false\}/);
  assert.match(form,/<button type="button" className="stock-ghost" disabled=\{[^}]*\|\|!amount\|\|sendBlocked\} onClick=\{\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)\}>Send as a link/);
 });
 

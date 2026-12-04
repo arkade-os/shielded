@@ -99,6 +99,22 @@ test('an expired quote offers Review again and never Send',()=>{
  assert.match(live,/onReviewAgain=\{getQuote\}/);
 });
 
+test('Review again renders disabled when quote review is blocked or the wallet is busy',()=>{
+ const expired='The fee and total have expired. Review again for current ones.';
+ const button=(props:Partial<Parameters<typeof SendReview>[0]>)=>view({expired,...props}).match(/<button[^>]*>Review again<\/button>/)?.[0]??'';
+ assert.match(button({reviewDisabled:true}),/ disabled=""/);
+ assert.match(button({busy:true}),/ disabled=""/);
+ assert.doesNotMatch(button({}),/ disabled=""/);
+});
+
+test('Review and Review again use the wallet busy and funds-watcher checks',()=>{
+ const wallet=page();
+ assert.match(wallet,/const reviewDisabled=quoteBlocked\(busy\|\|busyRef\.current\)\|\|fundsRef\.current\?\.wallet!==wallet;/);
+ assert.match(wallet,/const getQuote=\(\)=>\{\s*const funds=fundsRef\.current;if\(!wallet\|\|quoteBlocked\(busyRef\.current\)\|\|funds\?\.wallet!==wallet\)return;/);
+ assert.match(compose(),/<button className="stock-primary" disabled=\{reviewDisabled\|\|sendLimit\?\.reviewable===false\}/);
+ assert.match(wallet,/<SendReview [^\r\n]*reviewDisabled=\{reviewDisabled\}[^\r\n]*onReviewAgain=\{getQuote\}/);
+});
+
 test('Send is disabled with the old guards and spins while the payment is prepared; Edit keeps every field',()=>{
  assert.match(view({sendDisabled:true}),/<button type="button" class="stock-primary" disabled="">Send 1,000 sats<\/button>/);
  const busy=view({busy:true});
