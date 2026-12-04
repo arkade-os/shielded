@@ -52,7 +52,8 @@ export function createLightningRecovery(o:{owner:string;pool:string;companion:Wa
   return records;
  };
  const save=async(record:LightningRecovery)=>{const records=await load();records[record.outpoint]=record;await o.journal.saveReceiveState(o.owner,storagePool,storageKey,records);o.changed();};
- const get=async(outpoint:string)=>{const record=(await load())[outpoint];return record?{...record,running:!!job&&!terminal(record),needsWitnessRepair:needsWitness.get(outpoint)??false}:undefined;};
+ const running=()=>!!job;
+ const get=async(outpoint:string)=>{const record=(await load())[outpoint];return record?{...record,running:running()&&!terminal(record),needsWitnessRepair:needsWitness.get(outpoint)??false}:undefined;};
  const held=async(outpoint:string)=>!!(await load())[outpoint];
  const remember=(outpoint:string,quote:ExitQuote)=>{quotes.set(outpoint,{quote,at:Date.now()});};
  const prepareInner=async(outpoint:string,quote:ExitQuote)=>{
@@ -132,5 +133,5 @@ export function createLightningRecovery(o:{owner:string;pool:string;companion:Wa
   }catch(error){await releasePayout?.();await release();throw error;}
  };
  const pause=async()=>{controller?.abort();await job;};
- return {get,list:async()=>Object.values(await load()),held,remember,prepare,repair,start,pause,async dispose(){closed=true;await pause();await preparing?.catch(()=>{});}};
+ return {get,list:async()=>Object.values(await load()),held,remember,prepare,repair,start,pause,running,async dispose(){closed=true;await pause();await preparing?.catch(()=>{});}};
 }

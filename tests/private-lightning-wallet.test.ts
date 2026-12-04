@@ -392,14 +392,19 @@ test('resuming a mempool parent with a missing fee child relays the exact saved 
  }finally{await f.service[Symbol.asyncDispose]();}
 });
 
-test('pausing during a status read prevents the SDK from broadcasting afterwards and retains the package',async t=>{
+test('a running recovery can be paused during a status read without broadcasting or losing its package',async t=>{
  const f=await fundedRecoveryFixture();let entered!:()=>void,release!:()=>void;
  const reading=new Promise<void>(r=>{entered=r;}),barrier=new Promise<void>(r=>{release=r;});
  try{
+   assert.equal(typeof f.service.recoveryRunning,'function');
+   assert.equal(f.service.recoveryRunning(),false);
   const prepared=await f.service.prepareRecovery(f.outpoint,await f.service.quoteRecovery(f.outpoint)),saved=prepared.package;
+   assert.equal(f.service.recoveryRunning(),false);
   t.mock.method(f.base.onchainProvider,'getTxStatus',async()=>{entered();await barrier;throw new Error('missing');});
   await f.service.startRecovery(f.outpoint);await reading;
+   assert.equal(f.service.recoveryRunning(),true);
   const paused=f.service.pauseRecovery();release();await paused;
+   assert.equal(f.service.recoveryRunning(),false);
   assert.deepEqual(f.sent,[]);assert.equal((await f.service.getRecovery(f.outpoint))!.state,'paused');assert.deepEqual((await f.service.getRecovery(f.outpoint))!.package,saved);
  }finally{release?.();await f.service[Symbol.asyncDispose]();}
 });
