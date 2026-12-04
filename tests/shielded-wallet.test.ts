@@ -1253,7 +1253,7 @@ test('a joined payment holds both inputs against a queued payment and records on
   const first=await wallet.pay(recipient.address,800n),built=await started.promise;
   assert.equal(wallet.inFlight.size,2);assert.deepEqual(new Set(built.witness.slot.nullifiers),wallet.inFlight);
   assert.equal(wallet.maxPrivatePayment(),0n);assert.equal(wallet.canWithdraw(330n),false);
-  const second=await wallet.pay(recipient.address,300n);await assert.rejects(second.settled(),/No three notes/);
+  const second=await wallet.pay(recipient.address,300n);await assert.rejects(second.settled(),/notes are held by an earlier payment/);
   assert.equal(wallet.inFlight.size,2,'the rejected second action must not release the first action inputs');
   const stored=(await repository.getAccount(TOKEN))!,[firstNf,secondNf]=built.witness.slot.nullifiers;
   assert.deepEqual(Object.keys(stored.sent),[String(firstNf)]);assert.equal(wallet.sentOf(secondNf!),undefined);
@@ -1863,7 +1863,7 @@ test('withdrawal availability is total and respects asset and carrier reservatio
   assert.equal(wallet.canWithdraw(40n,{asset:TOKEN,sats:501n}),false);
   wallet.notes.inFlight.add(wallet.account.notes()[0]!.nullifier);
   assert.equal(wallet.canWithdraw(40n,{asset:TOKEN}),false);
-  const handle=await wallet.withdraw(POOL_ADDRESS,40n,{asset:TOKEN});await assert.rejects(handle.settled(),/BTC note/);
+  const handle=await wallet.withdraw(POOL_ADDRESS,40n,{asset:TOKEN});await assert.rejects(handle.settled(),/notes are held by an earlier payment/);
   assert.equal(handle.stepState().current,0);
  }finally{await wallet.dispose();}
 });
@@ -2411,6 +2411,168 @@ test('the shared native guards are not marked: once a payment exists their refus
   const stream=await refusal(()=>wallet.settle());
   assert.deepEqual([reserved,preparing,stream].map(e=>[e.message.split(' ').slice(0,4).join(' '),outcomeUnknown(e,true)]),[['A selected coin is',true],['A shield deposit coin',true],['Renewal and on-chain exits',true]]);
  }finally{await wallet.dispose();}
+});
+
+const refusedChoice=[
+ ['No three notes together cover this amount.',(w:ShieldedWallet)=>w.pay(recipient.address,1000n)],
+ ['No single note of this asset covers the amount.',(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,50n,{asset:TOKEN,sats:400n})],
+ ['No three notes together cover this amount.',(w:ShieldedWallet)=>w.mintLink(1000n)],
+] as const;
+
+test('a payment the account refuses while choosing its notes reads as not sent, in its own words',async()=>{
+ for(const [text,run] of refusedChoice){
+  const wallet=await open();let posts=0;
+  try{
+   const pool=await fundPrivate(wallet,[{amount:40n,asset:assetFieldOfId(TOKEN)},{amount:400n},{amount:500n}]);
+   wallet.api=(async(path:string,body?:unknown)=>{if(path==='/spends')posts++;return pool.api(path,body as never);}) as PoolApi;
+   let thrown:unknown;const seen=(e:unknown)=>{thrown=e;throw e;},pay=wallet.account.pay.bind(wallet.account),withdrawAsset=wallet.account.withdrawAsset.bind(wallet.account);
+   wallet.account.pay=(...args)=>pay(...args).catch(seen);wallet.account.withdrawAsset=(...args)=>withdrawAsset(...args).catch(seen);
+   const error=await failureOf(await run(wallet));
+   assert.deepEqual([error.message,outcomeUnknown(error,true),(error as {release?:unknown}).release,wallet.inFlight.size,posts],[text,false,true,0,0]);
+   assert.deepEqual(failedSend(error,true),{unknown:false,error:text},'the Send sheet says Not sent, with the account\'s own sentence');
+   assert.equal(error.cause,thrown,'the mark keeps the account\'s own error as its cause, so a code down its chain still counts');
+  }finally{await wallet.dispose();}
+ }
+});
+
+test('the mark reaches only the first choice: a failure before it, and a rebuild that fails after an attempt, keep their own verdict',async()=>{
+ for(const [text,run] of refusedChoice){
+  const before=await open();
+  try{
+   await fundPrivate(before,[{amount:40n,asset:assetFieldOfId(TOKEN)},{amount:400n},{amount:500n}]);(before as any).offline=true;
+   const error=await failureOf(await run(before));
+   assert.deepEqual([error.message,outcomeUnknown(error,true)],['The pool has not checked this wallet yet.',true],`what runs before the choice keeps today's verdict, instead of: ${text}`);
+  }finally{await before.dispose();}
+ }
+ for(const run of [(w:ShieldedWallet)=>w.pay(recipient.address,100n),(w:ShieldedWallet)=>w.mintLink(100n),(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,400n)]){
+  const wallet=await open(),refused=new Error('the rebuilt leg would not balance');let builds=0;
+  try{
+   const pool=await fundPrivate(wallet,[{amount:500n}]),spend=wallet.account.spend.bind(wallet.account);
+   wallet.account.spend=((...args:Parameters<typeof spend>)=>++builds===1?spend(...args):Promise.reject(refused)) as typeof wallet.account.spend;
+   wallet.api=(async(path:string,body?:unknown)=>path==='/spends'?(()=>{throw Object.assign(new Error('stale anchor'),{status:400,code:'stale-anchor'});})():pool.api(path,body as never)) as PoolApi;
+   const error=await failureOf(await run(wallet));
+   assert.deepEqual([error.message,builds,error.cause===refused,outcomeUnknown(error,true)],['the rebuilt leg would not balance',2,true,false],'submit wrapped the rebuild once, and the first choice\'s mark did not');
+  }finally{await wallet.dispose();}
+ }
+ const already=await open();
+ try{
+  const low=await failureOf(await already.withdraw(POOL_ADDRESS,100n));
+  assert.deepEqual([low.message,outcomeUnknown(low,true),(low.cause as {release?:unknown}).release],['Withdraw at least 330 sats.',false,undefined],'the flow\'s own released refusal passes through, its plain cause not wrapped twice');
+ }finally{await already.dispose();}
+});
+
+const HELD_TEXT='Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.';
+const causes=(error:unknown)=>{const out:string[]=[];for(let e=error,n=0;e instanceof Error&&n<16;e=e.cause,n++)out.push(e.message);return out;};
+const heldCases=[
+ ['a payment',[{amount:200n},{amount:200n},{amount:200n}],(w:ShieldedWallet)=>w.pay(recipient.address,500n),'No three notes together cover this amount.'],
+ ['a claim link',[{amount:200n},{amount:200n},{amount:200n}],(w:ShieldedWallet)=>w.mintLink(500n),'No three notes together cover this amount.'],
+ ['a withdrawal',[{amount:500n}],(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,400n),'No single note covers this amount.'],
+ ['an asset withdrawal',[{amount:40n,asset:assetFieldOfId(TOKEN)},{amount:500n}],(w:ShieldedWallet)=>w.withdraw(POOL_ADDRESS,40n,{asset:TOKEN}),'Withdrawing an asset needs a BTC note of at least 330 sats for its carrier.'],
+] as const;
+
+test('a refusal only held notes cause says the notes are held, and keeps the account\'s own refusal as its cause',async()=>{
+ const seen:unknown[]=[];
+ for(const [label,notes,run,refusal] of heldCases){
+  const wallet=await open();let posts=0;
+  try{
+   const pool=await fundPrivate(wallet,[...notes]);
+   wallet.api=(async(path:string,body?:unknown)=>{if(path==='/spends')posts++;return pool.api(path,body as never);}) as PoolApi;
+   wallet.notes.inFlight.add(wallet.account.notes()[0]!.nullifier);
+   const before=new Set(wallet.inFlight),error=await failureOf(await run(wallet));
+   seen.push([label,error.message,(error as {release?:unknown}).release,outcomeUnknown(error,true),failedSend(error,true),causes(error).includes(refusal),posts,[...wallet.inFlight].join()===[...before].join()]);
+  }finally{await wallet.dispose();}
+ }
+ assert.deepEqual(seen,heldCases.map(([label])=>[label,HELD_TEXT,true,false,{unknown:false,error:HELD_TEXT},true,0,true]));
+});
+
+test('a hold the journal alone reports still reads as held, through the getter the choice calls',async()=>{
+ const wallet=await open();
+ try{
+  await fundPrivate(wallet,[{amount:500n}]);
+  const held=new Set([wallet.account.notes()[0]!.nullifier]);(wallet as any).pendingNullifiers=()=>held;
+  const error=await failureOf(await wallet.withdraw(POOL_ADDRESS,400n));
+  assert.deepEqual([error.message,wallet.notes.inFlight.size,causes(error).includes('No single note covers this amount.')],[HELD_TEXT,0,true]);
+ }finally{await wallet.dispose();}
+});
+
+test('a refusal only freeing both holds would fix still says the notes are held',async()=>{
+ const wallet=await open();
+ try{
+  await fundPrivate(wallet,[{amount:200n},{amount:200n},{amount:200n}]);
+  for(const note of wallet.account.notes().slice(0,2))wallet.notes.inFlight.add(note.nullifier);
+  const error=await failureOf(await wallet.pay(recipient.address,500n));
+  assert.deepEqual([error.message,wallet.notes.inFlight.size,causes(error).includes('No three notes together cover this amount.')],[HELD_TEXT,2,true]);
+ }finally{await wallet.dispose();}
+});
+
+test('a hold released while the choice runs still reads as held',async()=>{
+ const wallet=await open();
+ try{
+  await fundPrivate(wallet,[{amount:300n},{amount:300n}]);
+  const note=wallet.account.notes()[0]!.nullifier;wallet.notes.inFlight.add(note);
+  const account=wallet.account,real=account.pay.bind(account);let calls=0;
+  account.pay=((...args:Parameters<typeof real>)=>++calls>1?real(...args):real(...args).catch((error:unknown)=>{wallet.notes.inFlight.delete(note);throw error;})) as typeof account.pay;
+  const error=await failureOf(await wallet.pay(recipient.address,500n));
+  assert.deepEqual([error.message,calls],[HELD_TEXT,2]);
+ }finally{await wallet.dispose();}
+});
+
+test('two payments started together never choose one note, and the second says the note is held',async()=>{
+ const wallet=await open(),proof=deferred<void>(),reached=deferred<void>();
+ let proofs=0,posts=0;
+ // Only the first proof waits: a second choice of the same note must then reach the pool and be counted, not block on this gate.
+ wallet.prover={prove:async()=>{if(++proofs===1){reached.resolve();await proof.promise;}return {pi_a:[],pi_b:[],pi_c:[]};}};
+ try{
+  const pool=await fundPrivate(wallet,[{amount:500n}]);
+  wallet.api=(async(path:string,body?:unknown)=>{if(path==='/spends'){posts++;throw new Error('a second copy reached the pool');}return pool.api(path,body as never);}) as PoolApi;
+  (wallet as any).pendingNullifiers=()=>new Set<bigint>();
+  const first=wallet.pay(recipient.address,400n),second=wallet.pay(recipient.address,400n);
+  const [,handle]=await Promise.all([first,second]);await reached.promise;
+  const error=await failureOf(handle);
+  assert.deepEqual([error.message,posts,wallet.notes.inFlight.size],[HELD_TEXT,0,1],'the first holds the only note; the second is told so and never posts');
+ }finally{proof.resolve();await wallet.dispose();}
+});
+
+test('a shortfall that holds would not fix keeps the account\'s own sentence, and runs the choice once when nothing is held',async()=>{
+ for(const [label,held,expected,builds] of [['held but still short',true,'No three notes together cover this amount.',2],['nothing held',false,'No three notes together cover this amount.',1]] as const){
+  const wallet=await open();let runs=0;
+  try{
+   await fundPrivate(wallet,[{amount:300n},{amount:300n},{amount:300n},{amount:300n}]);
+   const pay=wallet.account.pay.bind(wallet.account);
+   wallet.account.pay=((...args:Parameters<typeof pay>)=>{runs++;return pay(...args);}) as typeof wallet.account.pay;
+   if(held)wallet.notes.inFlight.add(wallet.account.notes()[0]!.nullifier);
+   const error=await failureOf(await wallet.pay(recipient.address,1000n));
+   assert.deepEqual([error.message,runs,(error as {release?:unknown}).release],[expected,builds,true],label);
+  }finally{await wallet.dispose();}
+ }
+});
+
+test('a refusal whose cause says the outcome is open stays open, and is never re-run',async()=>{
+ const wallet=await open(),open_=new Error('lost',{cause:Object.assign(new Error('no answer'),{release:false})});let runs=0;
+ try{
+  await fundPrivate(wallet,[{amount:500n},{amount:500n}]);
+  wallet.account.pay=(()=>{runs++;return Promise.reject(open_);}) as typeof wallet.account.pay;
+  wallet.notes.inFlight.add(wallet.account.notes()[0]!.nullifier);
+  const error=await failureOf(await wallet.pay(recipient.address,400n));
+  assert.deepEqual([error.message,outcomeUnknown(error,true),runs],['lost',true,1]);
+ }finally{await wallet.dispose();}
+});
+
+test('the withdrawal\'s own build is marked whatever it says, and a synchronous refusal of the choice is marked too',async()=>{
+ const built=await open();
+ try{
+  await fundPrivate(built,[{amount:500n}]);
+  built.account.spend=(()=>Promise.reject(new Error('the prover said no'))) as typeof built.account.spend;
+  const error=await failureOf(await built.withdraw(POOL_ADDRESS,400n));
+  assert.deepEqual([error.message,(error as {release?:unknown}).release],['the prover said no',true]);
+ }finally{await built.dispose();}
+ const sync=await open();
+ try{
+  await fundPrivate(sync,[{amount:500n}]);
+  sync.prover={...prover,joinReady:()=>{throw new Error('join flag unreadable');}};
+  const error=await failureOf(await sync.pay(recipient.address,400n));
+  assert.deepEqual([error.message,(error as {release?:unknown}).release],['join flag unreadable',true]);
+ }finally{await sync.dispose();}
 });
 
 test('renew says it started only right before it settles, and passes every error through as it came',async t=>{
