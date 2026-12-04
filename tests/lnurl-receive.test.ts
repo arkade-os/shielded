@@ -4,6 +4,7 @@ import {setImmediate as flush} from 'node:timers/promises';
 import {MnemonicIdentity,SingleKey,type CreateContractParams,type Wallet} from '@arkade-os/sdk';
 import {bech32m,hex} from '@scure/base';
 import {CHECK_EVERY_MS,HD_REFUSED,METHODS_NOT_WITHDRAWN,METHODS_REFUSED,RECOVERY_GAP,ROTATE_AFTER_MS,SEALED_RECOVERY,createLnurlReceive,privateReceiveNotice,receiveBranch,receiveDestination,type LnurlPayout} from '../src/shielded/lnurl-receive.ts';
+import {deferred} from './fixtures/deferred.ts';
 
 const mnemonic='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const hdIdentity=MnemonicIdentity.fromMnemonic(mnemonic,{isMainnet:false});
@@ -112,6 +113,110 @@ test('an old activation does not suppress the initial maintenance check',async()
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.bound().length,2);assert.equal(f.scans(),1);
  }finally{await f.service.dispose();}
+});
+
+test('listener health recovers only after a new listener is registered',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup(),manager=await f.config.companion.getContractManager();
+ const first=deferred<typeof manager>(),second=deferred<typeof manager>();
+ let registration=0;
+ t.mock.method(f.config.companion,'getContractManager',()=>++registration===1?first.promise:second.promise);
+ const failures:unknown[]=[],failedSources:string[]=[],ready:string[]=[];
+ f.service.start((error,source)=>{failures.push(error);failedSources.push(source);},source=>ready.push(source));
+ try{
+  const failure=new Error('Listener could not start');
+  first.reject(failure);await flush();
+  assert.deepEqual(failures,[failure]);
+  t.mock.timers.tick(CHECK_EVERY_MS);await flush();
+  assert.equal(ready.includes('listener'),false);
+  second.resolve(manager);await flush();
+  assert.deepEqual(ready.filter(source=>source==='listener'),['listener']);
+  assert.deepEqual(failedSources,['listener']);
+  assert.equal(f.listeners.size,1);
+  t.mock.timers.tick(CHECK_EVERY_MS);await flush();
+  assert.equal(registration,2);
+ }finally{await f.service.dispose();}
+});
+
+test('maintenance keeps one listener registration while the manager is pending',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup(),manager=await f.config.companion.getContractManager(),pending=deferred<typeof manager>();
+ const register=t.mock.method(f.config.companion,'getContractManager',()=>pending.promise);
+ f.service.start();
+ try{
+  t.mock.timers.tick(CHECK_EVERY_MS);
+  pending.resolve(manager);await flush();
+  assert.equal(register.mock.callCount(),1);
+  assert.equal(f.listeners.size,1);
+ }finally{await f.service.dispose();}
+});
+
+for(const outcome of ['resolves','rejects'] as const)test(`disposal suppresses listener callbacks when registration ${outcome}`,async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup(),manager=await f.config.companion.getContractManager(),retry=deferred<typeof manager>();
+ const first=new Error('Listener could not start');
+ let attempts=0;
+ t.mock.method(f.config.companion,'getContractManager',()=>++attempts===1?Promise.reject(first):retry.promise);
+ const errors:unknown[]=[],ready:string[]=[];
+ f.service.start((error,source)=>{if(source==='listener')errors.push(error);},source=>ready.push(source));
+ try{
+  await flush();
+  t.mock.timers.tick(CHECK_EVERY_MS);await flush();
+  assert.equal(attempts,2);
+  if(outcome==='resolves'){
+   // Close after the manager's promise fulfills and before the registration handler runs.
+   const closed=retry.promise.then(()=>f.service.dispose());
+   retry.resolve(manager);await closed;
+  }else{
+   await assert.rejects(f.service.dispose(),/Wallet data is still finishing/);
+   retry.reject(new Error('Listener retry failed'));
+  }
+  await flush();
+  assert.equal(f.listeners.size,0);
+  assert.equal(ready.includes('listener'),false);
+  assert.deepEqual(errors,[first]);
+ }finally{retry.resolve(manager);await f.service.dispose();}
+});
+
+test('poll health recovers only after a successful later poll',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup();await f.service.ensureUnified();f.tick(CHECK_EVERY_MS);
+ const first=deferred<Response>(),second=deferred<Response>();
+ let binds=0;f.reply(()=>++binds===1?first.promise:second.promise);
+ const failures:unknown[]=[],failedSources:string[]=[],ready:string[]=[];
+ f.service.start((error,source)=>{failures.push(error);failedSources.push(source);},source=>ready.push(source));
+ try{
+  first.resolve(json({error:'Poll was unavailable'},503));await flush();
+  assert.deepEqual(failures.map(error=>(error as Error).message),['Poll was unavailable']);
+  t.mock.timers.tick(CHECK_EVERY_MS);await flush();
+  assert.equal(ready.includes('poll'),false);
+  second.resolve(json({ok:true}));await flush();
+  assert.deepEqual(ready.filter(source=>source==='poll'),['poll']);
+  assert.deepEqual(failedSources,['poll']);
+ }finally{await f.service.dispose();}
+});
+
+for(const outcome of ['resolves','rejects'] as const)test(`disposal suppresses poll callbacks when the final read ${outcome}`,async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup();await f.service.ensureUnified();
+ const reading=deferred<void>(),decoded=deferred<void>();
+ const service=createLnurlReceive({...f.config,fetch:async(url,init)=>{
+  const response=await f.config.fetch(url,init);
+  if(url.endsWith('/lnurl/address')&&!init?.method){
+   const read=response.json.bind(response);
+   response.json=async()=>{const body:unknown=await read();reading.resolve();await decoded.promise;return body;};
+  }
+  return response;
+ }});
+ const reports:string[]=[];
+ service.start((_error,source)=>{if(source==='poll')reports.push('failed');},source=>{if(source==='poll')reports.push('ready');});
+ try{
+  await reading.promise;
+  const closed=service.dispose();
+  if(outcome==='resolves')decoded.resolve();else decoded.reject(new Error('Listing could not be read'));
+  await closed;await flush();
+  assert.deepEqual(reports,[]);
+ }finally{decoded.resolve();await service.dispose();}
 });
 
 test('failed activation still receives the initial background maintenance retry',async()=>{

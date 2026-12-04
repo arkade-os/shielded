@@ -140,7 +140,7 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-unified-receiver-stalled','Unified address unavailable','Restart private receive','Private receive did not finish starting. Use Restart private receive.'],
  ['receive-unified-saved-receiver-stalled','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Restart private receive','Private receive stopped making progress. Use Restart private receive.'],
  ['receive-unified-receiver-stalled-invalid-amount','Enter a valid amount to show your payment QR.','Restart private receive','Private receive stopped making progress. Use Restart private receive.'],
- ['receive-unified-startup-failed','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Lightning couldn’t start.','Try again','DetailsLightning could not start: Failed to fetch'],
+ ['receive-unified-startup-failed','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Lightning couldn’t start.','Try again','DetailsFailed to fetch'],
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
  ['receive-arkade-details','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','1,269 sats expired. Renew brings them back.','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
@@ -156,7 +156,7 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-loading','Preparing your shielded address…'],
  ['receive-invoice-paid-outcome','Paid. Receiving the sats…'],
  ['receive-invoice-swap-failed','The swap failed.'],
- ['receive-invoice-startup-failed','No invoice to show.','Lightning couldn’t start.','Try again','DetailsLightning could not start: Failed to fetch'],
+ ['receive-invoice-startup-failed','No invoice to show.','Lightning couldn’t start.','Try again','DetailsFailed to fetch'],
  ['reach-invoice-retrying','Checking invoice limits…','Exact amount'],
  ['reach-claim-reading','Reading the link…'],
  ['send-limit-up-to','Up to 184,250 sats available privately.'],
@@ -242,10 +242,10 @@ for(const [id,code,description] of [
  ['receive-unified-startup-failed',/<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/,true],
  ['receive-invoice-startup-failed',/<div class="receive-empty" role="status">.*?<span>No invoice to show\.<\/span><\/div>/,false],
 ] as const){
- test(`${id} shows the startup alert and reload action`,()=>{
+ test(`${id} shows the startup alert, reload action and cause in Details`,()=>{
   const html=renderState(id);
   assert.match(html,code);
-  assert.match(html,/<section class="stock-warning" role="alert"><span>Lightning couldn’t start\.<\/span><p><button type="button" class="stock-ghost stock-mini">Try again<\/button><\/p><details><summary>Details<\/summary>Lightning could not start: Failed to fetch<\/details><\/section>/);
+  assert.match(html,/<section class="stock-warning" role="alert"><span>Lightning couldn’t start\.<\/span><p><button type="button" class="stock-ghost stock-mini">Try again<\/button><\/p><details><summary>Details<\/summary>Failed to fetch<\/details><\/section>/);
   assert.doesNotMatch(html,/Restart private receive|Lightning is still starting…/);
   assert.equal(/class="receive-description"/.test(html),description);
  });

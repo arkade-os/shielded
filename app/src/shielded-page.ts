@@ -218,7 +218,7 @@ export async function startPageLightning<C extends {dispose():Promise<void>},S e
    }
   }
  }catch(error){
-  if(!o.signal.aborted&&o.active())o.report(new Error(`Lightning could not start: ${errorText(error)}`));
+  if(!o.signal.aborted&&o.active())o.report(new Error(errorText(error)||'The action failed.'));
   if(o.signal.aborted&&!companion)void o.pairing.then(value=>value.dispose(),()=>{}).catch(()=>{});
   if(o.signal.aborted&&!lnurl)void pendingLnurl?.then(value=>value.dispose(),()=>{}).catch(()=>{});
  }

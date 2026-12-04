@@ -7,6 +7,7 @@ import {marketOf,resolveRoute} from '@arkade-os/swap/advanced';
 import {base64,bech32,hex} from '@scure/base';
 import {rollupWitness} from '../src/rollup/covenant.ts';
 import {batchWitnessOutput,witnessOutput} from './fixtures/batch-witness.ts';
+import {deferred} from './fixtures/deferred.ts';
 import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitFor,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue,type SendKind} from '../app/src/rollup-client.ts';
 import {HELD_NOTES,UNCHECKED_NOTES,batchStatements,bornAtFor,checkSigningRequest,depositFeeFor,pickNote,planFeeOf,poolApiOf,rollupApi,shieldableWithFee,shieldPlan,waitForSpend,type ArkCoin,type ShieldPlan,type SpendStatus} from '../src/shielded/pool.ts';
 import type {OwnedNote} from '../packages/protocol/src/rollup/account.ts';
@@ -16,6 +17,7 @@ import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {Soundbar,soundbarItem} from '../app/src/wallet-soundbar.tsx';
 import {WalletExpiryNotice,WalletExpiryReceive} from '../app/src/wallet-expiry.tsx';
 import {SendLimit,invoiceSats} from '../app/src/SendLimit.tsx';
+import {readPrivateReceiveNotice,updateReceiveError,visibleReceiveError,type ReceiveError} from '../app/src/receive-diagnostics.ts';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {SHIELD_FLOOR_MS,ShieldedWallet,coinExpiry,shieldTitle} from '../src/shielded/wallet.ts';
@@ -269,13 +271,12 @@ test('ReceivePortal gets the description decided by the wallet invoice descripti
 });
 
 for(const [writer,line] of [
- ['receiver failure', "if(methodsFailure(error))setTick(t=>t+1);else setReceiverError(noSwapErrorText(error)??errorText(error));"],
+ ['receiver failure', "if(methodsFailure(error))setTick(t=>t+1);else setReceiveError(source,noSwapErrorText(error)??errorText(error));"],
  ['hidden watchdog', 'if(document.hidden){setReceiverError(`${message} Return to Shielded and restart private receive.`);return;}'],
  ['manual watchdog restart', 'if(!storage||!claimPrivateReceiveRestart(storage)){setReceiverError(`${message} Use Restart private receive.`);return;}'],
  ['automatic watchdog restart', 'setReceiverError(`${message} Restarting private receive automatically once.`);'],
  ['deferred watchdog restart', "setUnifiedStage('Private receive stalled');\n      setReceiverError(`${message} Use Restart private receive.`);"],
  ['activation retry', 'setReceiverError(`${errorText(error)} Retrying privately…`);'],
- ['private receive read', 'error=>{if(!stop&&receiveCurrent(service))setReceiverError(errorText(error));}'],
 ] as const){
  test(`the ${writer} writes the receiver error`,()=>{
   assert.ok(walletPage().includes(line),line);
@@ -313,15 +314,79 @@ test('Lightning runtime reports write only the notice and retain whether the ses
  assert.ok(/createPrivateLightning\(\{[^\r\n]*,onError:reportLightningNotice,/.test(wallet),'the Lightning service receives the runtime callback');
 });
 
-test('publishing a receiver clears only its own error',()=>{
- const showReceiver=walletPage().split('\n').find(line=>line.includes('const showReceiver='))??'';
- assert.ok(/setUnifiedStage\('Unified address ready'\);setReceiverError\(''\);/.test(showReceiver),'publishing the address clears its receiver error');
+test('publishing a receiver leaves maintenance and state-read errors intact',()=>{
+ const wallet=walletPage(),showReceiver=wallet.split('\n').find(line=>line.includes('const showReceiver='))??'';
+ assert.match(wallet,/const setReceiverError=\(message:string\)=>setReceiveError\('receiver',message\);/);
+ assert.match(showReceiver,/setUnifiedStage\('Unified address ready'\);setReceiverError\(''\);/);
  assert.doesNotMatch(showReceiver,/setLightning(?:StartError|Notice)\(/);
+});
+
+test('a private receive state read reports its own error and clears it on success',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/readPrivateReceiveNotice\(service,\(\)=>!stop&&receiveCurrent\(service\),setPrivateNotice,message=>setReceiveError\('state',message\)\)/);
+});
+
+test('receiver maintenance reports and clears the operation that finished',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/service\.start\(\(error,source\)=>\{\s*if\(current\(\)&&receiveCurrent\(service\)\)/);
+ assert.match(wallet,/source=>\{if\(current\(\)&&receiveCurrent\(service\)\)setReceiveError\(source,''\);\}\);/);
+});
+
+test('a maintenance methods failure clears that operation before refreshing the private notice',()=>{
+ assert.match(walletPage(),/service\.start\(\(error,source\)=>\{\s*if\(current\(\)&&receiveCurrent\(service\)\)\{\s*if\(methodsFailure\(error\)\)setReceiveError\(source,''\);\s*lnFail\(error,source\);/);
+});
+
+test('the receiver alert uses the shared error selector',()=>{
+ assert.match(walletPage(),/const receiverError=visibleReceiveError\(receiveErrors\);/);
+});
+
+test('publication, listener registration, and private receive state settle independently',async()=>{
+ let errors:ReceiveError[]=[],notice='';
+ const report=(source:ReceiveError['source'],message:string)=>{errors=updateReceiveError(errors,source,message);};
+ const saved=deferred<string>(),registered=deferred<void>();
+ const state={on:false,pending:false,refused:true,withdrawing:false,listed:null};
+ const firstRead=deferred<typeof state>(),nextRead=deferred<typeof state>();
+ const read=(promise:Promise<typeof state>)=>readPrivateReceiveNotice({privateReceiveState:()=>promise},()=>true,message=>{notice=message;},message=>report('state',message));
+ const publication=saved.promise.then(()=>report('receiver',''));
+ const registration=registered.promise.then(()=>report('listener',''));
+ const first=read(firstRead.promise);
+ report('receiver','Waiting for the saved address');
+ report('listener','Listener could not start');
+ firstRead.reject(new Error('Private receive state is unavailable'));await first;
+ const recovery=read(nextRead.promise);
+ assert.equal(visibleReceiveError(errors),'Private receive state is unavailable');
+ saved.resolve('saved@example.com');await publication;
+ assert.deepEqual(errors.map(error=>error.source),['listener','state']);
+ nextRead.resolve(state);await recovery;
+ assert.match(notice,/did not keep the private receive address/);
+ assert.equal(visibleReceiveError(errors),'Listener could not start');
+ report('poll','Listener could not start');
+ registered.resolve();await registration;
+ assert.deepEqual(errors,[{source:'poll',message:'Listener could not start'}]);
+ report('poll','');
+ assert.equal(visibleReceiveError(errors),'');
+});
+
+for(const outcome of ['resolved','rejected'] as const){
+ test(`an obsolete ${outcome} private receive read leaves the current notice and error intact`,async()=>{
+  const state={on:false,pending:false,refused:true,withdrawing:false,listed:null};
+  const result=deferred<typeof state>(),notices:string[]=[],reports:string[]=[];
+  const reading=readPrivateReceiveNotice({privateReceiveState:()=>result.promise},()=>false,message=>notices.push(message),message=>reports.push(message));
+  if(outcome==='resolved')result.resolve(state);else result.reject(new Error('Private receive state is unavailable'));
+  await reading;
+  assert.deepEqual(notices,[]);
+  assert.deepEqual(reports,[]);
+ });
+}
+
+test('clearing an absent receive error preserves the current array',()=>{
+ const errors:ReceiveError[]=[{source:'listener',message:'Listener could not start'}];
+ assert.strictEqual(updateReceiveError(errors,'poll',''),errors);
 });
 
 test('starting a wallet session clears all three Lightning states',()=>{
  const reset=walletPage().split('\n').find(line=>line.includes("unifiedAddressRef.current='';payoutWatchRevision.current=0;"))??'';
- assert.ok(/setUnifiedAddress\(''\);setReceiverError\(''\);setLightningStartError\(''\);setLightningNotice\(undefined\);/.test(reset),'the address and all three Lightning states reset together');
+ assert.ok(/setUnifiedAddress\(''\);setReceiveErrors\(\[\]\);setLightningStartError\(''\);setLightningNotice\(undefined\);/.test(reset),'the address and all three Lightning states reset together');
 });
 
 test('Receive gets the helper decisions for both code areas and all error controls',()=>{
