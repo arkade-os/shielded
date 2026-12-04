@@ -1160,6 +1160,21 @@ test('wallet coin expiry excludes payouts and each application reservation',asyn
  }finally{await wallet.dispose();}
 });
 
+test('wallet coin expiry leaves the summary empty while its reservation journal cannot be read',async()=>{
+ const wallet=await open(),now=1_000_000;
+ const coins=[{...coin('aa'.repeat(32),1000),expiresAt:now+1}];
+ let unavailable=true;
+ try{
+  (wallet as any).pendingOutpoints=()=>{
+   if(unavailable)throw new Error('The payment journal cannot be read.');
+   return new Set();
+  };
+  assert.deepEqual(wallet.coinExpiry(coins,now),{expiring:0,pastExpiry:0,swept:0});
+  unavailable=false;
+  assert.deepEqual(wallet.coinExpiry(coins,now),{expiring:1000,pastExpiry:0,swept:0,soonestExpiry:now+1});
+ }finally{await wallet.dispose();}
+});
+
 test('overlapping native operations block shielding across coin lookup and keep the guard until both finish',async t=>{
  const wallet=await open(),input=coin(),lookup=deferred<ReturnType<typeof coin>[]>(),sent=deferred<string>(),settled=deferred<string>();
  readyDeposit(wallet);wallet.prover={prove:async()=>{throw new Error('unexpected shield');}};

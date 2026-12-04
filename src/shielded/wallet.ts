@@ -571,7 +571,8 @@ export class ShieldedWallet extends Wallet {
   return (await this.getSpendableVtxos()).map(v=>({txid:v.txid,vout:v.vout,value:v.value,swept:!!v.isSwept,...(v.expiresAt instanceof Date?{expiresAt:v.expiresAt.getTime()}:{}),...(v.assets?.length?{assets:v.assets.map(a=>({assetId:a.assetId,amount:BigInt(a.amount)}))}:{})}));
  }
  coinExpiry(coins:readonly ArkCoin[],now=Date.now()){
-  const pending=this.pendingOutpoints?.();
+  let pending:ReadonlySet<string>|undefined;
+  try{pending=this.pendingOutpoints?.();}catch{return coinExpiry([],now);}
   return coinExpiry(coins,now,coin=>this.isPoolPayout(coin)||this.reserved(coin,pending));
  }
  isPoolPayout(coin:{txid:string}){return this.account.txids.has(coin.txid);}
