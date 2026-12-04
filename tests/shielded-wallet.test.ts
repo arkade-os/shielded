@@ -1442,14 +1442,23 @@ test('a landed claim whose id a restarted pool no longer knows reads included on
  try{
   await pool.fund(alice,[{amount:500n}]);await (await alice.mintLink(100n)).settled();const [link]=alice.links();
   clearTimeout((bob as any).timer);opened(bob,OPENING);
+  let polled=false;
   bob.api=(async(path:string,body?:{id:string})=>{
    if(path==='/spends'){const answer=await pool.api(path,body);await pool.api(`/spends/${body!.id}`);return answer;}
-   if(path.startsWith('/spends/'))throw Object.assign(new Error('Unknown spend; it may have expired or the server restarted.'),{status:404,instance:RESTARTED});
+   if(path.startsWith('/spends/')){
+    polled=true;
+    throw Object.assign(new Error('Unknown spend; it may have expired or the server restarted.'),{status:404,instance:RESTARTED});
+   }
    return pool.api(path,body);
   }) as PoolApi;
   t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});t.mock.method(performance,'now',()=>Date.now());
-  const handle=await bob.claimLink(link!.token),done=settledOf(handle),began=Date.now();
-  for(let i=0;handle.status==='pending'&&Date.now()-began<NATIVE_GRACE_MS+60_000;i++){for(let j=0;j<8;j++)await setImmediate();t.mock.timers.tick(1000);}
+  const handle=await bob.claimLink(link!.token),done=settledOf(handle),deadline=realNow()+30_000;
+  while(!polled&&handle.status==='pending'&&realNow()<deadline)await setImmediate();
+  if(polled){
+   await setImmediate();
+   t.mock.timers.tick(NATIVE_GRACE_MS+1);
+  }
+  while(handle.status==='pending'&&realNow()<deadline)await setImmediate();
   await flush();
   assert.deepEqual([handle.status==='pending'?'pending':await done,bob.shieldedBalance()],[undefined,100n],'the claim landed, and the account shows its own statement');
  }finally{t.mock.timers.reset();await alice.dispose();await bob.dispose();}
