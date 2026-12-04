@@ -271,8 +271,10 @@ test('Sats with an asset keeps what was typed, may stay empty for the dust defau
  assert.ok(wallet.includes('{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'));assert.doesNotMatch(wallet,/Number\(carrier\|\|DUST\)/);
  assert.match(wallet,/name="with-sats"[^>]*aria-invalid=\{!!carrierError\|\|undefined\} aria-describedby=\{carrierError\?'stock-with-sats-error':undefined\}/);
  assert.ok(wallet.includes('{carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}'));
- assert.match(wallet,/if\(!wallet\|\|tab!=='send'[^\n]*\|\|!!carrierError\|\|/,'no quote');
- assert.match(wallet,/<button className="stock-primary" disabled=\{[^}]*\|\|!!carrierError\}/,'no button');
+ assert.match(wallet,/const quoteBlocked=[^\n]*\|\|!!carrierError\|\|/,'an invalid carrier amount blocks review');
+ assert.match(wallet,/const getQuote=\(\)=>\{\s*const funds=fundsRef\.current;if\([^\n]*\|\|quoteBlocked\(busyRef\.current\)\|\|[^\n]*\)return;/,'a blocked quote exits before loading');
+ assert.match(wallet,/const reviewDisabled=quoteBlocked\(busy\|\|busyRef\.current\)\|\|/,'Review shares the carrier guard');
+ assert.match(wallet,/<button className="stock-primary" disabled=\{reviewDisabled\|\|sendLimit\?\.reviewable===false\}[^\n]*:'Review'\}<\/button>/,'Review is disabled while blocked');
 });
 
 test('an invoice that carries its own amount is neither blocked nor flagged by leftover text in the amount field',()=>{
