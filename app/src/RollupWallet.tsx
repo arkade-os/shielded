@@ -514,12 +514,12 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
       }
      };
      void activate();
-    service.start((error,source)=>{
-     if(current()&&receiveCurrent(service)){
-      if(methodsFailure(error))setReceiveError(source,'');
-      lnFail(error,source);
-     }
-    },source=>{if(current()&&receiveCurrent(service))setReceiveError(source,'');});
+     service.start((error,source)=>{
+      if(current()&&receiveCurrent(service)){
+       if(methodsFailure(error))setReceiveError(source,'');
+       lnFail(error,source);
+      }
+     },source=>{if(current()&&receiveCurrent(service))setReceiveError(source,'');});
     };
    if(pairing){
    startupWatchdog.arm();
