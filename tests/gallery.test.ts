@@ -142,7 +142,7 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-loading','Preparing your shielded address…'],
  ['receive-invoice-paid-outcome','Paid. Receiving the sats…'],
  ['receive-invoice-swap-failed','The swap failed.'],
- ['reach-invoice-retrying','Checking invoice limits…'],
+ ['reach-invoice-retrying','Checking invoice limits…','Exact amount'],
  ['reach-claim-reading','Reading the link…'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
