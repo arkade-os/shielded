@@ -90,15 +90,18 @@ export const sendKind=(raw:string,asset=false):SendKind=>{
 };
 const ONE_NOTE={invoice:'Lightning pays from one note, fee included.',bitcoin:'A Bitcoin payment leaves the pool from one note, fee included.',arkade:'An Arkade payment leaves the pool from one note.'};
 /** The Send form's limit line for one destination class, whether Review may ask for a quote, and whether Merge would make room. */
-export function sendLimitFor({kind,amount,free,all,unchecked,privateBrowser,unit,decimals=0}:{kind:SendKind;amount?:bigint;free:NoteView;all:NoteView;unchecked:boolean;privateBrowser:boolean;unit:string;decimals?:number}){
+export function sendLimitFor({kind,amount,free,all,unchecked,privateBrowser,lightning,unit,decimals=0}:{kind:SendKind;amount?:bigint;free:NoteView;all:NoteView;unchecked:boolean;privateBrowser:boolean;lightning:boolean;unit:string;decimals?:number}){
  if(kind==='bitcoin'&&privateBrowser)return {line:'Private networking does not carry Bitcoin payments yet.',reviewable:true,combine:false};
- if(unchecked)return {line:UNCHECKED_NOTES,reviewable:kind!=='private',combine:false};
+ if(kind==='invoice'&&!lightning)return {line:'This server does not carry Lightning payments over private networking yet.',reviewable:false,combine:false};
+ // Every Lightning rail, invoice or address, is pool-funded; only these two can fall back to unshielded coins.
+ const coins=kind==='bitcoin'||kind==='arkade';
+ if(unchecked)return {line:UNCHECKED_NOTES,reviewable:coins,combine:false};
  const one=kind==='invoice'||kind==='bitcoin'||kind==='arkade'?kind:undefined,capped=noteCapped(free.topThree,free.total,free.count);
  const line=one?`${ONE_NOTE[one]} Your largest note holds ${formatAssetAmount(free.largest,decimals)} ${one==='arkade'?unit:'sats'}.`:sendLimitLine(free.topThree,unit,capped,decimals);
  if(amount===undefined)return {line,reviewable:true,combine:!one&&capped};
  if(kind==='other'||amount<=(one?free.largest:free.topThree))return {line,reviewable:true,combine:false};
- if(amount<=(one?all.largest:all.topThree))return {line:HELD_NOTES,reviewable:!!one,combine:false};
- return {line,reviewable:!!one,combine:amount<=free.total};
+ if(amount<=(one?all.largest:all.topThree))return {line:HELD_NOTES,reviewable:coins,combine:false};
+ return {line,reviewable:coins,combine:amount<=free.total};
 }
 const charges=(fee:DepositFeeSchedule|undefined):fee is DepositFeeSchedule=>!!(fee&&(fee.fixedSats||fee.bps));
 const feeTerms=({fixedSats,bps}:DepositFeeSchedule)=>{

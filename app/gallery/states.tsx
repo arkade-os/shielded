@@ -164,7 +164,7 @@ const clearView=(walletBusy:boolean)=><><p className="stock-blocked"><strong>{T.
 const FEE={fixedSats:200,bps:50};
 const send=(child:ReactNode)=><Wallet tab="send" sheet>{child}</Wallet>;
 const NOTES={count:5,largest:90_000n,topThree:184_250n,total:250_000n};
-const limit=(o:Partial<Parameters<typeof sendLimitFor>[0]>={})=><SendLimit limit={sendLimitFor({kind:'private',free:NOTES,all:NOTES,unchecked:false,privateBrowser:false,unit:'sats',...o})} onCombine={noop}/>;
+const limit=(o:Partial<Parameters<typeof sendLimitFor>[0]>={})=><SendLimit limit={sendLimitFor({kind:'private',free:NOTES,all:NOTES,unchecked:false,privateBrowser:false,lightning:true,unit:'sats',...o})} onCombine={noop}/>;
 const limitForm=(typed:string,o:Partial<Parameters<typeof sendLimitFor>[0]>={})=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue={typed}/></label></div>{limit({amount:typed?BigInt(typed):undefined,...o})}</form>);
 const lightning=(memo:string)=>paymentReview({railId:'lightning',amount:2100,fee:23,total:2123,meta:{expiresAt:AT/1000}},{to:invoiceWith(memo)});
 const privateReview=paymentReview({railId:'shielded',amount:25000,fee:0,total:25000},{to:SHIELDED});

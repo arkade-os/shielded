@@ -209,32 +209,35 @@ test('the send limit formats asset decimals',()=>{
  assert.equal(sendLimitLine(1_250_000n,'units',false),'Up to 1,250,000 units available privately.');
 });
 
-test('the send limit names the route\'s own limit, blocks Review only on the private route, and offers Merge only where merging two notes makes room',()=>{
+test('the send limit names the route\'s own limit, blocks Review where only pool notes can pay, and offers Merge only where merging two notes makes room',()=>{
  const free={count:4,largest:400n,topThree:900n,total:1000n},held={count:5,largest:500n,topThree:1200n,total:1500n},few={count:2,largest:300n,topThree:500n,total:500n};
- const limit=(kind:SendKind,amount?:bigint,o:Partial<Parameters<typeof sendLimitFor>[0]>={})=>{const {line,reviewable,combine}=sendLimitFor({kind,amount,free,all:free,unchecked:false,privateBrowser:false,unit:'sats',...o});return [line,reviewable,combine];};
- const capped='You can send up to 900 sats privately in one payment.',lightning='Lightning pays from one note, fee included. Your largest note holds 400 sats.',upTo='Up to 500 sats available privately.';
+ const limit=(kind:SendKind,amount?:bigint,o:Partial<Parameters<typeof sendLimitFor>[0]>={})=>{const {line,reviewable,combine}=sendLimitFor({kind,amount,free,all:free,unchecked:false,privateBrowser:false,lightning:true,unit:'sats',...o});return [line,reviewable,combine];};
+ const capped='You can send up to 900 sats privately in one payment.',lightning='Lightning pays from one note, fee included. Your largest note holds 400 sats.',upTo='Up to 500 sats available privately.',off='This server does not carry Lightning payments over private networking yet.';
  assert.deepEqual([undefined,900n,901n,1000n,1001n].map(amount=>limit('private',amount)),[[capped,true,true],[capped,true,false],[capped,false,true],[capped,false,true],[capped,false,false]]);
  assert.deepEqual([901n,1200n,1201n].map(amount=>limit('private',amount,{all:held})),[[HELD_NOTES,false,false],[HELD_NOTES,false,false],[capped,false,false]]);
  assert.deepEqual([undefined,501n].map(amount=>limit('private',amount,{free:few,all:few})),[[upTo,true,false],[upTo,false,false]]);
- assert.deepEqual([undefined,400n,401n,1000n,1001n].map(amount=>limit('invoice',amount)),[[lightning,true,false],[lightning,true,false],[lightning,true,true],[lightning,true,true],[lightning,true,false]]);
- assert.deepEqual([401n,500n,501n].map(amount=>limit('invoice',amount,{all:held})),[[HELD_NOTES,true,false],[HELD_NOTES,true,false],[lightning,true,true]]);
- assert.deepEqual(limit('bitcoin',401n),['A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 400 sats.',true,true]);
+ assert.deepEqual([undefined,400n,401n,1000n,1001n].map(amount=>limit('invoice',amount)),[[lightning,true,false],[lightning,true,false],[lightning,false,true],[lightning,false,true],[lightning,false,false]]);
+ assert.deepEqual([401n,500n,501n].map(amount=>limit('invoice',amount,{all:held})),[[HELD_NOTES,false,false],[HELD_NOTES,false,false],[lightning,false,true]]);
+ assert.deepEqual(limit('invoice',400n,{free:few,all:few}),['Lightning pays from one note, fee included. Your largest note holds 300 sats.',false,true],'two free notes are enough to merge');
+ assert.deepEqual((['bitcoin','arkade'] as const).map(kind=>limit(kind,401n)),[['A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 400 sats.',true,true],['An Arkade payment leaves the pool from one note. Your largest note holds 400 sats.',true,true]]);
  assert.deepEqual(limit('bitcoin',401n,{privateBrowser:true,unchecked:true}),['Private networking does not carry Bitcoin payments yet.',true,false]);
  assert.deepEqual(limit('arkade',undefined,{unit:'USDT',decimals:2}),['An Arkade payment leaves the pool from one note. Your largest note holds 4 USDT.',true,false]);
  assert.deepEqual([undefined,5000n].map(amount=>limit('other',amount)),[[capped,true,true],[capped,true,false]],'a Lightning address keeps today\'s line');
- assert.deepEqual((['private','invoice','other'] as const).map(kind=>limit(kind,100n,{unchecked:true})),[[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,true,false],[UNCHECKED_NOTES,true,false]]);
+ assert.deepEqual((['private','invoice','other','bitcoin','arkade'] as const).map(kind=>limit(kind,100n,{unchecked:true})),[[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,true,false],[UNCHECKED_NOTES,true,false]]);
+ assert.deepEqual([limit('invoice',100n,{lightning:false}),limit('invoice',100n,{lightning:false,unchecked:true}),limit('other',5000n,{lightning:false})],[[off,false,false],[off,false,false],[capped,true,false]]);
 });
 
 test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Merge keeps the amount',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;'));
- assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendKind(sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),!!assetId),amount:assetId?units:invoiceCarriesAmount(to)?undefined:sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,unit,decimals}):undefined;'));
+ assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendKind(sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),!!assetId),amount:assetId?units:invoiceCarriesAmount(to)?undefined:sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
  assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, so the limit does too');
  assert.ok(wallet.includes("<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>void run(()=>wallet!.mergeLargest(sendField),'Merging two notes',undefined,()=>false)}/>"));
  assert.equal(wallet.match(/\|\|sendLimit\?\.reviewable===false\|\|/g)?.length,2,'Review and Send as a link');
  assert.doesNotMatch(wallet,/\.merge\(|sendCapped/);
  assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.');
  assert.equal(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine:true},onCombine:()=>{}})),`<p class="stock-muted">Up to 5 sats available privately.</p><p class="stock-muted">${COMBINE_LINE}</p><p><button type="button" class="stock-ghost stock-mini">Merge two notes</button></p>`);
+ assert.match(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'x',combine:true},busy:true,onCombine:()=>{}})),/<button type="button" class="stock-ghost stock-mini" disabled="">Merge two notes<\/button>/);
 });
 
 test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{
