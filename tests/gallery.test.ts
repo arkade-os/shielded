@@ -387,3 +387,23 @@ test('the phone-size Max button has a separate grid column from the amount field
  assert.match(phoneDeclarations('.stock-card button.stock-max'),/\bgrid-column:2\b/);
  assert.match(phoneDeclarations('.stock-amount:has(> .stock-max)>label'),/\bgrid-column:1\b/);
 });
+
+for(const [name,selector,required] of [
+ ['See all','.stock-page .stock-recent-head button',['min-width:44px']],
+ ['About your privacy','.wallet-onboarding-privacy>summary',['min-height:44px','padding-block-end:14px','margin-block-end:-14px']],
+ ['soundbar steps','.stock-page .stock-soundbar button.stock-soundbar-toggle',['min-width:44px','min-height:44px','margin:-5px']],
+ ['soundbar dismiss','.stock-page .stock-soundbar button.stock-soundbar-dismiss',['min-height:44px','margin-block:-7px']],
+ ['balance notice dismiss','.stock-page .wallet-balance-notice>button',['min-width:44px','min-height:44px','margin:-10px']],
+ ['passkey checkbox label','.wallet-onboarding-options>label',['padding-block:13px','margin-block:-9px']],
+ ['passkey Options disclosure','.wallet-onboarding-options[open]>summary',['inset-block-start:-9px','padding-block-start:18px']],
+ ['native connection indicator','.stock-page .native-tor-health[data-compact]>.native-tor-trigger:not(.native-wallet-controls *)',['min-width:44px','min-height:44px']],
+ ['browser explorer link','.stock-page .tx-sheet>p.stock-muted>a',['min-height:44px','margin-block:-12px']],
+ ['unknown send Details','.stock-page .stock-review>.stock-caution+details>summary',['padding-block-start:25px','margin-block-start:-25px']],
+] as const){
+ test(`the phone-size ${name} has its touch sizing`,()=>{
+  const declarations=phoneRules
+   .filter(([,selectors])=>selectors!.split(',').some(value=>value.trim()===selector))
+   .flatMap(([,,body])=>body!.split(';'));
+  for(const declaration of required)assert.ok(declarations.includes(declaration),`${selector} needs ${declaration}`);
+ });
+}
