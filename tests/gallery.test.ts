@@ -79,7 +79,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-result-unknown-own','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'],
  ['send-result-unknown-other','This payment may still go through. The wallet couldn’t confirm it, so check Activity before you send it again.','Details'],
  ['send-result-changed','Not sent','Something changed after you reviewed this payment. Review it again.'],
- ['send-compose-amount','Max','Amount (sats)','You can send up to 184,250 sats privately in one payment.','Your balance is held in separate notes, and one private payment can use three of them. To send more at once, merge the smallest notes, two at a time.','Merge two notes'],
+ ['send-compose-amount','Max','Amount (sats)','You can send up to 184,250 sats privately in one payment.','One payment can use up to three notes, or one note for Lightning, Bitcoin and Arkade payments. Combine joins your two largest notes into one.','Combine notes'],
  ['send-paste-nothing','Nothing to paste.'],
  ['send-paste-too-long','That text is too long to be an address or an invoice.'],
  ['status-soundbar-active','Step 2 of 5: Prove the payment on this device'],
@@ -152,6 +152,14 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-invoice-startup-failed','No invoice to show.','Lightning couldn’t start.','Try again','DetailsLightning could not start: Failed to fetch'],
  ['reach-invoice-retrying','Checking invoice limits…','Exact amount'],
  ['reach-claim-reading','Reading the link…'],
+ ['send-limit-up-to','Up to 184,250 sats available privately.'],
+ ['send-limit-held','Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.'],
+ ['send-limit-unchecked','Payments from the pool wait until it has checked this wallet\'s notes.'],
+ ['send-limit-invoice','Lightning pays from one note, fee included. Your largest note holds 90,000 sats.'],
+ ['send-limit-invoice-combine','Lightning pays from one note, fee included. Your largest note holds 90,000 sats.One payment can use up to three notes','Combine notes'],
+ ['send-limit-bitcoin','A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 90,000 sats.'],
+ ['send-limit-bitcoin-private','Private networking does not carry Bitcoin payments yet.'],
+ ['send-limit-arkade','An Arkade payment leaves the pool from one note. Your largest note holds 90,000 sats.'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
 

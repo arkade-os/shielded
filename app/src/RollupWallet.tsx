@@ -22,7 +22,7 @@ import {RECOVERY_LINE} from '../../src/shielded/epoch-recovery.ts';
 import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {SHIELD_FLOOR_MS,ShieldedWallet,shieldedKeysOf} from '../../src/shielded/wallet.ts';
 import {DUST,bornAtFor,depositFeeFor,poolApiOf,rollupApi,type ArkCoin,type RollupPoolStatus} from '../../src/shielded/pool.ts';
-import {ACCEPT_FEE,COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_LINE,PAUSED_TITLE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,payTarget,releaseLine,routeCopy,satsText,sendLimitLine,shieldFeeOfTx,shortValue,type InvoiceBounds} from './rollup-client.ts';
+import {ACCEPT_FEE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_LINE,PAUSED_TITLE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,openPaymentRequest,payTarget,releaseLine,routeCopy,satsText,sendKind,sendLimitFor,shieldFeeOfTx,shortValue,type InvoiceBounds} from './rollup-client.ts';
 import {ASSET_DETAILS_PENDING,KIND_TEXT,UNVERIFIED,assetAmountError,assetLinkFill,assetMetadata,assetRecipientError,assetText,assetTitle,formatAssetAmount,heldAssets,holdingKind,markedUnit,parseAssetAmount,requestAssets,sendTarget,unshieldedLimitLine} from './wallet-assets.ts';
 import type {IncomingPayment} from './native-deeplink.ts';
 import type {NativeResumeSnapshot} from './native-resume-presentation.ts';
@@ -34,6 +34,7 @@ import PasskeyFallbackSheet from './PasskeyFallbackSheet.tsx';
 import WalletEntrance from './WalletEntrance.tsx';
 import WalletSyncStatus,{ActivityEmpty,ReadFailure} from './WalletSyncStatus.tsx';
 import {LINK_LINE,LinkReview,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,paymentReview,sendMax,type PaymentReview,type SendDraft} from './SendReview.tsx';
+import {SendLimit} from './SendLimit.tsx';
 import {createWalletOpeningProgress} from './wallet-opening-progress.ts';
 import {AppUpdateNotice} from './AppUpdates.tsx';
 import {CopyButton,Icon,WalletBalanceNotice,maskAmount} from './components.tsx';
@@ -733,9 +734,9 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  },[wantsInvoice,invoiceAmount,wallet?.swaps,invoiceBusy,receiveOpen,receiveBlocked,invoice,invoiceRetry]);
  const settled=!!pool||!!startupError||!!poolError;
   const opening=!!secret&&!wallet&&!startupFailure;
- const sendField=assetId?assetFieldOfId(assetId):0n,maxSend=wallet?wallet.maxPrivatePayment(sendField):0n;
+ const sendField=assetId?assetFieldOfId(assetId):0n,sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;
  const needsRecovery=new Set(wallet?.recovering.map(note=>note.nullifier)),recovering=new Set(wallet?.recoveryInFlight.map(note=>note.nullifier));
- const sendCapped=noteCapped(maxSend,assetId?assetUnits(assetId):balance,wallet?wallet.shieldedNotes(sendField).filter(note=>!wallet.inFlight.has(note.nullifier)&&!needsRecovery.has(note.nullifier)).length:0);
+ const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendKind(sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),!!assetId),amount:assetId?units:sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,unit,decimals}):undefined;
  const inFlight=!!wallet&&[...wallet.shieldedNotes(),...reserves.flatMap(id=>wallet.shieldedNotes(assetFieldOfId(id)))].some(note=>wallet.inFlight.has(note.nullifier)&&!recovering.has(note.nullifier));
  useEffect(()=>{
   const page=pageNode.current;
@@ -1018,11 +1019,11 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
      {amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">{amountError}</p>}
      {arkAssetRecipient&&<label>Sats with it<input name="with-sats" inputMode="numeric" value={withSats} placeholder={String(DUST)} aria-invalid={!!carrierError||undefined} aria-describedby={carrierError?'stock-with-sats-error':undefined} onChange={e=>setWithSats(e.target.value)}/></label>}
      {carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}
-      <p className="stock-muted">{synced?sendAsset?.shielded===0n?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):sendLimitLine(maxSend,unit,sendCapped,decimals):'Syncing your wallet…'}</p>{synced&&sendCapped&&<><p className="stock-muted">{COMBINE_LINE}</p><p><button type="button" className="stock-ghost stock-mini" disabled={walletBusy} onClick={()=>void run(()=>wallet!.merge(sendField,3),'Merging two notes')}>Merge two notes</button></p></>}
+      {sendLimit?<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>void run(()=>wallet!.combine(sendField),'Combining two notes',undefined,()=>false)}/>:<p className="stock-muted">{synced&&sendAsset?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):'Syncing your wallet…'}</p>}
      <details className="stock-more"><summary>Where each kind of payment goes</summary><p className="stock-muted">A shielded address pays privately inside the pool. An Arkade address leaves the pool, and the amount and destination become public.{batchStreams?' A Bitcoin address leaves the pool through a fresh key used only for that payment, so it is not linked to your deposit address.':' Private networking does not carry Bitcoin payments yet.'}{!lightningOn?' This server does not carry Lightning payments over private networking yet.':PRIVATE?` Lightning funds its swap directly from one pool note. With private networking on, it pays invoices and Lightning addresses at ${new URL(LNURL_BASE).host}, not addresses at other services yet.`:' Lightning funds its swap directly from one pool note.'} A claim link pays whoever opens it first.</p>{lightningOn&&to.trim()&&<p className="stock-muted">Review contacts the payment service for Lightning invoices and addresses. It shares the invoice or address and amount; payment happens after you confirm the quote.</p>}</details>
      {quoteError&&<p className="stock-blocked">{quoteError}</p>}
-     <button className="stock-primary" disabled={busy||restoring.current||!synced||quoting||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError} aria-busy={busy||quoting}>{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Checking…'}</>:'Review'}</button>
-     {!to.trim()&&sendAsset?.shielded!==0n&&<button type="button" className="stock-ghost" disabled={busy||restoring.current||!synced||!amount||sendBlocked} onClick={()=>setLinkReview(linkNow&&{...linkNow,at:performance.now()})}>Send as a link</button>}
+     <button className="stock-primary" disabled={busy||restoring.current||!synced||quoting||!to.trim()||(!amount&&!isInvoice(to))||sendLimit?.reviewable===false||sendBlocked||!!recipientError||!!carrierError} aria-busy={busy||quoting}>{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Checking…'}</>:'Review'}</button>
+     {!to.trim()&&sendAsset?.shielded!==0n&&<button type="button" className="stock-ghost" disabled={busy||restoring.current||!synced||sendLimit?.reviewable===false||!amount||sendBlocked} onClick={()=>setLinkReview(linkNow&&{...linkNow,at:performance.now()})}>Send as a link</button>}
      {mintedLink?.state==='unclaimed'&&<div className="stock-address"><small>CLAIM LINK</small><Copyable value={claimUrl(POOL_ORIGIN||location.origin,minted)} qr={claimUrl(POOL_ORIGIN||location.origin,minted)} label="QR code of the claim link"/>
       <p className="stock-muted">{LINK_LINE}</p></div>}
      </form>}{saveOffer}</>}</>}</div>

@@ -9,6 +9,7 @@ import PasskeyFallbackSheet,{deviceLockName} from '../src/PasskeyFallbackSheet.t
 import {NativeUpdateLink} from '../src/AppUpdates.tsx';
 import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu} from '../src/WalletSecurityMenu.tsx';
 import {LinkReview,SendResult,SendReview,paymentReview,type PaymentReview} from '../src/SendReview.tsx';
+import {SendLimit} from '../src/SendLimit.tsx';
 import {ContactPicker,ContactsCard,SaveContactOffer} from '../src/WalletContacts.tsx';
 import {ReceivePortal} from '../src/wallet-receive.tsx';
 import {showReceiveDescription} from '../src/receive-view.ts';
@@ -18,7 +19,7 @@ import {WalletBrand} from '../src/WalletHeaderActions.tsx';
 import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
-import {ACCEPT_FEE,COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_TITLE,depositFeeBanner,depositFeeLine,invoiceFeeClause,invoiceQr,lightningAddressQr,lightningMinimumLine,releaseLine,sendLimitLine} from '../src/rollup-client.ts';
+import {ACCEPT_FEE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_TITLE,depositFeeBanner,depositFeeLine,invoiceFeeClause,invoiceQr,lightningAddressQr,lightningMinimumLine,releaseLine,sendLimitFor} from '../src/rollup-client.ts';
 import {OFFLINE_TEXT,OPEN_RETRY_LINE,pageBusyText,WALLET_EXISTS,earlyPhraseOffered,failedSend,passkeyNextStep,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {PRIVATE_FLAG} from '../src/private-boot.ts';
 import {SHIELD_FLOOR_MS} from '../../src/shielded/wallet.ts';
@@ -63,7 +64,7 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  unifiedLine:copied(RW,'Any Lightning wallet can pay this address.'),shieldedLine:copied(RW,'Share this for direct private payments inside the pool.'),arkadeLine:copied(RW,'Eligible deposits move into your private balance while this wallet is open.'),shieldedLoading:copied(RW,'Preparing your shielded address…'),
  expired:copied('app/src/shielded-page.ts','The fee and total have expired. Review again for current ones.'),deadline:copied('src/shielded/pool.ts','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),noAnswer:copied('src/shielded/pool.ts','The pool did not answer (network error).'),walletChanged:copied(RW,'Something changed after you reviewed this payment. Review it again.'),nothingToPaste:copied(RW,'Nothing to paste.',"setCodeError('Nothing to paste.')"),tooLong:copied(RW,'That text is too long to be an address or an invoice.'),toError:copied(RW,'stock-to-error','{codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}'),
  settled:copied(RW,'Settled',"item.settled?'Settled':'Preconfirmed'"),preconfirmed:copied(RW,'Preconfirmed',"item.settled?'Settled':'Preconfirmed'"),funding:copied(RW,'Arkade funding'),
- max:copied(RW,'Max',">Max</button>"),amountLabel:copied(RW,'Amount',"<label>Amount ({unit})"),combine:copied(RW,'Merge two notes',">Merge two notes</button></p></>}"),
+ max:copied(RW,'Max',">Max</button>"),amountLabel:copied(RW,'Amount',"<label>Amount ({unit})"),
  viewKey:copied(RW,'View key · read only'),showView:copied(RW,'Show view key',">Show view key</button>"),fullKey:copied(RW,'Full viewing key · sees spends'),showFull:copied(RW,'Show full viewing key',">Show full viewing key</button>"),
  pendingTitle:copied(RW,'Some payments aren’t confirmed yet','<strong>Some payments aren’t confirmed yet</strong>'),pending:copied(RW,'The money they used stays set aside until the wallet can tell whether they went through. It checks about every minute.'),stopWaiting:copied(RW,'Stop waiting','>Stop waiting</button></p>)}'),keepWaiting:copied(RW,'Keep waiting','>Keep waiting</button>'),
  stopConfirm:copied(RW,'This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.'),checkFailed:copied(RW,'The wallet can’t check its unconfirmed payments.'),releaseFailed:copied(RW,'Couldn’t stop waiting. Nothing changed.'),journalInvalid:copied('src/native/mutations.ts','The native payment journal is invalid; funds remain reserved.'),details:copied(RW,'Details','<details><summary>Details</summary>{journalError}</details>'),dismiss:copied(RW,'Dismiss',">Dismiss</button></p></section>}"),
@@ -162,6 +163,9 @@ const contacts=[{name:LONG_NAME,address:SHIELDED,at:AT},{name:'Bo',address:ARK,a
 const clearView=(walletBusy:boolean)=><><p className="stock-blocked"><strong>{T.clearHead}</strong>{T.clearTail}</p><p className="stock-muted">{T.clearPending}</p><button type="button" className="stock-danger" disabled={walletBusy}>{T.clearNow}</button>{walletBusy&&<p className="stock-muted">{T.wait}</p>}</>;
 const FEE={fixedSats:200,bps:50};
 const send=(child:ReactNode)=><Wallet tab="send" sheet>{child}</Wallet>;
+const NOTES={count:5,largest:90_000n,topThree:184_250n,total:250_000n};
+const limit=(o:Partial<Parameters<typeof sendLimitFor>[0]>={})=><SendLimit limit={sendLimitFor({kind:'private',free:NOTES,all:NOTES,unchecked:false,privateBrowser:false,unit:'sats',...o})} onCombine={noop}/>;
+const limitForm=(typed:string,o:Partial<Parameters<typeof sendLimitFor>[0]>={})=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue={typed}/></label></div>{limit({amount:typed?BigInt(typed):undefined,...o})}</form>);
 const lightning=(memo:string)=>paymentReview({railId:'lightning',amount:2100,fee:23,total:2123,meta:{expiresAt:AT/1000}},{to:invoiceWith(memo)});
 const privateReview=paymentReview({railId:'shielded',amount:25000,fee:0,total:25000},{to:SHIELDED});
 const review=(r:PaymentReview,o:Partial<Parameters<typeof SendReview>[0]>={})=>send(<SendReview review={r} onSend={noop} onEdit={noop} onReviewAgain={noop} {...o}/>);
@@ -263,7 +267,7 @@ export const STATES:GalleryState[]=[
  {id:'send-result-unknown-own',group:'send',render:()=>result(privateReview,failedSend(Object.assign(new Error(T.deadline),{code:'outcome-unknown'}),true))},
  {id:'send-result-unknown-other',group:'send',render:()=>result(privateReview,failedSend(new Error(T.noAnswer),true))},
  {id:'send-result-changed',group:'send',render:()=>result(privateReview,failedSend(new Error(T.walletChanged),false))},
- {id:'send-compose-amount',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><button type="button" className="stock-textlink stock-max">{T.max}</button><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue=""/></label></div><p className="stock-muted">{sendLimitLine(184250n,'sats',true)}</p><p className="stock-muted">{COMBINE_LINE}</p><p><button type="button" className="stock-ghost stock-mini">{T.combine}</button></p></form>)},
+ {id:'send-compose-amount',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-amount"><button type="button" className="stock-textlink stock-max">{T.max}</button><label>{T.amountLabel} (sats)<input name="amount" inputMode="numeric" defaultValue=""/></label></div>{limit()}</form>)},
  {id:'send-paste-nothing',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-to"><label>{T.to}<input id="stock-to" placeholder={T.toPlaceholder} autoComplete="off" spellCheck={false} aria-describedby={T.toError}/></label><button type="button" className="icon-button" aria-label={T.scan}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label={T.paste}><Icon name="paste"/></button></div><p id={T.toError} className="stock-blocked" role="alert">{T.nothingToPaste}</p></form>)},
  {id:'send-paste-too-long',group:'send',render:()=>send(<form className="stock-send" onSubmit={event=>event.preventDefault()}><div className="stock-to"><label>{T.to}<input id="stock-to" placeholder={T.toPlaceholder} autoComplete="off" spellCheck={false} aria-describedby={T.toError}/></label><button type="button" className="icon-button" aria-label={T.scan}><Icon name="scan"/></button><button type="button" className="icon-button" aria-label={T.paste}><Icon name="paste"/></button></div><p id={T.toError} className="stock-blocked" role="alert">{T.tooLong}</p></form>)},
 
@@ -340,4 +344,12 @@ export const STATES:GalleryState[]=[
  {id:'receive-invoice-startup-failed',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.noStartupInvoice,description:undefined,children:lightningStartWarning})},
  {id:'reach-invoice-retrying',group:'receive',render:()=>portal({mode:'unified',payload:'invoice',amount:'2100',value:'',loading:T.invoiceChecking,description:T.exactInvoice})},
  {id:'reach-claim-reading',group:'status',render:()=><Wallet below={<section className="stock-card" tabIndex={-1}><h2>{T.forYou}</h2><p className="stock-muted">Reading the link…</p><button className="stock-ghost stock-mini">{T.dismiss}</button></section>}/>},
+ {id:'send-limit-up-to',group:'send',render:()=>limitForm('',{free:{...NOTES,count:3,total:NOTES.topThree}})},
+ {id:'send-limit-held',group:'send',render:()=>limitForm('200000',{all:{count:6,largest:120_000n,topThree:300_000n,total:370_000n}})},
+ {id:'send-limit-unchecked',group:'send',render:()=>limitForm('',{unchecked:true})},
+ {id:'send-limit-invoice',group:'send',render:()=>limitForm('',{kind:'invoice'})},
+ {id:'send-limit-invoice-combine',group:'send',render:()=>limitForm('150000',{kind:'invoice'})},
+ {id:'send-limit-bitcoin',group:'send',render:()=>limitForm('',{kind:'bitcoin'})},
+ {id:'send-limit-bitcoin-private',group:'send',render:()=>limitForm('',{kind:'bitcoin',privateBrowser:true})},
+ {id:'send-limit-arkade',group:'send',render:()=>limitForm('',{kind:'arkade'})},
 ];

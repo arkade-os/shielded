@@ -81,7 +81,7 @@ export const routeCopy=(railId:string)=>railId==='shielded'?{title:'Private paym
 const grouped=(n:number|bigint)=>n.toLocaleString('en-US');
 export const satsText=(n:number|bigint)=>`${grouped(n)} ${Number(n)===1?'sat':'sats'}`;
 export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>privateLimitLine(`${formatAssetAmount(max,decimals)} ${unit}`,capped);
-export const COMBINE_LINE='Your balance is held in separate notes, and one private payment can use three of them. To send more at once, merge the smallest notes, two at a time.';
+export const COMBINE_LINE='One payment can use up to three notes, or one note for Lightning, Bitcoin and Arkade payments. Combine joins your two largest notes into one.';
 export type SendKind='private'|'invoice'|'bitcoin'|'arkade'|'other';
 /** In the router's order: a shielded leg pays privately before an Arkade leg, an invoice or a Bitcoin address. */
 export const sendKind=(raw:string,asset=false):SendKind=>{

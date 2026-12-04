@@ -14,6 +14,7 @@ import type {EpochHistoryEntry,EpochOwnedNote} from '../packages/protocol/src/ro
 import {encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {Soundbar,soundbarItem} from '../app/src/wallet-soundbar.tsx';
+import {SendLimit} from '../app/src/SendLimit.tsx';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {SHIELD_FLOOR_MS,shieldTitle} from '../src/shielded/wallet.ts';
@@ -224,12 +225,15 @@ test('the send limit names the route\'s own limit, blocks Review only on the pri
  assert.deepEqual((['private','invoice','other'] as const).map(kind=>limit(kind,100n,{unchecked:true})),[[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,true,false],[UNCHECKED_NOTES,true,false]]);
 });
 
-test('only a capped limit explains the notes and offers Merge two notes, in its own row, which merges the selected asset\'s two smallest notes through the progress sheet',()=>{
+test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Combine keeps the amount',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.match(wallet,/const sendCapped=noteCapped\(maxSend,assetId\?assetUnits\(assetId\):balance,/);
- assert.ok(wallet.includes("<p className=\"stock-muted\">{synced?sendAsset?.shielded===0n?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):sendLimitLine(maxSend,unit,sendCapped,decimals):'Syncing your wallet…'}</p>{synced&&sendCapped&&<><p className=\"stock-muted\">{COMBINE_LINE}</p><p><button type=\"button\" className=\"stock-ghost stock-mini\" disabled={walletBusy} onClick={()=>void run(()=>wallet!.merge(sendField,3),'Merging two notes')}>Merge two notes</button></p></>}"),'the button sits in its own row, not inside the sentence');
- assert.equal(COMBINE_LINE,'Your balance is held in separate notes, and one private payment can use three of them. To send more at once, merge the smallest notes, two at a time.');
- assert.equal(wallet.match(/Merge two notes/g)?.length,1,'no other path shows the button');
+ assert.ok(wallet.includes('sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;'));
+ assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendKind(sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),!!assetId),amount:assetId?units:sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,unit,decimals}):undefined;'));
+ assert.ok(wallet.includes("<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>void run(()=>wallet!.combine(sendField),'Combining two notes',undefined,()=>false)}/>"));
+ assert.equal(wallet.match(/\|\|sendLimit\?\.reviewable===false\|\|/g)?.length,2,'Review and Send as a link');
+ assert.doesNotMatch(wallet,/\.merge\(|sendCapped/);
+ assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning, Bitcoin and Arkade payments. Combine joins your two largest notes into one.');
+ assert.equal(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine:true},onCombine:()=>{}})),`<p class="stock-muted">Up to 5 sats available privately.</p><p class="stock-muted">${COMBINE_LINE}</p><p><button type="button" class="stock-ghost stock-mini">Combine notes</button></p>`);
 });
 
 test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{
