@@ -19,7 +19,19 @@ export const TX_KIND:Record<TxKind,string>={ark:'Arkade transaction',commitment:
 const SOURCE:Record<TxKind,string>={ark:'the Arkade indexer',commitment:'the Arkade indexer',bitcoin:'the Bitcoin explorer'};
 export const REVEAL_LINE='Anyone with this link can check this payment\'s amount and recipient against the pool, and learns nothing else.';
 export const EXPLORER_WARNING='Leaves Shielded: your browser opens the explorer without Tor.';
-export const when=(at?:number)=>at?new Date(at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):'Time unknown';
+const timeOptions={dateStyle:'medium',timeStyle:'short'} as const;
+export const when=(at?:number)=>at?new Date(at).toLocaleString(undefined,timeOptions):'Time unknown';
+// Share the formatter within a render so a later render can pick up a new locale or time zone.
+export function createTimeFormatter(){
+ let formatter:Intl.DateTimeFormat|undefined;
+ return (at?:number)=>{
+  // Intl.format throws for an invalid date. Keep the existing fallback for malformed history.
+  const date=at&&new Date(at);
+  if(!date||Number.isNaN(date.getTime()))return when(at);
+  formatter??=new Intl.DateTimeFormat(undefined,timeOptions);
+  return formatter.format(date);
+ };
+}
 export const txOf=(key:TxKey)=>key.arkTxid?{kind:'ark' as const,txid:key.arkTxid}:key.commitmentTxid?{kind:'commitment' as const,txid:key.commitmentTxid}:key.boardingTxid?{kind:'bitcoin' as const,txid:key.boardingTxid}:undefined;
 export const explorerUrl=(kind:TxKind,txid:string)=>kind==='bitcoin'?`${MEMPOOL}/tx/${txid}`:`${EXPLORER}/${kind==='ark'?'tx':'commitment-tx'}/${txid}`;
 export const shortLink=(value:string)=>{const v=value.replace(/^https?:\/\//,'');return v.length>16?`${v.slice(0,8)}…${v.slice(-4)}`:v;};

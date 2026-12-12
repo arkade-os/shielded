@@ -37,7 +37,7 @@ import {LINK_LINE,LinkReview,SendResult,SendReview,keptLinkReview,resultTakesPan
 import {createWalletOpeningProgress} from './wallet-opening-progress.ts';
 import {AppUpdateNotice} from './AppUpdates.tsx';
 import {CopyButton,Icon,WalletBalanceNotice,maskAmount} from './components.tsx';
-import {ActivityLink,REVEAL_LINE,TxSheet,explorerUrl,txOf,when,type TxKind,type TxView} from './tx-details.tsx';
+import {ActivityLink,REVEAL_LINE,TxSheet,createTimeFormatter,explorerUrl,txOf,type TxKind,type TxView} from './tx-details.tsx';
 import {QrCode,Scanner} from './wallet-qr.tsx';
 import {ReceivePortal,SATS_AMOUNT_ERROR,amountQrValue,keptInvoice,needsInvoice,receiveAmount,sendAmount,invoiceRequestAmount,typedAmount,type ReceiveMode} from './wallet-receive.tsx';
 import {showReceiveDescription} from './receive-view.ts';
@@ -908,6 +908,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   :receivePayload==='bitcoin'?feePaused?'Accept the new deposit fee to receive Bitcoin.':bitcoin.received?'Payment detected':bitcoin.error??(bitcoinTooSmall?'Increase the amount to show your QR.':!wallet?.swaps?lnError?'Bitcoin receive unavailable. Reconnect to try again.':'Starting Bitcoin receive…':'Registering a fresh address…')
   :receivePayload==='invoice'?!wallet?.swaps?'Lightning is still starting…':lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…'
   :unifiedStage==='Restarting private receive'?'Restarting private receive…':lnError?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
+ const when=createTimeFormatter();
  const historyItems=activityRowsForView(rows,tab,docked).map(item=>{
   const kind=item.intent?.kind,received=activityReceived(item),direction=historyDirection(item),newest=item.txs[item.txs.length-1]!;
   const label=item.intent?.label??(received?'Arkade funding':'Arkade payment');

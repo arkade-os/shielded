@@ -5,7 +5,7 @@ import {createElement,type ReactElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {Transaction} from '@arkade-os/sdk';
 import {base64,hex} from '@scure/base';
-import {ActivityLink,EXPLORER_WARNING,REVEAL_LINE,TxSheet,explorerUrl,readTx,txOf,type TxSource,type TxView} from '../app/src/tx-details.tsx';
+import {ActivityLink,EXPLORER_WARNING,REVEAL_LINE,TxSheet,createTimeFormatter,explorerUrl,readTx,txOf,type TxSource,type TxView} from '../app/src/tx-details.tsx';
 import {NativePolicy} from '../src/native/policy.ts';
 
 const BATCH='10ba752c367d35c0adb35d624ed07ff67386fe1165aefdfad191c22c5737e91a';
@@ -26,6 +26,25 @@ function services(routes:Record<string,{status?:number;body:unknown}|Error>){
  return {source,asked};
 }
 const facts=(read:Awaited<ReturnType<typeof readTx>>)=>new Map(read.state==='found'?read.facts:[]);
+
+test('an activity render shares a local time formatter and the next render picks up current settings',t=>{
+ const at=1700000000000;
+ const expected=(ms:number)=>new Date(ms).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+ const first=expected(at),last=expected(at+999*60000);
+ const formats=t.mock.method(Intl,'DateTimeFormat');
+ const when=createTimeFormatter();
+ assert.equal(when(),'Time unknown');
+ assert.equal(when(0),'Time unknown');
+ assert.equal(when(NaN),'Time unknown');
+ assert.equal(when(Number.MAX_VALUE),expected(Number.MAX_VALUE));
+ assert.equal(formats.mock.callCount(),0);
+ const times=Array.from({length:1000},(_,i)=>when(at+i*60000));
+ assert.equal(times[0],first);
+ assert.equal(times.at(-1),last);
+ assert.equal(formats.mock.callCount(),1);
+ assert.equal(createTimeFormatter()(at),first);
+ assert.equal(formats.mock.callCount(),2);
+});
 
 test('an Ark transaction reads only its own virtual tx from the indexer',async()=>{
  const {source,asked}=services({[`https://ark.test/v1/indexer/virtualTx/${ARK}`]:{body:{txs:[PSBT],page:null}}});
