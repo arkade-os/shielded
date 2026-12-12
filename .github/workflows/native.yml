@@ -113,6 +113,8 @@ jobs:
   android:
     env:
       NATIVE_PLATFORM: android-arm64
+      # Give Maven Central time to recover after a cold build hits HTTP 429.
+      RETRY_COMMAND_DELAY_MS: '60000'
       # The installable test APK uses the dev profile; Tor still needs optimized code.
       CARGO_PROFILE_DEV_OPT_LEVEL: '2'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -143,6 +145,16 @@ jobs:
           echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run native:android -- init --ci --skip-targets-install
+      # Tauri generates the Android project from the locked CLI and Rust dependencies.
+      # Keep Gradle's downloaded modules and resolution metadata separate from build outputs.
+      - name: Reuse Android dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-*
+            ~/.gradle/caches/modules-2/metadata-*
+          key: android-modules-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'src-tauri/Cargo.lock', 'src-tauri/plugins/shielded-platform/android/build.gradle.kts') }}
       - name: Build Android release package
         run: node tools/retry-command.mjs node tools/native-build.mjs android build $NATIVE_BUILD_FLAG --apk --target aarch64 --ci
       - name: Build installable Mutinynet Android debug APK

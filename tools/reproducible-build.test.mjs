@@ -60,6 +60,22 @@ test('release package downloads use bounded retries', () => {
   assert.match(read('tools/check-native-model.mjs'), /attempt <= 3/);
 });
 
+test('Android builds reuse only Gradle dependencies on main and back off on cold downloads', () => {
+  const native = read('.github/workflows/native.yml');
+  const android = native.split(/\r?\n  android:\r?\n/)[1]?.split(/\r?\n  android-update-data:\r?\n/)[0];
+  assert.ok(android);
+  assert.match(android, /RETRY_COMMAND_DELAY_MS: '60000'/);
+  const step = android.split(/\r?\n      - /).find(item => item.includes('actions/cache@'));
+  assert.ok(step);
+  assert.match(step, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.deepEqual(step.split('path: |')[1]?.split('key:')[0].trim().split(/\s+/), [
+    '~/.gradle/caches/modules-2/files-*',
+    '~/.gradle/caches/modules-2/metadata-*',
+  ]);
+  assert.match(step, /hashFiles\('package-lock\.json', 'src-tauri\/Cargo\.lock', 'src-tauri\/plugins\/shielded-platform\/android\/build\.gradle\.kts'\)/);
+  assert.doesNotMatch(step, /restore-keys:/);
+});
+
 test('production APK signing is isolated from pull requests and only receives secrets in the signing step', () => {
   const source = read('.github/workflows/native.yml'), signing = source.split(/\r?\n  android-sign:\r?\n/)[1]?.split(/\r?\n  ios:\r?\n/)[0];
   assert.ok(signing);
@@ -68,7 +84,7 @@ test('production APK signing is isolated from pull requests and only receives se
   assert.match(signing, /github\.ref == 'refs\/heads\/main'/);
   assert.match(signing, /needs: android/);
   assert.match(signing, /run-id: \$\{\{ github\.run_id \}\}/);
-  assert.doesNotMatch(signing, /npm ci|npm install|pull_request_target/);
+  assert.doesNotMatch(signing, /npm ci|npm install|pull_request_target|actions\/cache@/);
   assert.match(signing, /cmdline-tools\/latest\/bin\/sdkmanager" ''build-tools;36\.0\.0''/);
   assert.equal((source.match(/secrets\.ANDROID_RELEASE_KEYSTORE_BASE64/g) ?? []).length, 1);
   assert.equal((source.match(/secrets\.ANDROID_RELEASE_KEYSTORE_PASSWORD/g) ?? []).length, 1);
