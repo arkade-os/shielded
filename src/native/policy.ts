@@ -1,3 +1,4 @@
+import {EXECUTOR_BASE,permitsExecutor} from '../shielded/network-privacy.ts';
 import {sha256} from '@noble/hashes/sha2.js';
 import {bytesToHex} from '@noble/hashes/utils.js';
 
@@ -64,6 +65,14 @@ export class NativePolicy {
    if(m==='POST'&&suffix==='/rendezvous')return route('swap',origin+suffix+'|'+digest(body??''));
   }
   if(this.indexers.has(origin)&&path.startsWith('/v1/indexer/')){
+   if(m==='GET'&&(path==='/v1/indexer/virtualTxs'||path==='/v1/indexer/utxos')){
+    const tx=path.endsWith('/virtualTxs'),name=tx?'txids':'outpoints',params=url.searchParams,item=params.get(name);
+    if(!item||params.getAll(name).length!==1)throw new Error('Native indexer reads require exactly one item');
+    for(const [key,value] of params)if(key!==name&&(!['page.index','page.size'].includes(key)||params.getAll(key).length!==1||!/^\d+$/.test(value)))throw new Error('Invalid native indexer pagination');
+    if(tx&&/^[0-9a-f]{64}$/.test(item))return route('indexer',origin+'/v1/indexer/virtualTx/'+item);
+    if(!tx&&/^[0-9a-f]{64}:\d+$/.test(item)&&Number(item.slice(65))<=0xffffffff)return route('indexer',origin+'|utxo|'+item);
+    throw new Error('Invalid native transaction or outpoint');
+   }
    if(m==='GET'&&path==='/v1/indexer/vtxos'){
     const scripts=url.searchParams.getAll('scripts'),outpoints=url.searchParams.getAll('outpoints');
     if(scripts.length+outpoints.length!==1)throw new Error('Native indexer reads require exactly one item; grouped reads are forbidden');
@@ -80,9 +89,11 @@ export class NativePolicy {
    if(m==='GET'&&/^\/v1\/indexer\/virtualTx\/[0-9a-f]{64}$/.test(path))return route('indexer',origin+path);
    if(m==='GET'&&/^\/v1\/indexer\/(batch\/[0-9a-f]{64}\/\d+\/(tree(?:\/leaves)?|sweepTxs)|commitmentTx\/[0-9a-f]{64}(?:\/(connectors|forfeitTxs))?|vtxo\/[0-9a-f]{64}\/\d+\/chain|asset\/[^/]+)$/.test(path))return route('indexer',origin+path);
   }
+  if(origin===EXECUTOR_BASE&&permitsExecutor(url,m))return m==='GET'?route('public',url.href):route('ark',url.href+'|'+digest(body??''));
   if(this.arks.has(origin)){
    if(m==='GET'&&path==='/v1/info')return route('public',origin+path);
    if(m==='GET'&&path==='/v1/batch/events')return route('ark',origin+'|topics|'+url.search);
+   if(m==='POST'&&url.href===origin+'/v1/tx/onchain/cosign')return route('ark',origin+path+'|'+digest(body??''));
    if(m==='POST'&&/^\/v1\/(tx\/(submit|finalize|pending)|batch\/(registerIntent|deleteIntent|ack|tree\/submitNonces|tree\/submitSignatures|submitForfeitTxs))$/.test(path))return route('ark',origin+path+'|'+digest(body??''));
   }
   if(this.lnurls.has(origin)){

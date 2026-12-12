@@ -1,4 +1,4 @@
-import {FetchError,isRetryableProviderError,TxType,type Activity,type PaymentHandle,type RouteQuote,type WebAuthnClient} from '@arkade-os/sdk';
+import {FetchError,isRetryableProviderError,TxType,type Activity,type PaymentHandle,type PaymentRequest,type PaymentRouter,type RouteQuote,type WebAuthnClient} from '@arkade-os/sdk';
 import {bytesToHex} from '@noble/hashes/utils.js';
 import {base64urlnopad} from '@scure/base';
 import {parseMasterSecret} from '../../packages/protocol/src/wallet-keys.ts';
@@ -8,6 +8,7 @@ import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {rateLimitHolding,rateLimitHoldingMs} from '../../src/shielded/network-privacy.ts';
 import type {ShieldedWallet} from '../../src/shielded/wallet.ts';
 import {rejected,type ArkCoin} from '../../src/shielded/pool.ts';
+import {bitcoinTarget} from '../../src/shielded/bitcoin-send.ts';
 import {isShieldedHandle,watchHandle,type StepState} from '../../src/shielded/handle.ts';
 import {pausedErrorText,satsText} from './rollup-client.ts';
 import {restoreNativeStorage} from './native-storage.ts';
@@ -52,14 +53,16 @@ export const readErrorText=(error:unknown)=>error instanceof Error&&!(error inst
 export const activityReceived=(item:Activity)=>item.amount!==0?item.amount>0:item.txs.at(-1)?.type===TxType.TxReceived;
 export const historyDirection=(item:Activity):'in'|'out'|'own'=>item.intent?.kind==='shield'||item.intent?.kind==='merge'||item.intent?.kind==='self-send'?'own':activityReceived(item)?'in':'out';
 export function pageActivityHistory(history:Activity[],lightning:Activity[]){
- const receipts=lightning.filter(row=>row.intent?.kind==='lightning-send'&&row.intent.outcome==='paid');
+ const receipts=lightning.filter(row=>row.intent?.kind==='onchain-swap'||row.intent?.kind==='lightning-send'&&row.intent.outcome==='paid');
  const matches=(row:Activity,receipt:Activity)=>row.intent?.kind==='unshield'&&!activityReceived(row)&&row.amount===receipt.amount&&typeof receipt.intent?.metadata?.fundingTxid==='string'&&row.txs.some(tx=>tx.key.arkTxid===receipt.intent!.metadata!.fundingTxid);
  const rows=history.map(row=>{
   const candidates=receipts.filter(receipt=>matches(row,receipt));
   if(candidates.length!==1||history.filter(item=>matches(item,candidates[0]!)).length!==1)return row;
-  const paid=candidates[0]!.intent!,{to:_swap,...own}=row.intent!.metadata??{};return {...row,intent:{...paid,metadata:{...own,...paid.metadata}}};
+  const receipt=candidates[0]!,paid=receipt.intent!,{to:_swap,...own}=row.intent!.metadata??{};
+  return {...row,...(paid.kind==='onchain-swap'?{id:receipt.id,settled:receipt.settled}:{}),intent:{...paid,metadata:{...own,...paid.metadata}}};
  });
- return [...rows,...lightning.filter(row=>row.intent?.kind!=='lightning-send')].sort((a,b)=>b.createdAt-a.createdAt);
+ const extra=lightning.filter(row=>row.intent?.kind!=='lightning-send'&&(row.intent?.kind!=='onchain-swap'||!history.some(item=>matches(item,row))));
+ return [...rows,...extra].sort((a,b)=>b.createdAt-a.createdAt);
 }
 
 export type ActivityNotice={id:string;text:string;detail:string;received:boolean;more:number};
@@ -68,12 +71,13 @@ export type ActivitySeen={ids:ReadonlySet<string>;sources:number};
 export function pageActivityNotice(rows:readonly Activity[],seen:ActivitySeen|undefined,sources:number,label=(assetId:string,amount:bigint)=>assetText(amount,assetId)):{seen:ActivitySeen;notice?:ActivityNotice}{
  const ids=new Set(seen?.ids??[]);for(const row of rows)ids.add(row.id);
  if(!seen||seen.sources!==sources)return {seen:{ids,sources}};
- const fresh=rows.filter(row=>!seen.ids.has(row.id)&&row.amount!==0&&historyDirection(row)!=='own').sort((a,b)=>b.createdAt-a.createdAt);
+ const fresh=rows.filter(row=>!seen.ids.has(row.id)&&row.amount!==0&&historyDirection(row)!=='own'&&row.intent?.metadata?.stage!=='boarding'&&row.intent?.outcome!=='refunded').sort((a,b)=>b.createdAt-a.createdAt);
  const newest=fresh[0];if(!newest)return {seen:{ids,sources}};
+ const pendingBitcoin=newest.intent?.kind==='onchain-swap'&&!newest.settled;
  const received=historyDirection(newest)==='in',asset=newest.txs.at(-1)?.assets?.[0];
  return {seen:{ids,sources},notice:{id:newest.id,received,more:fresh.length-1,
-  text:`${received?'Received':'Sent'} ${asset?label(asset.assetId,asset.amount<0n?-asset.amount:asset.amount):satsText(Math.abs(newest.amount))}`,
-  detail:newest.settled?'':received?'Arriving; not settled yet':'Not settled yet'}};
+  text:`${pendingBitcoin?'Sending':received?'Received':newest.intent?.kind==='unshield'?'Withdrew':'Sent'} ${asset?label(asset.assetId,asset.amount<0n?-asset.amount:asset.amount):satsText(Math.abs(newest.amount))}`,
+  detail:pendingBitcoin?'Awaiting Bitcoin confirmation':newest.settled?'':received?'Arriving; not settled yet':'Not settled yet'}};
 }
 
 export function pageCache(source:ShieldedNoteRepository){
@@ -452,6 +456,20 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
 }
 
 type QuoteFunds={token?:string;notes:readonly {nullifier:bigint;asset:bigint;amount:bigint}[];inFlight:ReadonlySet<bigint>};
+export async function paymentStage(handle:PaymentHandle){
+ const settled=handle.settled().then(()=>'settled' as const);
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ let unsubscribe:(()=>void)|undefined;
+ const funded=new Promise<'funded'>((resolve,reject)=>{
+  timer=setTimeout(()=>reject(new Error('settle timeout')),30*60_000);
+  unsubscribe=handle.subscribe(({status,result})=>{
+   if(status==='sent'&&result?.railId==='onchain-swap'&&result.swapId&&/^[0-9a-f]{64}$/.test(result.txid??''))resolve('funded');
+  });
+ });
+ try{return await Promise.race([settled,funded]);}finally{clearTimeout(timer);unsubscribe?.();}
+}
+
+export const readsArkCoins=(rail:string)=>!['shielded','shielded-withdraw','lnurl-shielded','lnurl-arkade','lightning','lnurl-lightning','onchain-swap'].includes(rail);
 export function pageQuoteFunds(read:()=>QuoteFunds,invalidate:()=>void){
  const ordered=(rows:unknown[][])=>rows.map(row=>JSON.stringify(row)).sort();
  const fingerprint=(coins:readonly ArkCoin[])=>{
@@ -488,9 +506,17 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
   },
   async send(context:QuoteContext,quote:RouteQuote){
    if(!selected||!matches(selected.context,context)||selected.quote!==quote)throw new Error('Something changed after you reviewed this payment. Review it again.');
+   const expires=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt;
+   if(expires!==undefined&&(!Number.isFinite(expires)||expires*1000<=Date.now()))throw new Error('This quote expired. Review the payment again.');
    clear();return quote.send();
   },
  };
+}
+export async function pagePaymentRoute(router:PaymentRouter,request:PaymentRequest){
+ if(!bitcoinTarget(request.raw))return router.route(request);
+ const [best]=await router.options(request,{disabled:['onchain']});
+ if(!best)throw new Error('Bitcoin swaps are unavailable. Reconnect and review again.');
+ return best.quote();
 }
 export async function pageQuoteRoute<T>(route:()=>Promise<T>,pending:()=>Promise<unknown>|undefined){
  // Any error, not only "no rail": a Bitcoin address fails differently before Lightning attaches, and route() only reads.

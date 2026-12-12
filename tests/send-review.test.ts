@@ -208,7 +208,7 @@ test('the result shows only while Send stays open on this payment, and every way
  const wallet=page();
  assert.ok(wallet.includes('catch(error){owner.fail(error,outcomeUnknown(error,!!handle));failed?.(error);return false;}'),'the same failure the sheet shows, with the same verdict');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
- assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
+ assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);},()=>{')&&wallet.includes('}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
  assert.match(wallet,/let started=false,owns=false;const dest=to\.trim\(\);void run\(/);
  assert.match(wallet,/const handle=await quotes\.send\([^;]*\);started=true;/,'started from the moment quotes.send returned');
  assert.ok(wallet.includes('sendShown.current=sendVisible;draft.current={to,amount,assetId,withSats};useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);useEffect(()=>{setLinkReview(undefined);},[wallet]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);'));
@@ -264,10 +264,10 @@ test('To is the leg the quoted route pays, not the link that carried it',async()
  assert.ok(page().includes('paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),'),'the same raw the request carries');
 });
 
-test('on phones the sheet closes only once the payment exists; a failure before that keeps it and its panel',()=>{
+test('on phones Bitcoin shows its funding result and other sheets close only after the handle exists',()=>{
  const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
  assert.doesNotMatch(submit,/finally\{[^}]*setSheetOpen/,'a throw no longer closes the sheet');
- assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);started=true;if\(mounted\.current\)setSheetOpen\(false\);setSent\(s=>s&&\{\.\.\.s,started:true\}\);return handle;/);
+ assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);started=true;if\(mounted\.current&&quote\.railId!=='onchain-swap'\)setSheetOpen\(false\);setSent\(s=>s&&\{\.\.\.s,started:true\}\);return handle;/);
  assert.equal(submit.match(/setSheetOpen\(false\)/g)?.length,1);
 });
 
@@ -294,7 +294,7 @@ test('the review says Preparing… until the payment exists and Sending… after
  assert.equal(preparing?.[1],'Preparing…');assert.match(preparing![0],/disabled=""/);
  assert.equal(sending?.[1],'Sending…');assert.match(sending![0],/disabled=""/);
  const wallet=page();
- assert.ok(wallet.includes('started=true;if(mounted.current)setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;'));
+ assert.ok(wallet.includes("started=true;if(mounted.current&&quote.railId!=='onchain-swap')setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;"));
  assert.ok(wallet.includes('<SendReview review={shownReview} started={!!sent?.started} '));
 });
 
@@ -304,7 +304,7 @@ test('a scan, paste or payment link clears a shown result, and a payment it repl
  for(const caller of ['if(text.trim())fill(text);','fill(pendingLink.code,pendingLink.replace)','fill(paymentRequest.uri,true)','setScanning(false);fill(code);'])assert.ok(wallet.includes(caller),caller);
  assert.equal(wallet.match(/[^.\w]fill\(/g)?.length,4,'those four callers and no other');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});payment.current=review;'));
- assert.equal(wallet.match(/resultTakesPanel\(sendShown\.current,payment\.current,review,from,draft\.current\)/g)?.length,2,'both setters check the payment is still the one on screen');
+ assert.equal(wallet.match(/resultTakesPanel\(sendShown\.current,payment\.current,review,from,draft\.current\)/g)?.length,3,'success, failure and pending each check the payment still on screen');
 });
 
 test('Send as a link opens a review; only its Create link mints, after the settle guard, and Edit keeps the fields',()=>{
@@ -409,11 +409,19 @@ test('the secondary action of the review and result panels is a full-width stack
  const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
  assert.ok(glass.includes('.stock-page .stock-review>button.stock-ghost{justify-self:stretch;width:100%;border-radius:16px;min-height:47px}'));
  assert.equal(glass.match(/stock-review>button\.stock-ghost/g)?.length,1,'one selector');
- const panels=[view(),renderToStaticMarkup(createElement(LinkReview,{amount:'1 sats',onCreate:()=>{},onEdit:()=>{}})),...[{},{error:'x'},{error:'x',unknown:true}].map(props=>renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{},...props})))];
+ const panels=[view(),renderToStaticMarkup(createElement(LinkReview,{amount:'1 sats',onCreate:()=>{},onEdit:()=>{}})),...[{},{funded:true},{error:'x'},{error:'x',unknown:true}].map(props=>renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{},...props})))];
  for(const html of panels)if(html.includes('stock-ghost'))assert.match(html,/^<div class="stock-send stock-review">(?:(?!<div).)*<button type="button" class="stock-ghost"/,'a direct child of the panel');
  const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8'),wallet=page();
- assert.equal(review.match(/className="stock-send stock-review"/g)?.length,4,'the four panel roots: review, link review, sent, not sent or not confirmed');
+ assert.equal(review.match(/className="stock-send stock-review"/g)?.length,5,'review, link review, funded, sent and failed panels');
  assert.doesNotMatch(wallet,/stock-review"/,'no other panel wears the class');
+});
+
+test('a funded swap never offers a repeat payment or a success checkmark',()=>{
+ const review=paymentReview(quote({railId:'onchain-swap',amount:1000,fee:90,total:1090}),{to:'tb1ptest'});
+ assert.match(view({review}),/Bitcoin swap.*public on Bitcoin/);
+ const html=renderToStaticMarkup(createElement(SendResult,{review,funded:true,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
+ assert.match(html,/Swap funded.*Open Activity/);
+ assert.doesNotMatch(html,/stock-result-mark|>Sent<|Send another|Back to payment/);
 });
 
 test('a long memo is measured once while folded, and shown plain when its two lines already hold it',()=>{
@@ -434,9 +442,9 @@ test('a settling payment takes the Send panel only while Send shows, it still ow
  const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
  assert.ok(submit.includes('return;const from=draft.current;let started=false,owns=false;'),'the draft is captured in submit before the send');
  assert.ok(submit.includes('error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}'),'the failure goes through it');
- assert.ok(submit.includes(',()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'the success is decided through it at settle, and the callback refuses the amount reset exactly when the draft changed');
+ assert.ok(submit.includes(',()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);},()=>{')&&submit.includes('}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'the success is decided through it at settle, and the callback refuses the amount reset exactly when the draft changed');
  assert.ok(wallet.includes('draft.current={to,amount,assetId,withSats};'),'written during render, like sendShown');
- assert.ok(wallet.includes("await handle.settled({timeoutMs:30*60_000}).finally(()=>{handleBusy.current=false;});\r\n   const kept=settled?.()===false;\r\n   if(!kept&&mounted.current&&!restoring.current)setAmount('');".replace(/\r\n/g,wallet.includes('\r\n')?'\r\n':'\n')),'run calls back before its own amount reset, and clears only when the callback did not refuse');
+ assert.ok(wallet.includes("const stage=await paymentStage(handle).finally(()=>{handleBusy.current=false;});")&&wallet.includes("const kept=settled?.()===false;\r\n   if(!kept&&mounted.current&&!restoring.current)setAmount('');".replace(/\r\n/g,wallet.includes('\r\n')?'\r\n':'\n')),'run calls back before its own amount reset, and clears only when the callback did not refuse');
  assert.ok(wallet.includes('settled?:()=>boolean|void'),'callers without a settle callback clear as today');
 });
 

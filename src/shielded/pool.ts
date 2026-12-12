@@ -16,6 +16,13 @@ export const poolApiOf=(origin:string,fetcher:typeof fetch=fetch,page?:number,on
  return isPrivateFetch(fetcher)?markPrivatePoolPage(markPrivatePoolApi(api),page??privatePoolPage(fetcher)):api;
 };
 export const DUST=330;
+const statusReads=new WeakMap<RollupPoolStatus,{origin:string;private:boolean;at:number}>();
+export function recentPoolStatus(status:RollupPoolStatus,origin:string,networkPrivacy:boolean){
+ const read=statusReads.get(status);
+ if(!read||read.origin!==origin||read.private!==networkPrivacy)return false;
+ const age=Date.now()-read.at;
+ return age>=0&&age<15_000;
+}
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const READ_TIMEOUT_MS=60_000,WRITE_BODY_TIMEOUT_MS=15_000;
 /** A write's answer body, read within 15 s of its headers. A body still arriving then is cancelled through its own reader (json() would lock the stream against cancel) and throws, as an unreadable body does. */
@@ -52,6 +59,7 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   }
   if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'request',request:progressRequest,attempt:attempt+1});
   beforeRequest?.();
+  const statusAt=progressRequest==='status'?Date.now():undefined;
   let response:Response|undefined,json:any;
   // A batch page runs to ~0.5 MB, hence a minute; a POST gets no bound, since aborting it could resend a spend the pool is still admitting.
   const read=body===undefined?new AbortController():undefined,timer=read&&setTimeout(()=>read.abort(new Error(`The pool did not answer within ${READ_TIMEOUT_MS/1000} s.`)),READ_TIMEOUT_MS);
@@ -71,6 +79,7 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
     if(!privateMutation&&attempt<4)continue;
    }
    if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status),typeof metadata.code==='string'?{code:metadata.code}:{},typeof metadata.instance==='string'?{instance:metadata.instance}:{});
+   if(statusAt!==undefined&&json?.phase==='ready')statusReads.set(json,{origin,private:isPrivateFetch(fetcher),at:statusAt});
    return json as T;
   }
   // A sealed 502 (an oversize page or a dead pool) and a sealed unavailable (its three relay attempts spent, caught above) would only repeat, so each gets one try.

@@ -21,6 +21,7 @@ export function Icon({name,size=20,className=''}:{name:string;size?:number;class
  info:<><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></>,
  copy:<><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></>,
  close:<path d="m6 6 12 12M18 6 6 18"/>,
+ bitcoin:<><path d="M7 5h7a3.5 3.5 0 0 1 0 7H9m5 0h1a3.5 3.5 0 0 1 0 7H7M9 5v14m2-17v3m4-3v3m-4 14v3m4-3v3"/></>,
  wallet:<><path d="M20 7V5a2 2 0 0 0-2-2H5a3 3 0 0 0 0 6h15v11H5a3 3 0 0 1-3-3V6"/><path d="M20 11h-6v5h6M16 13.5h.01"/></>,
  test:<><path d="M9 3h6M10 3v6L4 19a1 1 0 0 0 1 2h14a1 1 0 0 0 1-2L14 9V3M8 14h8"/></>,
  download:<><path d="M12 3v12m-4-4 4 4 4-4M4 15v6h16v-6"/></>,

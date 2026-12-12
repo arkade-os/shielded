@@ -15,9 +15,17 @@ A private pool for Bitcoin and Arkade assets on Arkade. Inside the pool, value m
 - Anyone can list an Arkade asset by sending one unit and 330 sats to the pool address; the operator turns it into that asset's reserve.
 - The operator renews the head and reserves in fresh batch swaps, eight reserves per swap, 48 hours before they expire.
 
+## Bitcoin on Mutinynet
+
+**Receive → Bitcoin** registers one fresh address with the Mutinynet executor. The wallet shows it only after saving the watch. Use the displayed minimum and send once. The executor can charge up to 100 sats. After confirmation the executor boards the coin without an interactive batch. Open the wallet to forward that coin alone to a dedicated child key and shield it. The pool deposit fee also applies. Keep this device's data until the funds are shielded. The phrase derives the keys, but a new device cannot reconstruct all executor registrations.
+
+**Send** accepts a Bitcoin address or payment link. A Taproot destination uses an intent swap. Review shows the recipient amount, fee, total and expiry. One private note must cover the total. After funding, Activity tracks the swap through confirmation or refund. Keep the saved swap records and reopen the wallet to complete pending work. Other supported Bitcoin addresses use the existing batch exit where a live batch stream is available.
+
+On-chain amounts, timing and addresses are public. The executor can link a deposit to its payout. A solver can correlate its swap with the Bitcoin payment. Tor and the sealed transport isolate requests, but neither hides information disclosed to the services or written on-chain. For a private transfer inside the pool, use the Shielded address.
+
 ## Lightning privacy and recovery
 
-The wallet requests Lightning quotes only after **Get quote**. That action shares the invoice or Lightning address and amount with its payment service. Sending funds the verified HTLC directly from one pool note, including the swap fee; ordinary Arkade coins are never added. Each send refund and receive invoice uses its own HD child key and payout address. Receive and refund payouts return to the pool one coin at a time, signed with that child's key.
+The wallet requests Lightning quotes only after **Review**. That action shares the invoice or Lightning address and amount with its payment service. Sending funds the verified HTLC directly from one pool note, including the swap fee; ordinary Arkade coins are never added. Each send refund and receive invoice uses its own HD child key and payout address. Receive and refund payouts return to the pool one coin at a time, signed with that child's key.
 
 A Lightning address remains a permanent alias. The wallet derives its payout keys locally on a dedicated branch (`2/7`) and binds the alias to one Arkade address and claim key at a time; the service never receives a descriptor, extended key, fingerprint or derivation path. The wallet binds a new address after the current one receives a payment, and otherwise once a day. Payers between two rotations share one address, so they and the Arkade operator can link those payments, and the service can link every address it served to the alias. Every address ever bound stays watched. Direct swaps use a separate branch (`2/8`); both branches keep durable counters shared across pools.
 

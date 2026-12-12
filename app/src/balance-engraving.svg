@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-180 -180 360 360" fill="none" stroke-width=".58">
+ <defs>
+  <path id="petal" d="M0 -88C-53 -90 -98 -155 -24 -163C54 -171 78 -58 0 -49S-76 -149 5 -155C85 -161 73 -87 0 -88Z"/>
+  <g id="quarter">
+   <use xlink:href="#petal"/>
+   <use xlink:href="#petal" transform="rotate(10)"/>
+   <use xlink:href="#petal" transform="rotate(20)"/>
+   <use xlink:href="#petal" transform="rotate(30)"/>
+   <use xlink:href="#petal" transform="rotate(40)"/>
+   <use xlink:href="#petal" transform="rotate(50)"/>
+   <use xlink:href="#petal" transform="rotate(60)"/>
+   <use xlink:href="#petal" transform="rotate(70)"/>
+   <use xlink:href="#petal" transform="rotate(80)"/>
+  </g>
+  <g id="rosette">
+   <use xlink:href="#quarter"/>
+   <use xlink:href="#quarter" transform="rotate(90)"/>
+   <use xlink:href="#quarter" transform="rotate(180)"/>
+   <use xlink:href="#quarter" transform="rotate(270)"/>
+  </g>
+ </defs>
+ <use xlink:href="#rosette" stroke="#abd7dd"/>
+ <use xlink:href="#rosette" stroke="#dfc18d" transform="rotate(5) scale(.92)"/>
+ <use xlink:href="#rosette" stroke="#dfc18d" stroke-width="1.2" transform="scale(.31)"/>
+ <g stroke="#f1d69b">
+  <circle r="175" stroke-dasharray=".8 4.7" stroke-width="5"/>
+  <circle r="170"/>
+  <circle r="44"/>
+  <circle r="42"/>
+  <circle r="36" stroke-dasharray="1 1.83" stroke-width="4"/>
+  <path d="M0 -21Q11 -15 16 -15V1Q16 13 0 23Q-16 13 -16 1V-15Q-11 -15 0 -21Z" stroke-width="1.6"/>
+  <path d="M6 -7C-6 -15 -13 -1 0 0S6 15 -7 8" stroke-linecap="round" stroke-width="2.4"/>
+ </g>
+</svg>

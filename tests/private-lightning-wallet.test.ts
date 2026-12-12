@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {indexedDB} from 'fake-indexeddb';
 import {ArkAddress,ConditionMultisigTapscript,ConditionWitness,ContractManager,DefaultVtxo,InMemoryContractRepository,InMemoryWalletRepository,MnemonicIdentity,P2A,ProviderUnavailableError,SingleKey,Transaction,UnilateralExit,VtxoScript,deriveDescriptorLeafPubKey,getNetwork,onchainRail,provisionClaimSecret,provisionRefundKey,resolveDescriptorSigner,sequenceToTimelock,setArkPsbtField,timelockToSequence,type Wallet} from '@arkade-os/sdk';
-import {Script} from '@scure/btc-signer';
+import {Script,ScriptNum} from '@scure/btc-signer';
+import {ExecutorContractHandler,OperatorKeyTweak,Wallet as RealWallet,getArkPsbtFields,type VirtualCoin} from '@arkade-os/sdk';
+import operatorInfo from './fixtures/ark-info.json' with {type:'json'};
+import {bitcoinMinimum,forwardBitcoin} from '../src/shielded/bitcoin-receive.ts';
 import {sha256} from '@noble/hashes/sha2.js';
 import {ripemd160} from '@noble/hashes/legacy.js';
 import {InMemoryAssetSwapRepository,UnsupportedRoute,btcOn,type Quote,type SwapClient,type SwapClientConfig,type SwapRecord,type SwapUpdate} from '@arkade-os/swap';
@@ -13,16 +16,21 @@ import {recoveryPhraseOf} from '../packages/protocol/src/wallet-keys.ts';
 import {destinationFieldOf} from '../packages/protocol/src/rollup/notes.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {IndexedDbLightningRepository,InMemoryLightningRepository,type LightningRepository} from '../src/shielded/lightning-repository.ts';
-import {LightningSessionBusy,artifactWallet,createPrivateLightning,lightningOwner,lightningSigner,materializeLightningArtifact,sealedContractReads,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
+import {LightningSessionBusy,artifactWallet,createPrivateLightning,lightningOwner,lightningSigner,materializeLightningArtifact,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
 import {PAYOUT_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
 import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shielded/lightning-exit-witness.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
-import {outcomeUnknown,pageActivityHistory} from '../app/src/shielded-page.ts';
+import {outcomeUnknown,pageActivityHistory,paymentStage} from '../app/src/shielded-page.ts';
 import {NO_SWAP_LINE,noSwapErrorText} from '../app/src/rollup-client.ts';
 import {receiveBranch,receiveDestination} from '../src/shielded/lnurl-receive.ts';
 import {PRIVATE_PAYOUT_WINDOW} from '../src/shielded/network-privacy.ts';
 import {IsolatedIndexerProvider} from '../src/native/providers.ts';
+import {CSVMultisigTapscript,PaymentRouter,UnifiedHTLC} from '@arkade-os/sdk';
+import {createSwapClient} from '@arkade-os/swap';
+import {Address,OutScript} from '@scure/btc-signer';
+import {lightningRails} from '../src/shielded/lightning.ts';
+import {SHIELDED_PRIORITY} from '../src/shielded/rails.ts';
 
 globalThis.indexedDB=indexedDB;
 const owner='owner',pool='pool',secret='11'.repeat(32);
@@ -701,6 +709,170 @@ test('startup refuses an artifact with a descriptor but incomplete payout settin
  await assert.rejects(createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false}),/Incomplete saved Lightning artifact/);
 });
 
+const mutiny=getNetwork('mutinynet'),keyAt=(n:number)=>schnorr.getPublicKey(new Uint8Array(32).fill(n));
+const bitcoinAddress=Address(mutiny).encode({type:'tr',pubkey:keyAt(6)});
+function onchainAnswer(request:any){
+ const t=request.profile,now=Math.floor(Date.now()/1000),give=Number(request.amount)+50,fee=BigInt(t.max_network_fee);
+ const seconds=(n:number)=>({type:'seconds' as const,value:BigInt(n)}),delay=seconds(4096);
+ const shared={operatorKey:server,preimageHash:ripemd160(hex.decode(t.payment_hash))};
+ const lock=UnifiedHTLC.script({...shared,rail:'arkade',sender:hex.decode(t.client_refund_pubkey),receiver:keyAt(1),
+  refundLocktime:BigInt(now+720_000),claimDelay:delay,jointRefundDelay:delay,soloRefundDelay:seconds(720_384),
+  senderScript:ArkAddress.decode(t.refund_address).pkScript.slice(2),receiverScript:keyAt(8),minClaimSat:BigInt(give),claimFeeCapSat:0n});
+ const payout=UnifiedHTLC.script({...shared,rail:'bitcoin',sender:keyAt(7),receiver:hex.decode(t.payout_pubkey),
+  refundLocktime:BigInt(now+86_400),claimDelay:seconds(360_960),jointRefundDelay:seconds(360_448),soloRefundDelay:seconds(360_448),
+  minExitDelay:seconds(8192),senderScript:keyAt(9),receiverScript:hex.decode(t.payout_pk_script).slice(2),minClaimSat:BigInt(request.amount)-fee,claimFeeCapSat:fee});
+ return {v:1,type:'rfq_quote',contract_version:'unified-htlc-v1',rfq_id:request.rfq_id,pair:request.pair,from_amount:give,to_amount:Number(request.amount),
+  valid_until:now+3600,refund_locktime:now+720_000,solver_pubkey:hex.encode(keyAt(1)),profile:{
+   lockup_address:lock.address('tark',server).encode(),receiver_pk_script:'5120'+hex.encode(keyAt(8)),htlc_pubkey:hex.encode(keyAt(7)),
+   htlc_locktime:now+86_400,htlc_address:payout.onchainAddress(mutiny),min_confirmations:2,refund_without_receiver_delay:720_384,
+   amount:String(give),htlc_refund_pk_script:'5120'+hex.encode(keyAt(9)),htlc_refund_delay:360_448,htlc_claim_delay:360_960,max_network_fee:String(fee)}};
+}
+
+async function bitcoinSendFixture(){
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),requests:any[]=[],errors:Error[]=[],discovery_pubkey=hex.encode(keyAt(4));
+ const asset={name:'Bitcoin',ticker:'BTC',decimals:8},card={solver:'solver',discovery_pubkey,transports:{nostr:{relays:['wss://relay.test']}},
+  base_asset:{id:btcOn('arkade','mutinynet'),...asset},quote_asset:{id:btcOn('bitcoin','mutinynet'),...asset},fee_bps:50,
+  min_base_amount:'1000',max_base_amount:'1000000',min_quote_amount:'1000',max_quote_amount:'1000000',source:'https://registry.example/mutinynet.json',sourceType:'registry' as const};
+ const chain={getFeeRate:async()=>2,getChainTip:async()=>({height:100,time:10}),getCoins:async()=>[],getTransactions:async()=>[]};
+ const indexer={getVtxos:async()=>({vtxos:[]})},manager=await f.base.getContractManager(),reads:string[]=[];
+ manager.getContracts=async filter=>f.contracts.filter(c=>!filter?.script||filter.script===c.script);
+ Object.assign(f.base,{network:mutiny,getAddress:async()=>script.address('tark',server).encode(),onchainProvider:chain,getOutputIndexer:async()=>indexer,
+  getTransactionHistory:async()=>{reads.push('history');return [];},getVtxos:async()=>{reads.push('payout scan');return [];},getOperatorInfo:async()=>({
+  checkpointTapscript:hex.encode(CSVMultisigTapscript.encode({timelock:{type:'seconds',value:4096n},pubkeys:[server]}).script),
+  signerPubkey:hex.encode(server),network:'mutinynet',dust:330n,vtxoMinAmount:0n,unilateralExitDelay:4096n,boardingExitDelay:8192n,deprecatedSigners:[]})});
+ Object.assign(f.wallet,{account:{spendableNotes:()=>[{amount:100_000n}]},canWithdraw:(n:bigint)=>n<=100_000n});
+ const callbacks=new Set<(update:SwapUpdate)=>void>();
+ const clientFactory=(config:SwapClientConfig)=>{
+  const client=createSwapClient(config),onUpdate=client.onUpdate.bind(client);
+  assert.equal((config.corridors?.onchain?.chain as {provider:unknown}).provider,chain);
+  return {...client,onUpdate(fn:(update:SwapUpdate)=>void){const off=onUpdate(fn);callbacks.add(fn);return ()=>{off();callbacks.delete(fn);};}} as SwapClient;
+ };
+ const open=()=>createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,
+  onError:error=>errors.push(error),discovery:{snapshot:[card]},transportFor:()=>({attestedResponder:discovery_pubkey,requestQuote:async(request:any)=>{requests.push(request);return onchainAnswer(request);},status:async()=>null,close:async()=>{}} as never)});
+ const service=await open(),namespace=`shielded-lightning-${await lightningOwner(f.base)}-${pool}-lightning-0`,router=new PaymentRouter({wallet:f.wallet,prefs:{priority:SHIELDED_PRIORITY}});
+ for(const rail of lightningRails(f.wallet,service))router.use(rail);
+ return {...f,service,open,router,journal,requests,errors,callbacks,reads,repo:()=>f.repositories.get(namespace)!};
+}
+
+test('Bitcoin intent quotes and accepts with the installed swap SDK, paying one claim budget and using independent recoverable keys',async()=>{
+ const f=await bitcoinSendFixture();
+ try{
+  const q=await f.router.route({raw:`bitcoin:${bitcoinAddress}?amount=0.0005`}),req=f.requests[0],fee=Number(req.profile.max_network_fee);
+  assert.equal(q.railId,'onchain-swap');assert.equal(f.requests.length,1);assert.equal(req.amount_side,'to');assert.ok(fee>0);
+  assert.equal(Number(req.amount),50_000+fee);assert.deepEqual([q.amount,q.fee,q.total],[50_000,50+fee,50_050+fee]);
+  assert.notEqual(req.profile.client_refund_pubkey,req.profile.payout_pubkey);assert.deepEqual(f.reads,[]);
+  const [artifact]=await f.journal.artifacts(await lightningOwner(f.base),pool);
+  const view=await artifactWallet(f.base,artifact!,async()=>{throw new Error('test');},()=>0);
+  assert.equal(hex.encode((await provisionClaimSecret(view)).paymentHash),req.profile.payment_hash);
+  assert.equal((await provisionRefundKey(view)).address,req.profile.refund_address);
+  const handle=await q.send();
+  for(let n=0;n<10&&!f.funded.length;n++)await flushTasks();
+  assert.equal(f.funded.length,1);
+  const record=await f.repo().getSwapRecord(String(q.meta?.quoteId));assert.ok(record?.family==='rfq'&&record.kind==='onchain_send');
+  assert.deepEqual(f.funded.map(args=>args.slice(1,4)),[[req.profile.payment_hash,record.lockupAddress,BigInt(q.total)]]);
+  assert.equal(record.fundingTxid,'ab'.repeat(32));assert.equal((await f.service.getActivityHistory())[0]!.intent?.outcome,'pending');
+  for(let n=0;n<10&&handle.status==='pending';n++)await flushTasks();
+  assert.equal(handle.status,'sent');
+  assert.equal(await paymentStage(handle),'funded');
+  await f.repo().saveSwapRecord({...record,state:'settled',profile:{...record.profile,claimTxid:'cd'.repeat(32)}});
+  for(const emit of f.callbacks)emit({swap:{id:`rfq:${record.id}`,fundingTxid:record.fundingTxid},outcome:'claimed'} as SwapUpdate);
+  assert.equal((await handle.settled({timeoutMs:1000})).swapId,`rfq:${record.id}`);await flushTasks();
+  assert.equal((await f.journal.artifacts(await lightningOwner(f.base),pool))[0]?.state,'ended');
+ }finally{await f.service[Symbol.asyncDispose]();}
+ const restored=await f.open();
+ try{
+  const [row]=await restored.getActivityHistory();assert.equal(row?.intent?.outcome,'claimed');
+  assert.deepEqual(row?.intent?.metadata,{to:bitcoinAddress,delivered:50_000,fundingTxid:'ab'.repeat(32),onchainTxid:'cd'.repeat(32)});
+  assert.equal(f.funded.length,1);assert.deepEqual(f.errors,[]);
+ }finally{await restored[Symbol.asyncDispose]();}
+});
+
+test('Bitcoin intent reload keeps one pending payment and its destination until the chain settles',async()=>{
+ const f=await bitcoinSendFixture(),submitted:Transaction[]=[];
+ let htlc:string,amount:number;
+ try{
+  const q=await f.service.quote({to:bitcoinAddress,amount:50_000n,amountOn:'take'});
+  const swap=await f.service.accept(q);assert.equal(swap.fundingTxid,'ab'.repeat(32));
+  assert.equal(f.funded.length,1);
+  const record=await f.repo().getSwapRecord(q.id);assert.ok(record?.family==='rfq');
+  htlc=String(record.profile.htlcAddress);amount=Number(f.requests[0].amount);
+ }finally{await f.service[Symbol.asyncDispose]();}
+ const funding=new Transaction();
+ funding.addInput({txid:new Uint8Array(32).fill(42),index:0});
+ funding.addOutput({amount:BigInt(amount),script:OutScript.encode(Address(mutiny).decode(htlc)!)});
+ const chain=Object.assign(f.base.onchainProvider,{getCoins:async(address:string)=>address===htlc?[{txid:funding.id,vout:0,value:amount,status:{confirmed:true,block_height:99,block_time:1}}]:[],
+  getRawTransaction:async(txid:string)=>{assert.equal(txid,funding.id);return funding.toBytes();},watchAddresses:async()=>()=>{},
+  getTxStatus:async()=>({confirmed:false}),getTxOutspend:async()=>({spent:false})});
+ const actual=await RealWallet.create({identity:root,walletMode:'hd',settlementConfig:false,onchainProvider:chain,
+  storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository()},
+  arkProvider:{getInfo:async()=>({...operatorInfo,signerPubkey:'02'+hex.encode(server),unilateralExitDelay:4096n,boardingExitDelay:8192n}),
+   cosignOnchainTx:async(encoded:string)=>{const tx=Transaction.fromPSBT(base64.decode(encoded));submitted.push(tx);return tx.id;}} as never,
+  indexerProvider:{getVtxos:async()=>({vtxos:[]}),subscribeForScripts:async()=>'sub',getSubscription:async function*(){},unsubscribeForScripts:async()=>{}} as never});
+ f.base.cosignOnchainTx=actual.cosignOnchainTx.bind(actual);
+ try{
+  const resumed=await f.open();
+  try{
+   for(let n=0;n<10&&!submitted.length;n++)await flushTasks();
+   const [row]=await resumed.getActivityHistory();
+   assert.equal(row?.settled,false);assert.equal(row?.intent?.outcome,'pending');assert.equal(row?.intent?.metadata?.to,bitcoinAddress);
+   assert.equal(f.funded.length,1);assert.equal(f.requests.length,1);assert.deepEqual(f.errors,[]);
+   assert.equal(submitted.length,1);
+   const [claim]=submitted;assert.equal(claim!.inputsLength,1);assert.equal(claim!.outputsLength,2);
+   assert.equal(claim!.getOutput(1).amount,0n);
+   assert.equal(hex.encode(claim!.getInput(0).txid!),funding.id);assert.equal(claim!.getOutput(0).amount,50_000n);
+   assert.equal(hex.encode(claim!.getOutput(0).script!),'5120'+hex.encode(keyAt(6)));
+  }finally{await resumed[Symbol.asyncDispose]();}
+ }finally{await actual.dispose();}
+});
+
+test('Bitcoin intent fails locally for impossible amounts, refuses an altered payout and never retries a public exit',async()=>{
+ const f=await bitcoinSendFixture();let exits=0;
+ f.router.use({id:'onchain',match:()=>true,quote:async()=>{exits++;throw new Error('ordinary exit');}});
+ try{
+  await assert.rejects(f.router.route({raw:bitcoinAddress,amount:200_000}),/unreserved/);
+  await assert.rejects(f.router.route({raw:bitcoinAddress,amount:100}),/at least 330/);
+  await assert.rejects(f.router.route({raw:`bitcoin:${bitcoinAddress}?amount=0.0005`,amount:50_001}),/Check the Bitcoin address/);
+  assert.equal(f.requests.length,0);
+  const q=await f.router.route({raw:bitcoinAddress,amount:50_000});
+  const repo=f.repo(),get=repo.getSwapRecord.bind(repo);
+  repo.getSwapRecord=async id=>{const record=await get(id);return record?.family==='rfq'?{...record,profile:{...record.profile,payoutPkScript:'5120'+hex.encode(keyAt(22))}}:record;};
+  await assert.rejects((await q.send()).settled({timeoutMs:1000}),/saved Bitcoin payout/);
+  assert.deepEqual([f.funded.length,f.requests.length,exits],[0,1,0]);
+ }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('a saved pre-upgrade Lightning send resolves through the legacy driver without issuing new funding',async()=>{
+ const {lightningSendContract,registerLockupContract}=await import('@arkade-os/swap-legacy/protocol');
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),owner=await lightningOwner(f.base),errors:Error[]=[];
+ const now=Math.floor(Date.now()/1000),id='saved-vhtlc',artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(owner,pool,'send'));
+ await journal.updateArtifact(owner,pool,{...artifact,state:'accepted',quoteId:id,expiresAt:now-5});
+ const preimage=new Uint8Array(32).fill(7),paymentHash=hex.encode(sha256(preimage)),funding='aa'.repeat(32);
+ const lock=lightningSendContract({solverPubkey:keyAt(1),operatorPubkey:server,paymentHash,refundLocktime:now+60_000,claimDelay:4096,
+  emulatorPubkey:keyAt(9),refundPkScript:hex.decode(artifact.script!),senderPubkey:deriveDescriptorLeafPubKey(artifact.descriptor!),receiverPkScript:script.pkScript});
+ const lockupAddress=lock.address('tark',server).encode(),manager=await f.base.getContractManager();
+ Object.assign(manager,{getUnsupportedContracts:async()=>[]});
+ manager.getContracts=async filter=>f.contracts.filter(c=>!filter?.script||filter.script===c.script);
+ await registerLockupContract(manager as never,lock,lockupAddress);
+ const tx=new Transaction({allowUnknownInputs:true,allowUnknownOutputs:true});
+ tx.addInput({txid:funding,index:1,tapLeafScript:[lock.claim()]});tx.addOutput({script:script.pkScript,amount:2113n});setArkPsbtField(tx,0,ConditionWitness,[preimage]);
+ const indexer={getVtxos:async()=>({vtxos:[{txid:funding,vout:1,spentBy:tx.id,arkTxId:'bb'.repeat(32)}]}),getVirtualTxs:async()=>({txs:[base64.encode(tx.toPSBT())]})};
+ Object.assign(f.base,{network:mutiny,getOutputIndexer:async()=>indexer,indexerProvider:indexer,getOperatorInfo:async()=>operatorInfo});
+ const repo=f.repositoryFor(`shielded-lightning-${owner}-${pool}-${artifact.id}`),give=btcOn('arkade','mutinynet'),take=btcOn('bolt11','mutinynet');
+ await repo.saveSwapRecord({id,family:'rfq',kind:'lightning_send',rfqId:'old-rfq',state:'pending',lockupAddress,lockupPkScript:hex.encode(lock.pkScript),lock:{hash:paymentHash},
+  route:{give:{corridor:'arkade',asset:give,instrument:{kind:'wallet'}},take:{corridor:'lightning',asset:take,instrument:{kind:'invoice',bolt11:'stored'}}},
+  profile:{hashlock:{paymentHash}},fundingTxid:funding,give:{asset:give,amount:'2113'},take:{asset:take,amount:'2100'},fee:{asset:give,amount:'13'},
+  market:{kind:'restored',backend:'rfq'},createdAt:now-30,updatedAt:now-10,expiresAt:now-5} as unknown as SwapRecord);
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,discovery:{snapshot:[]},repositoryFor:f.repositoryFor,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  const updates:unknown[]=[];service.onUpdate(({swap,outcome})=>updates.push({id:swap.id,outcome}));
+  await flushTasks();assert.deepEqual(errors,[]);assert.equal(f.funded.length,0);
+  const saved=await repo.getSwapRecord(id);assert.ok(saved?.family==='rfq');assert.equal(saved.state,'settled');
+  assert.deepEqual(updates,[{id:`rfq:${id}`,outcome:'paid'}]);
+  assert.equal((await service.getActivityHistory())[0]?.intent?.outcome,'paid');
+  assert.equal((await journal.artifacts(owner,pool))[0]?.state,'ended');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
 test('private Lightning funds only the verified full HTLC from the pool and persists distinct unpaid receive artifacts',async()=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository();
  const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
@@ -1293,6 +1465,140 @@ const payoutCoin=(script:string,value=20_041)=>({txid:'ab'.repeat(32),vout:0,val
 const exitService=(f:ReturnType<typeof serviceFixture>,journal:LightningRepository,onError?:(error:Error)=>void)=>
  createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,...(onError?{onError}:{})});
 
+async function bitcoinFixture(){
+ const f=serviceFixture(),network=getNetwork('mutinynet'),operatorPubkey='02'+hex.encode(server),batchCosignerPubkey=hex.encode(await SingleKey.fromPrivateKey(new Uint8Array(32).fill(4)).compressedPublicKey());
+ const manager=await f.base.getContractManager();
+ Object.assign(manager,{updateContract:async(script:string,changes:unknown)=>Object.assign(f.contracts.find(c=>c.script===script),changes)});
+ Object.assign(f.base,{network,getAddress:()=>f.wallet.getAddress(),getOperatorInfo:async()=>({network:'mutinynet',signerPubkey:operatorPubkey,boardingExitDelay:144n,unilateralExitDelay:144n,vtxoTreeExpiry:604800n})});
+ const requests:string[]=[],state={badAddress:false,expired:false,network:'mutinynet'};
+ const fetch:typeof globalThis.fetch=async(url,init)=>{
+  requests.push(String(url));
+  if(String(url)==='https://executor.mutinynet.arkade.sh/v1/info')return Response.json({network:state.network,operatorPubkey,batchCosignerPubkey,version:'test'});
+  assert.equal(String(url),'https://executor.mutinynet.arkade.sh/v1/delegation');assert.equal(init?.method,'POST');
+  const {templateId,variables}=JSON.parse(String(init?.body)),num=(key:string)=>Number(ScriptNum().decode(hex.decode(variables[key])));
+  assert.deepEqual(Object.keys(variables).sort(),['boarding_exit_delay','exit_delay','max_fee','owner','renewal_window']);
+  const watched=ExecutorContractHandler.createScript(ExecutorContractHandler.serializeParams({template:'boarding',owner:hex.decode(variables.owner),
+   exitDelay:num('exit_delay'),boardingExitDelay:num('boarding_exit_delay'),renewalWindow:num('renewal_window'),maxFee:num('max_fee'),operatorPubKey:hex.decode(operatorPubkey),batchCosignerPubKey:hex.decode(batchCosignerPubkey)}));
+  const address=state.badAddress?BTC:watched.onchainAddress(network);
+  return Response.json({delegation:{id:1,status:'active',templateId,variables,expiresAt:state.expired?1:0,inputs:[{name:'boarding',address,onchain:true,script:hex.encode(watched.pkScript)}]}});
+ };
+ return {f,requests,state,fetch};
+}
+
+test('Bitcoin receive registers one fresh child per request, survives restart and forwards only the boarded coin into shielding',async t=>{
+ const {f,requests,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base);
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal);
+ try{
+  assert.deepEqual(requests,[]);
+  const first=await service.receiveBitcoin!(),other=await service.receiveBitcoin!();
+  assert.match(first.address,/^tb1p/);assert.notEqual(first.address,other.address);assert.equal(first.minSats,430);assert.equal(first.maxFee,100);
+  const [a,b]=await journal.artifacts(ownerKey,pool);
+  assert.equal(a!.boarding!.address,first.address);assert.notEqual(a!.address,b!.address);
+  assert.equal((await journal.payouts(ownerKey,pool)).length,2);
+  const renewals=f.contracts.filter(c=>c.params.template==='renewal');
+  assert.notEqual(renewals[0].params.owner,renewals[1].params.owner);
+  assert.notEqual(renewals[0].params.owner.slice(2),hex.encode(deriveDescriptorLeafPubKey(a!.descriptor!)));
+  const boarded=payoutCoin(renewals[0].script),foreign=payoutCoin('5120'+'42'.repeat(32)),sent:unknown[]=[];
+  f.base.getVtxos=async()=>[foreign,boarded] as never;
+  f.base.send=async(...args)=>{sent.push(args[0]);return 'ef'.repeat(32);};
+  for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:boarded.script});
+  await flushTasks();assert.ok(first.received.aborted);assert.ok(!other.received.aborted);
+  assert.deepEqual(sent,[{selectedVtxos:[boarded],recipients:[{address:a!.address,amount:boarded.value}]}]);
+  await service[Symbol.asyncDispose]();f.contracts.splice(0);requests.length=0;
+  const payout={...payoutCoin(a!.script!),txid:'ef'.repeat(32)};
+  f.base.getVtxos=async()=>[foreign,boarded,payout] as never;
+  const reopened=await exitService(f,journal);
+  try{
+   await flushTasks();assert.deepEqual(requests,[]);assert.equal(sent.length,1);assert.equal(f.shielded.length,1);
+   assert.equal(f.shielded[0]![0].script,a!.script);assert.equal(f.shielded[0]![3].bitcoin,true);
+   f.contracts.find(c=>c.script===a!.script).vtxos=[payout];
+   const [received]=await reopened.getActivityHistory();
+   assert.equal(received!.intent?.label,'Received on-chain');assert.equal(received!.intent?.metadata?.rail,'bitcoin');
+  }finally{await reopened[Symbol.asyncDispose]();}
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('Bitcoin receive refuses a different network, address substitution, expired watches and cancelled requests',async t=>{
+ const {f,state,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository();
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal);
+ try{
+  state.network='bitcoin';await assert.rejects(service.receiveBitcoin!(),/executor runs on/);
+  state.network='mutinynet';state.badAddress=true;await assert.rejects(service.receiveBitcoin!(),/derived a different address/);
+  state.badAddress=false;state.expired=true;await assert.rejects(service.receiveBitcoin!(),/watch expired/);
+  await assert.rejects(service.receiveBitcoin!(AbortSignal.abort()),/abort/i);
+  assert.deepEqual(await journal.payouts(await lightningOwner(f.base),pool),[]);
+  assert.equal(bitcoinMinimum({fixedSats:99,bps:10}),529);assert.equal(bitcoinMinimum({fixedSats:10,bps:5000}),760);
+  assert.throws(()=>bitcoinMinimum({fixedSats:0,bps:10000}),/too little/);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('Bitcoin receive shares one address per open request and stops its isolated watch on payment or dismissal',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),request=new AbortController();
+ t.mock.method(globalThis,'fetch',fetch);
+ const observed:string[][]=[];let stopped=0,emit!:(txs:unknown[])=>void;
+ Object.assign(f.base,{onchainProvider:{watchAddresses:async(addresses:string[],callback:typeof emit)=>{observed.push(addresses);emit=callback;return ()=>{stopped++;};}}});
+ const service=await exitService(f,journal);
+ try{
+  const [a,b]=await Promise.all([service.receiveBitcoin!(request.signal),service.receiveBitcoin!(request.signal)]);
+  assert.equal(a,b);assert.deepEqual(observed,[[a.address]]);
+  emit([{vout:[{scriptpubkey_address:BTC,value:9000}]}]);assert.equal(a.received.aborted,false);
+  emit([{vout:[{scriptpubkey_address:a.address,value:9000}]}]);assert.equal(a.received.aborted,true);assert.equal(stopped,1);
+  const rotated=await service.receiveBitcoin!(request.signal);
+  assert.notEqual(rotated.address,a.address);assert.deepEqual(observed,[[a.address],[rotated.address]]);
+  request.abort();assert.equal(stopped,2);assert.equal(rotated.received.aborted,false);
+  await assert.rejects(service.receiveBitcoin!(request.signal),/abort/i);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('Bitcoin receive checks an uncertain forwarding spend against its own script before retrying',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,e=>errors.push(e));
+ try{
+  await service.receiveBitcoin!();
+  const row=f.contracts.find(c=>c.params.template==='renewal'),coin=payoutCoin(row.script),sends:unknown[]=[];
+  f.base.getVtxos=async()=>[coin] as never;
+  f.base.send=async(...args)=>{sends.push(args[0]);throw new Error('interrupted');};
+  const notify=async()=>{for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:coin.script});await flushTasks();};
+  await notify();assert.equal(sends.length,1);assert.equal(errors[0]?.message,'interrupted');
+  row.vtxos=[{...coin,isSpent:true}];await notify();assert.equal(sends.length,1);
+  assert.deepEqual(f.historyReads.at(-1),[{script:[row.script]},undefined,{maxSyncAgeMs:0,unspentOnly:true,requireSynced:true}]);
+  row.vtxos=[coin];await notify();assert.equal(sends.length,2);assert.deepEqual(sends[0],sends[1]);
+  const [activity]=await service.getActivityHistory();assert.equal(activity!.intent?.label,'Bitcoin deposit');assert.equal(activity!.settled,false);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('the SDK signs the full boarded output with its child key and includes its operator tweak',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),coins:VirtualCoin[]=[],submitted:Transaction[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const actual=await RealWallet.create({identity:root,walletMode:'hd',settlementConfig:false,
+  storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository()},
+  arkProvider:{getInfo:async()=>({...operatorInfo,signerPubkey:'02'+hex.encode(server),unilateralExitDelay:144n,boardingExitDelay:144n}),
+   submitTx:async(encoded:string)=>{submitted.push(Transaction.fromPSBT(base64.decode(encoded)));throw new Error('test submission stopped');}} as never,
+  indexerProvider:{getVtxos:async(query:{scripts:string[]})=>({vtxos:coins.filter(c=>query.scripts.includes(c.script))}),subscribeForScripts:async()=>'sub',getSubscription:async function*(){},unsubscribeForScripts:async()=>{}} as never,
+  onchainProvider:{getCoins:async()=>[],getTransactions:async()=>[],getChainTip:async()=>({height:1,time:1}),watchAddresses:async()=>()=>{}} as never});
+ try{
+  const service=await createPrivateLightning({wallet:f.wallet,companion:actual,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+  try{
+   const receive=await service.receiveBitcoin!();
+   const [artifact]=await journal.artifacts(await lightningOwner(actual),pool),manager=await actual.getContractManager();
+   const renewal=(await manager.getContracts()).find(c=>c.type==='executor'&&c.params.template==='renewal')!;
+   assert.equal(artifact!.boarding!.address,receive.address);
+   coins.push({...payoutCoin(renewal.script),status:{confirmed:true},expiresAt:new Date(Date.now()+604800000)});
+   const [coin]=await actual.getVtxos({withRecoverable:false});
+   assert.ok(coin?.operatorKeyTweaks?.length);
+   await assert.rejects(forwardBitcoin(actual,coin,{script:renewal.script,address:artifact!.address!},journal,await lightningOwner(actual),pool,new AbortController().signal));
+   assert.equal(submitted.length,1);
+   const tx=submitted[0]!,input=tx.getInput(0);
+   assert.equal(tx.inputsLength,1);assert.equal(hex.encode(tx.getOutput(0).script!),artifact!.script);assert.equal(tx.getOutput(0).amount,BigInt(coin.value));
+   assert.deepEqual(getArkPsbtFields(tx,0,OperatorKeyTweak),[coin.operatorKeyTweaks]);
+   assert.equal(hex.encode(input.tapScriptSig![0]![0].pubKey),renewal.params.owner!.slice(2));
+  }finally{await service[Symbol.asyncDispose]();}
+ }finally{await actual.dispose();}
+});
+
 test('an exit payout reserves a fresh HD key, persists it before the pool is asked, and holds it from the payout scan',async()=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),ownerKey=hex.encode(await root.xOnlyPublicKey());
  const service=await exitService(f,journal);
@@ -1508,12 +1814,12 @@ async function realManager(count:number,watched:number){
 }
 
 test('sealed, the retirer\'s read of one script rejects while the indexer is down, where the SDK alone would answer from its store',async()=>{
- const {manager,reads,rows,outage,dispose}=await realManager(2,2),split=sealedContractReads(manager),scope={script:[rows[0]!.script]},options={maxSyncAgeMs:0,unspentOnly:true};
+ const {manager,reads,rows,outage,dispose}=await realManager(2,2),scope={script:[rows[0]!.script]},options={maxSyncAgeMs:0,unspentOnly:true};
  try{
-  assert.equal((await split.getContractsWithVtxos(scope,undefined,{...options,requireSynced:true})).length,1);assert.deepEqual(reads,scope.script);
+  assert.equal((await manager.getContractsWithVtxos(scope,undefined,{...options,requireSynced:true})).length,1);assert.deepEqual(reads,scope.script);
   outage.on=true;
-  await assert.rejects(split.getContractsWithVtxos(scope,undefined,{...options,requireSynced:true}),/requires an online contract sync/);
-  assert.equal((await split.getContractsWithVtxos(scope,undefined,options)).length,1);
+  await assert.rejects(manager.getContractsWithVtxos(scope,undefined,{...options,requireSynced:true}),/requires an online contract sync/);
+  assert.equal((await manager.getContractsWithVtxos(scope,undefined,options)).length,1);
  }finally{await dispose();}
 });
 
@@ -1521,10 +1827,7 @@ test('sealed, a read of every companion contract syncs only the watched ones and
  const {manager,reads,rows,dispose}=await realManager(12,3);
  try{
   assert.equal((await manager.getContractsWithVtxos(undefined,undefined,{maxSyncAgeMs:0})).length,12);
-  assert.equal(new Set(reads).size,12,'the SDK alone syncs every contract on a full read');
-  reads.length=0;
-  assert.equal((await sealedContractReads(manager).getContractsWithVtxos(undefined,undefined,{maxSyncAgeMs:0})).length,12);
-  assert.deepEqual([...new Set(reads)].sort(),rows.slice(0,3).map(row=>row.script).sort(),'split, it syncs the three watched and reads the nine retained from the store');
+  assert.deepEqual([...new Set(reads)].sort(),rows.slice(0,3).map(row=>row.script).sort(),'the SDK syncs the three watched and reads the nine retained from the store');
   reads.length=0;await manager.getContractsWithVtxos({script:[rows[5]!.script]},undefined,{maxSyncAgeMs:0});
   assert.deepEqual(reads,[rows[5]!.script],'a scoped read is left as asked');
  }finally{await dispose();}
@@ -1535,7 +1838,7 @@ test('sealed, a contract whose watch state moves during a full read comes back e
  // The first inner read lets the other take its snapshot, then moves one contract each way before it reads.
  manager.getContractsWithVtxos=async(...args)=>{if(!moved){moved=true;await new Promise(resolve=>setImmediate(resolve));await manager.setContractWatchState(rows[0]!.script,'retained');await manager.setContractWatchState(rows[5]!.script,'watched');}return read(...args);};
  try{
-  const scripts=(await sealedContractReads(manager).getContractsWithVtxos()).map(row=>row.contract.script);
+  const scripts=(await manager.getContractsWithVtxos()).map(row=>row.contract.script);
   assert.ok(moved);assert.deepEqual([...scripts].sort(),rows.map(row=>row.script).sort());
  }finally{await dispose();}
 });

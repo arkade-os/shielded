@@ -62,6 +62,33 @@ test('isolated indexer drains each item and paginates the merged unique result',
  assert.deepEqual(await p.getVtxos({scripts:['a','b'],pageIndex:3,pageSize:2}),{vtxos:[],page:{current:3,next:2,total:2}});
 });
 
+test('installed SDK splits transaction and boarding lookups before dispatch',async t=>{
+ const a='ab'.repeat(32),b='bc'.repeat(32),indexer='https://ark.example',p=new IsolatedIndexerProvider(indexer),policy=new NativePolicy('https://pool.example');
+ policy.registerArk(indexer,indexer);
+ const calls:string[]=[];
+ t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL)=>{
+  const url=new URL(String(input));assert.equal(policy.classify(url.href).purpose,'indexer');calls.push(url.searchParams.toString());
+  if(url.pathname==='/v1/indexer/virtualTxs')return Response.json({txs:[url.searchParams.get('txids')]});
+  assert.equal(url.pathname,'/v1/indexer/utxos');
+  const [txid,vout]=url.searchParams.get('outpoints')!.split(':');
+  return Response.json({utxos:[{outpoint:{txid,vout:Number(vout)},amount:'1000',script:'aa',spend:{txid:'ef'.repeat(32)}}]});
+ });
+ assert.deepEqual((await p.getVirtualTxs([b,a,b])).txs,[a,b]);
+ const outpoints=[{txid:b,vout:1},{txid:a,vout:2},{txid:b,vout:1}];
+ const {utxos,page}=await p.getUtxos({outpoints,pageIndex:2,pageSize:1});
+ assert.deepEqual(utxos.map(({txid,vout})=>({txid,vout})),[outpoints[0]]);assert.deepEqual(page,{current:2,next:2,total:2});
+ assert.deepEqual(calls.sort(),[`outpoints=${a}%3A2`,`outpoints=${b}%3A1`,`txids=${a}`,`txids=${b}`]);
+ await assert.rejects(p.getUtxos({scripts:['aa']}));assert.equal(calls.length,4);
+});
+test('boarding checks reject replies for a different outpoint or with multiple spends',async()=>{
+ const item={txid:'ab'.repeat(32),vout:1},coin={...item,value:1000,script:'aa',spentBy:'cd'.repeat(32)};
+ const base=new RestIndexerProvider('https://ark.example'),provider=new IsolatedIndexerProvider('https://ark.example',undefined,base);
+ for(const utxos of [[{...coin,vout:2}],[coin,coin]]){
+  base.getUtxos=async()=>({utxos});
+  await assert.rejects(provider.getUtxos({outpoints:[item]}),/Invalid isolated boarding spend/);
+ }
+ base.getUtxos=async()=>({utxos:[]});assert.deepEqual(await provider.getUtxos({outpoints:[item]}),{utxos:[]});
+});
 test('isolated reads accept Arkd empty pages through the installed SDK',async()=>{
  const original=globalThis.fetch,calls:URL[]=[],p=new IsolatedIndexerProvider('https://ark.example');
  globalThis.fetch=async input=>{calls.push(new URL(String(input)));return Response.json({vtxos:[],page:{current:1,next:0,total:0}});};

@@ -1,9 +1,11 @@
 import {lightningSpendConflict,sameLightningSpendRequest,validateLightningSpend,type LightningSpendRecord,type LightningSpendStore} from './lightning-spend.ts';
+import type {BitcoinWatch} from './bitcoin-receive.ts';
 
 export interface LightningPayout {id:string;descriptor:string;address:string;script:string}
 export interface LightningArtifact {
- id:string;index:number;kind:'send'|'receive'|'exit';state:'allocated'|'quoted'|'accepted'|'ended';createdAt:number;
- descriptor?:string;address?:string;script?:string;serverPubKey?:string;csvTimelock?:string;quoteId?:string;expiresAt?:number;lightning?:string;
+ id:string;index:number;kind:'send'|'receive'|'exit'|'bitcoin';state:'allocated'|'quoted'|'accepted'|'ended';createdAt:number;
+ boarding?:BitcoinWatch;
+ descriptor?:string;address?:string;script?:string;serverPubKey?:string;csvTimelock?:string;quoteId?:string;expiresAt?:number;lightning?:string;bitcoinTerms?:string;
  /** Ended while still a quote: no swap was accepted, so there is no receipt to repair. */
  unaccepted?:true;
 }
@@ -46,7 +48,8 @@ abstract class Journal implements LightningRepository {
  updateArtifact(owner:string,pool:string,artifact:LightningArtifact){return this.run(owner,pool,true,state=>{
   const position=state.artifacts.findIndex(a=>a.id===artifact.id),old=state.artifacts[position];
   if(!old||old.index!==artifact.index||old.kind!==artifact.kind||old.createdAt!==artifact.createdAt)throw new Error('Unknown Lightning artifact');
-  for(const key of ['descriptor','address','script','serverPubKey','csvTimelock','quoteId','expiresAt'] as const)if(old[key]!==undefined&&old[key]!==artifact[key])throw new Error('Lightning artifact changed');
+  if(old.boarding&&JSON.stringify(old.boarding)!==JSON.stringify(artifact.boarding))throw new Error('Bitcoin receive watch changed');
+  for(const key of ['descriptor','address','script','serverPubKey','csvTimelock','quoteId','expiresAt','bitcoinTerms'] as const)if(old[key]!==undefined&&old[key]!==artifact[key])throw new Error('Lightning artifact changed');
   if(old.state==='ended'&&artifact.state!=='ended')throw new Error('Lightning artifact already ended');
   state.artifacts[position]=copy(artifact);
  });}

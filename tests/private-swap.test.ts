@@ -35,7 +35,7 @@ test('swap discovery reads the registry from the pool mirror and solver cards th
   asked.push(`${init?.method??'GET'} ${input}${init?.body?' '+JSON.parse(String(init.body)).kind:''}`);
   return String(input).endsWith('/solver-registry')?Response.json(index):Response.json({events:[]});
  }) as unknown as typeof fetch;
- const client=createSwapClient({wallet:{getArkadeInfo:async()=>info} as never,repository:new InMemoryAssetSwapRepository(),policy:{drive:'readonly'},...configOf(fetcher)});
+ const client=createSwapClient({wallet:{getOperatorInfo:async()=>info} as never,repository:new InMemoryAssetSwapRepository(),policy:{drive:'readonly'},...configOf(fetcher)});
  try{assert.deepEqual(await client.markets(),[]);}finally{await client[Symbol.asyncDispose]();}
  assert.deepEqual(asked,[`GET ${POOL}/api/rollup/solver-registry`,`POST ${POOL}/api/rollup/rendezvous 38859`]);
  assert.deepEqual(sockets,[]);

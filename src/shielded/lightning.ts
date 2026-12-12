@@ -4,6 +4,7 @@ import {lnurlRails} from '@arkade-os/lnurl-client/arkade';
 import {AmbiguousDestination,lightningRail,type SwapClient,type SwapRailClient} from '@arkade-os/swap';
 import {LNURL_BASE,isSealedFetch} from './network-privacy.ts';
 import {DUST} from './pool.ts';
+import {bitcoinSendRail} from './bitcoin-send.ts';
 import {shieldedRail,shieldedTargetOf,shieldedWithdrawRail} from './rails.ts';
 import type {ShieldedWallet} from './wallet.ts';
 
@@ -97,9 +98,10 @@ export function lightningRails(wallet:ShieldedWallet,swaps:SwapRailClient&Pick<S
  // shielded address and the payer's IP at that parameter's domain. It reads through a lightning: prefix, so this must too.
  const link=(req:PaymentRequest)=>/^(?:lightning:)?(?:bitcoin|arkade):/i.test(req.raw.trim());
  const addresses=[lnurlArkade,viaLightning,lnurlShielded].map(rail=>({...rail,match:(req:PaymentRequest,ctx:RouterContext)=>!link(req)&&rail.match(req,ctx)}));
- if(!isSealedFetch(fetcher??globalThis.fetch))return [lightning,...addresses];
+ const bitcoin=bitcoinSendRail(wallet,swaps);
+ if(!isSealedFetch(fetcher??globalThis.fetch))return [lightning,bitcoin,...addresses];
  // Sealed, the gateway reaches one Lightning address service: an address elsewhere gets this rail alone, which refuses it before any request.
  const foreign=(req:PaymentRequest)=>{const raw=req.raw.trim();if(link(req)||!isLnurl(raw))return false;try{return new URL(toPayRequestUrl(raw).url).origin!==new URL(LNURL_BASE).origin;}catch{return true;}};
- return [lightning,...addresses.map(rail=>({...rail,match:(req:PaymentRequest,ctx:RouterContext)=>!foreign(req)&&rail.match(req,ctx)})),
+ return [lightning,bitcoin,...addresses.map(rail=>({...rail,match:(req:PaymentRequest,ctx:RouterContext)=>!foreign(req)&&rail.match(req,ctx)})),
   {id:'lnurl-foreign',match:foreign,available:()=>true,quote:async()=>{throw new Error(FOREIGN_LNURL);}}];
 }

@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {indexedDB} from 'fake-indexeddb';
 import {ConditionWitness,Transaction,setArkPsbtField} from '@arkade-os/sdk';
 import {InMemoryAssetSwapRepository,type CorridorSwapRecord,type LockupSpendIndexer} from '@arkade-os/swap';
+import {UNIFIED_HTLC_V1} from '@arkade-os/swap/rfq-contract';
 import {base64,bech32,hex} from '@scure/base';
 import {sha256} from '@noble/hashes/sha2.js';
 import {LightningSwapRepository,invoiceDescription,repairLightningReceipt} from '../src/shielded/lightning-receipt.ts';
@@ -14,17 +15,27 @@ const outpoint={txid:'ab'.repeat(32),vout:1};
 function claim(){
  const tx=new Transaction({allowUnknownInputs:true,allowUnknownOutputs:true});tx.addInput({txid:outpoint.txid,index:outpoint.vout});tx.addOutput({script:hex.decode(script),amount:2113n});setArkPsbtField(tx,0,ConditionWitness,[preimage]);return tx;
 }
-function evidence(onRead=async()=>{}){
+function evidence(onRead=async()=>{},current=false){
  const tx=claim();let reads=0;
- const indexer={getVtxos:async(input:{scripts:string[]})=>{assert.deepEqual(input.scripts,[script]);await onRead();reads++;return {vtxos:[{...outpoint,spentBy:tx.id,arkTxId:'cd'.repeat(32)}]};},getVirtualTxs:async(ids:string[])=>{assert.deepEqual(ids,[tx.id,'cd'.repeat(32)]);return {txs:[base64.encode(tx.toPSBT())]};}} as unknown as LockupSpendIndexer;
+ const indexer={getVtxos:async(input:{scripts:string[]})=>{assert.deepEqual(input.scripts,[script]);await onRead();reads++;return {vtxos:[{...outpoint,spentBy:tx.id,arkTxId:'cd'.repeat(32)}]};},getVirtualTxs:async(ids:string[])=>{assert.deepEqual(ids,current?[tx.id]:[tx.id,'cd'.repeat(32)]);return {txs:[base64.encode(tx.toPSBT())]};}} as unknown as LockupSpendIndexer;
  return {indexer,reads:()=>reads};
 }
-test('verified claim receipt repair survives IndexedDB reopen and preserves unrelated fields',async()=>{
- const name=`receipt-${crypto.randomUUID()}`,repo=new LightningSwapRepository(name),original=record(),proof=evidence();await repo.saveSwapRecord(original);
+for(const current of [false,true])test(`${current?'Unified HTLC':'Legacy'} verified claim receipt repair survives IndexedDB reopen and preserves unrelated fields`,async()=>{
+ const name=`receipt-${crypto.randomUUID()}`,repo=new LightningSwapRepository(name),original=current?{...record(),contractVersion:UNIFIED_HTLC_V1}:record(),proof=evidence(undefined,current);await repo.saveSwapRecord(original);
  assert.equal(await repairLightningReceipt(repo,proof.indexer,original.id),true);
  await repo[Symbol.asyncDispose]();const reopened=new LightningSwapRepository(name),saved=await reopened.getSwapRecord(original.id);
  assert.deepEqual(saved,{...original,state:'settled',settlementPreimageHex:hex.encode(preimage),lockupSpendTxids:['cd'.repeat(32)],updatedAt:saved!.updatedAt});
  assert.equal(await repairLightningReceipt(reopened,proof.indexer,original.id),false);assert.equal(proof.reads(),1);await reopened[Symbol.asyncDispose]();
+});
+test('a legacy claim witness can be on the Arkade transaction spending the checkpoint',async()=>{
+ const repo=new LightningSwapRepository(`legacy-${crypto.randomUUID()}`),original=record();await repo.saveSwapRecord(original);
+ const checkpoint='fe'.repeat(32),tx=new Transaction({allowUnknownInputs:true,allowUnknownOutputs:true});
+ tx.addInput({txid:checkpoint,index:0});tx.addOutput({script:hex.decode(script),amount:2113n});setArkPsbtField(tx,0,ConditionWitness,[preimage]);
+ const indexer={getVtxos:async()=>({vtxos:[{...outpoint,spentBy:checkpoint,arkTxId:tx.id}]}),getVirtualTxs:async(ids:string[])=>({txs:ids.includes(tx.id)?[base64.encode(tx.toPSBT())]:[]})} as unknown as LockupSpendIndexer;
+ try{
+  assert.equal(await repairLightningReceipt(repo,indexer,original.id),true);
+  assert.deepEqual((await repo.getSwapRecord(original.id) as CorridorSwapRecord).lockupSpendTxids,[tx.id]);
+ }finally{await repo[Symbol.asyncDispose]();}
 });
 for(const change of ['metadata','refund','deleted'] as const)test(`receipt CAS preserves a concurrent ${change} write from another connection`,async()=>{
  const name=`receipt-${crypto.randomUUID()}`,repo=new LightningSwapRepository(name),other=new LightningSwapRepository(name),original=record();await repo.saveSwapRecord(original);

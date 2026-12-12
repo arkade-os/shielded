@@ -24,7 +24,7 @@ import type {ExitPayout,PrivateLightningService} from './lightning-wallet.ts';
 import type {LightningRepository} from './lightning-repository.ts';
 import {lightningRails} from './lightning.ts';
 import {feeRefused,sameLightningSpendRequest,submitLightningSpend,validateLightningSpend,type LightningSpendRecord,type LightningSpendStore} from './lightning-spend.ts';
-import {DUST,POOL_NOT_ADMITTING,depositFeeFor,pickNote,planFeeOf,poolApiOf,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
+import {DUST,POOL_NOT_ADMITTING,depositFeeFor,pickNote,planFeeOf,poolApiOf,recentPoolStatus,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type SpendStatus} from './pool.ts';
 import {SHIELDED_PRIORITY,poolFundedExit,shieldedRail,shieldedWithdrawRail,unshieldedAssetRail} from './rails.ts';
 import type {SentRecord,ShieldedNoteRepository,ShieldedSnapshot} from './repository.ts';
 import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './submit.ts';
@@ -69,7 +69,7 @@ const reasonOf=(error:unknown)=>(error instanceof Error?error.message:String(err
  * An unreadable cache or an unreachable pool still opens, reported once. Throws when the pool contradicts a saved epoch's root, or
  * names no epoch length to open with. `links` receives the saved links before the pool check replays batches through the hooks.
  */
-export async function loadAccount(hash:Hash,keys:{ask:bigint;nk:bigint;viewSecret:Uint8Array},o:{repository?:ShieldedNoteRepository;token:string;epochLen?:number;bornAt:number;api?:PoolApi;onBatch?:EpochOnBatch;watched?:()=>Iterable<bigint>;links?:Map<string,LinkRecord>;status?:RollupPoolStatus;onSyncProgress?:SyncProgressObserver}):Promise<LoadedAccount>{
+export async function loadAccount(hash:Hash,keys:{ask:bigint;nk:bigint;viewSecret:Uint8Array},o:{repository?:ShieldedNoteRepository;token:string;epochLen?:number;bornAt:number;api?:PoolApi;onBatch?:EpochOnBatch;watched?:()=>Iterable<bigint>;links?:Map<string,LinkRecord>;status?:RollupPoolStatus;origin?:string;onSyncProgress?:SyncProgressObserver}):Promise<LoadedAccount>{
  const known=knownEpochPool(o.status,o.token);
  const opened=(account:EpochAccount,error?:string,kept?:ShieldedSnapshot,offline=false):LoadedAccount=>({account,sent:{...kept?.sent},listings:[...(kept?.listings??[])],links:[...(kept?.links??[])],resumed:!!kept,...(kept?{storedBatch:kept.account.batch}:{}),feeAccepted:parseDepositFeeSchedule(kept?.feeAccepted),...(error?{error}:{}),...(offline?{offline:true as const}:{})});
  const unsynced=(cause:unknown)=>{if(!o.epochLen)throw cause;return EpochAccount.owning(hash,keys,{epochLen:o.epochLen,bornAt:o.bornAt});};
@@ -96,7 +96,10 @@ export async function loadAccount(hash:Hash,keys:{ask:bigint;nk:bigint;viewSecre
  for(const link of stored.links??[])o.links?.set(link.key,link);
  // loadEpochAccount's check: a previous-epoch root the pool contradicts throws, where a quiet replay would hide the drift.
  let matches=true;
- if(o.api&&!offline)try{matches=await epochMatchesPool(account,o.api,undefined,o.onBatch,o.watched,pool,o.onSyncProgress);}
+ if(o.api&&!offline)try{
+  const recent=!!o.status&&pool===known&&o.origin!==undefined&&recentPoolStatus(o.status,o.origin,isPrivatePoolApi(o.api));
+  matches=await epochMatchesPool(account,o.api,undefined,o.onBatch,o.watched,pool,o.onSyncProgress,recent);
+ }
  catch(cause){if(rejected(cause,'root-drift'))throw cause;offline=unchecked(cause);}
  if(!matches){o.links?.clear();return fresh('The saved wallet does not match the pool; syncing from the pool.');}
  return opened(account,offline,stored,!!offline);
@@ -247,7 +250,7 @@ export class ShieldedWallet extends Wallet {
    wallet.pendingNullifiers=config.pendingNullifiers;wallet.pendingOutpoints=config.pendingOutpoints;wallet.lnurlFetch=config.lnurlFetch;
    wallet.derived=shieldedKeysOf(config.hash,config.secret);wallet.self=wallet.derived.self;wallet.repository=config.shieldedRepository;wallet.token=config.pool.status.pool!.token;
    wallet.poolScript=config.pool.status.pool!.script;wallet.ownPoolAddress=config.pool.status.pool!.address;wallet.master=parseMasterSecret(config.secret);wallet.bornAt=config.bornAt??0;wallet.maxDepositFee=maxDepositFee;
-   await wallet.load(wallet.networkPrivacy?config.pool.status:undefined);
+   await wallet.load(wallet.networkPrivacy||recentPoolStatus(config.pool.status,config.pool.origin,false)?config.pool.status:undefined);
    await wallet.restoreLightningSpends(config.lightningSpendStore);
    wallet.rows=shieldedRows(()=>wallet.account.history,field=>wallet.assetIdOf(field),destinationFieldOf(programOf(await wallet.getAddress())),nullifier=>wallet.sentOf(nullifier));
    // A dropped payment or withdrawal leaves its record on a note a later withdrawal (a Lightning swap's funding) may spend, so a withdraw row trusts only a record paying its own destination.
@@ -349,7 +352,7 @@ export class ShieldedWallet extends Wallet {
  private async load(status?:RollupPoolStatus){
   let loaded:LoadedAccount;
   // A checkpoint start catches up before sync() runs; if the pool refutes it, the genesis replay re-detects the same links.
-  try{loaded=await loadAccount(this.hash,this.derived.keys,{repository:this.repository,token:this.token,epochLen:this.pool.status.pool?.epochLen??this.account?.epochLen,bornAt:this.bornAt,api:this.api,onBatch:(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),watched:()=>this.openLinkNullifiers(),links:this.linkRecords,status,onSyncProgress:this.onSyncProgress});}
+  try{loaded=await loadAccount(this.hash,this.derived.keys,{repository:this.repository,token:this.token,epochLen:this.pool.status.pool?.epochLen??this.account?.epochLen,bornAt:this.bornAt,api:this.api,onBatch:(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),watched:()=>this.openLinkNullifiers(),links:this.linkRecords,status,origin:this.pool.origin,onSyncProgress:this.onSyncProgress});}
   catch(error){this.repositoryError=reasonOf(error);throw error;}
   this.account=loaded.account;this.sent={...loaded.sent,...this.sent};this.resumed=loaded.resumed;this.repositoryError=loaded.error;this.offline=!!loaded.offline;this.feeAccepted=maxDepositFeeOf(this.feeAccepted,loaded.feeAccepted);
   for(const txid of loaded.listings)this.listings.add(txid);
@@ -672,7 +675,7 @@ export class ShieldedWallet extends Wallet {
   });
   return this.runLightning(record,this.identity,store,undefined,signal);
  }
- async shieldLightning(singleVirtualCoin:ExtendedVirtualCoin,descriptorSigner:Identity,store:LightningSpendStore,request:{id:string;reference:string;signal?:AbortSignal}):Promise<ShieldedPaymentHandle>{
+ async shieldLightning(singleVirtualCoin:ExtendedVirtualCoin,descriptorSigner:Identity,store:LightningSpendStore,request:{id:string;reference:string;signal?:AbortSignal;bitcoin?:boolean}):Promise<ShieldedPaymentHandle>{
   this.assertOpen();request.signal?.throwIfAborted();const input=singleVirtualCoin;
   if(!request.id||!/^[0-9a-f]{64}$/i.test(input.txid)||!Number.isSafeInteger(input.vout)||input.vout<0||!Number.isSafeInteger(input.value)||input.value<DUST||input.assets?.length||input.isSpent||input.spentBy||input.isSwept||input.isUnrolled||!input.tapTree||!input.proofTapLeafScript)throw new Error('Shield one spendable plain Lightning payout at a time.');
   const coin={txid:input.txid.toLowerCase(),vout:input.vout,value:input.value,tapTree:hex.encode(input.tapTree),leaf:walletIntentLeafScriptHex(input.proofTapLeafScript)};
@@ -684,7 +687,7 @@ export class ShieldedWallet extends Wallet {
   // A saved attempt is resent whatever the fee is now, since only the pool's verdict frees its payout.
   const prior=await store.list(String(this.self.owner),this.token),charged=feeRefused(prior,request.reference),plan:ShieldPlan={kind:'btc',coins:[coin],amount:input.value};
   if(!prior.some(r=>r.id===request.id))this.depositFeeTo(plan,charged);
-  const handle=shieldedHandle({id:request.id,title:`Shielding ${sats(input.value)} Lightning sats`,steps:shieldedSteps.shield,railId:'shielded-lightning-deposit'},async step=>{
+  const handle=shieldedHandle({id:request.id,title:request.bitcoin?`Shielding ${sats(input.value)} sats from Bitcoin`:`Shielding ${sats(input.value)} Lightning sats`,steps:shieldedSteps.shield,railId:'shielded-lightning-deposit'},async step=>{
    step(0);
    const record=await this.prepareLightning({id:request.id,reference:request.reference,kind:'shield',destination:input.script.toLowerCase(),amount:String(input.value),coin},store,async()=>{
     const to=this.depositFeeTo(plan,charged);

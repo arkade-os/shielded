@@ -67,6 +67,7 @@ export function payTarget(raw:string):{to:string;amount?:number;asset?:{assetId:
 
 export const routeCopy=(railId:string)=>railId==='shielded'?{title:'Private payment',detail:'The amount and both parties stay private.'}
  :railId==='shielded-withdraw'?{title:'Withdraw from the pool',detail:'The amount and the destination become public.'}
+ :railId==='onchain-swap'?{title:'Bitcoin swap',detail:'One private note funds the swap. The address and amount are public on Bitcoin. The solver can link them to the swap. Confirmation takes time.'}
  :railId==='shielded-exit'?{title:'Withdraw on-chain',detail:'Leaves the pool to a fresh key used only for this exit, then a batch swap sends it on-chain; the amount and the destination become public, but not linked to your deposit address.'}
  :railId==='onchain'?{title:'On-chain exit',detail:'From your unshielded Arkade funds, to the Bitcoin chain.'}
  :railId==='ark'||railId==='ark-asset'?{title:'Arkade payment',detail:'From your unshielded Arkade funds; the amount is public.'}

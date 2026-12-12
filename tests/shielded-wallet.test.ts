@@ -65,10 +65,10 @@ const fetcherOf=(api:PoolApi)=>(async(url:string)=>{
  try{return new Response(JSON.stringify(await api(String(url).replace('/api/rollup',''))),{status:200});}
  catch(error){return new Response(JSON.stringify({error:(error as Error).message}),{status:(error as {status?:number}).status??404});}
 }) as unknown as typeof fetch;
-const opening=(o:{batches?:number;repository?:InMemoryShieldedNoteRepository;fetcher?:typeof fetch;secret?:string;bornAt?:number;onArkAddress?:(address:string)=>void;depositFee?:DepositFee;maxDepositFee?:DepositFeeSchedule;indexer?:object;networkPrivacy?:boolean;onSyncProgress?:SyncProgressObserver}={})=>
+const opening=(o:{batches?:number;status?:RollupPoolStatus;repository?:InMemoryShieldedNoteRepository;fetcher?:typeof fetch;secret?:string;bornAt?:number;onArkAddress?:(address:string)=>void;depositFee?:DepositFee;maxDepositFee?:DepositFeeSchedule;indexer?:object;networkPrivacy?:boolean;onSyncProgress?:SyncProgressObserver}={})=>
  ShieldedWallet.create({identity:SingleKey.fromHex(o.secret??'11'.repeat(32)),arkProvider:ark,indexerProvider:(o.indexer??indexer) as never,onchainProvider:onchain,
   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository()},settlementConfig:false,walletMode:'static',
-  pool:{origin:'',status:status(o.batches??0,undefined,o.depositFee)},secret:o.secret??'11'.repeat(32),hash,prover,
+  pool:{origin:'',status:o.status??status(o.batches??0,undefined,o.depositFee)},secret:o.secret??'11'.repeat(32),hash,prover,
   fetcher:o.fetcher??poolFetcher(o.batches??0,undefined,o.depositFee).fetcher,networkPrivacy:o.networkPrivacy,onSyncProgress:o.onSyncProgress,...(o.repository?{shieldedRepository:o.repository}:{}),...(o.bornAt?{bornAt:o.bornAt}:{}),...(o.onArkAddress?{onArkAddress:o.onArkAddress}:{}),...(o.maxDepositFee?{maxDepositFee:o.maxDepositFee}:{})});
 /** Start-up finished, which is what most tests assume; `opening` is for the few that watch it run. */
 const open=async(o:Parameters<typeof opening>[0]={})=>{const wallet=await opening(o);await wallet.started;return wallet;};
@@ -117,6 +117,22 @@ test('private startup resumes a compatible saved snapshot without another status
  const {fetcher,paths}=poolFetcher(0),second=await open({repository,networkPrivacy:true,fetcher});
  try{assert.equal(second.resumed,true);assert.equal(paths.filter(path=>path==='/status').length,0);}
  finally{await second.dispose();}
+});
+
+for(const mode of ['browser','native','sealed'])test(`a fresh ${mode} pool status opens an unchanged wallet before the background read`,async t=>{
+ const repository=new InMemoryShieldedNoteRepository(),first=await open({repository});
+ try{await first.save();}finally{await first.dispose();}
+ const served=poolFetcher(0),gate=deferred<void>();
+ t.mock.method(Wallet.prototype,'notifyIncomingFunds',async()=>{await gate.promise;return ()=>{};});
+ const fetcher=mode==='browser'?served.fetcher:mode==='native'?markPrivateFetch(served.fetcher):markSealedFetch(markPrivateFetch(served.fetcher));
+ const status=await poolApiOf('',fetcher)<RollupPoolStatus>('/status');
+ const second=await opening({repository,fetcher,status});
+ try{
+  assert.equal(second.resumed,true);
+  assert.deepEqual(served.paths,['/status']);
+  gate.resolve();await second.started;
+  assert.deepEqual(served.paths,['/status','/batches?from=0&limit=50']);
+ }finally{gate.resolve();await second.dispose();}
 });
 
 test('a disposed wallet does not publish delayed sync progress',async()=>{

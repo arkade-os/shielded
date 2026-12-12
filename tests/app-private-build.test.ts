@@ -89,13 +89,14 @@ test('only constants and data evaluate both before the private install and in th
 });
 
 const PREDICATES=/const lightningOn=nativeHost\|\|!PRIVATE\|\|initialPool\?\.privateLightning===true,batchStreams=nativeHost\|\|!PRIVATE;/;
-test('a private wallet has Lightning exactly when its server says it carries it, and receive opens on unified then and on shielded otherwise',()=>{
+test('a private wallet has Lightning exactly when its server says it carries it, and receive opens on the local code until a unified address is ready',()=>{
  const wallet=read('app/src/RollupWallet.tsx');
  assert.match(wallet,PREDICATES);
- assert.ok(wallet.includes(`const receiveMode=chosenReceiveMode??(lightningOn?'unified':'shielded');`));
+ assert.ok(wallet.includes(`const receiveMode=chosenReceiveMode??(lightningOn&&!localReceive?'unified':'shielded');`));
+ assert.ok(wallet.includes('setLocalReceive(!unifiedAddress)'));
  assert.match(wallet,/<ReceivePortal [^>]*unified=\{lightningOn\}/);
  assert.ok(wallet.includes('const pairing=PRIVATE&&!nativeHost&&!status.privateLightning?undefined:createLightningWallet('),'no companion, so no Lightning request, against a server without the routes');
- assert.ok(wallet.includes('...(nativeHost?nativeSwapConfig():PRIVATE?privateSwapConfig(PRIVATE):{})'),'a private wallet\'s swaps never use the default socket transport');
+ assert.ok(wallet.includes('...(nativeHost?{...nativeSwapConfig(),executorUrl:nativeSessionUrl(EXECUTOR_BASE)}:PRIVATE?privateSwapConfig(PRIVATE):{})'),'a private wallet\'s swaps never use the default socket transport');
 });
 
 test('in private mode the Lightning address details say what this site\'s server now sees, and how to recover older payouts',()=>{
@@ -139,7 +140,8 @@ test('a private wallet offers no Bitcoin or renewal action its transport cannot 
  assert.match(wallet,PREDICATES);
  assert.ok(wallet.includes(`placeholder={lightningOn?'Address or invoice':'Address'}`),'an invoice is offered only where Lightning runs, in a placeholder short enough for 390px');
  assert.match(read('app/src/wallet-glass.css'),/\.stock-page \.stock-card input::placeholder,\.stock-page \.stock-card textarea::placeholder\{color:var\(--slate\)\}/,'5.6:1 on the field');
- assert.ok(wallet.includes(`{batchStreams?' A Bitcoin address leaves the pool`));
+ assert.ok(wallet.includes(`{lightningOn?' A Taproot Bitcoin address uses a swap.`));
+ assert.ok(wallet.includes(`{batchStreams?' Other Bitcoin addresses use a batch swap.`));
  assert.ok(wallet.includes(`{!lightningOn?' This server does not carry Lightning payments over private networking yet.'`));
  assert.ok(wallet.includes(`{lightningOn&&to.trim()&&`));
  assert.match(wallet,/expiring>0&&\(batchStreams\?<button[^\n]*?>Renew expiring sats<\/button>:/);

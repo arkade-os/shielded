@@ -98,8 +98,12 @@ test('arkd, indexer and Esplora requests are classified before they are sealed',
  await assert.rejects(g.transport.fetch(ARK+'/v1/indexer/vtxos?scripts=aa&scripts=bb'),/exactly one item/);
  await assert.rejects(g.transport.fetch('https://evil.example/x'),/not approved/);
  assert.equal(g.requests().length,0,'nothing refused was published');
- for(const url of [ARK+'/v1/indexer/vtxos?scripts=aa',utxos])assert.equal((await g.transport.fetch(url)).status,200,url);
- assert.deepEqual(g.calls,[ARK+'/v1/indexer/vtxos?scripts=aa',utxos]);
+ const id='ab'.repeat(32),tx=ARK+'/v1/indexer/virtualTxs?txids='+id,coin=ARK+'/v1/indexer/utxos?outpoints='+id+'%3A1';
+ await assert.rejects(g.transport.fetch(tx+'&txids='+id));await assert.rejects(g.transport.fetch(coin+'&outpoints='+id+':2'));
+ assert.equal(g.requests().length,0);
+ const allowed=[ARK+'/v1/indexer/vtxos?scripts=aa',utxos,tx,coin];
+ for(const url of allowed)assert.equal((await g.transport.fetch(url)).status,200,url);
+ assert.deepEqual(g.calls,allowed);
 });
 
 test('the wallet\'s Lightning address bearer reaches its service alone, PATCH included, and nothing else carries it',async t=>{
@@ -159,6 +163,19 @@ test('with no socket injected, the sealed fetch gets the page WebSocket captured
  assert.notEqual(g.globals.WebSocket,g.Sentinel);
  assert.equal((await g.transport.fetch('/api/rollup/status')).status,200);
  assert.ok(g.made.length&&g.made.every(made=>made===g.Sentinel),'a socket the guard built would carry its own new.target');
+});
+
+test('the sealed wallet and its companion share an in-flight operator lookup without reusing the result later',async t=>{
+ const g=await rig(t,{reply:()=>Response.json(info)}),provider=g.transport.providers(ARK,ARK).arkProvider;
+ const original=globalThis.fetch;globalThis.fetch=g.transport.fetch;
+ try{
+  const [main,paired]=await Promise.all([provider.getInfo(),provider.getInfo()]);
+  assert.deepEqual(main,paired);assert.equal(main.digest,info.digest);
+  assert.deepEqual(g.calls,[ARK+'/v1/info']);
+  await provider.getInfo();
+  assert.deepEqual(g.calls,[ARK+'/v1/info',ARK+'/v1/info']);
+  assert.deepEqual(g.direct,[]);
+ }finally{globalThis.fetch=original;}
 });
 
 test('providers carry no event source and an onchain provider that polls',async t=>{

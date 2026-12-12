@@ -7,6 +7,8 @@ export const PRIVATE_ONCHAIN_POLL_MS=60_000;
 export const PRIVATE_VTXO_SYNC_MAX_AGE_MS=15_000;
 export const PRIVATE_SUBMIT_JITTER_MS=10_000,PRIVATE_SPEND_POLL_MS=20_000,PRIVATE_VERDICT_EVERY=5,PRIVATE_SIGN_POLL_MS=3_000;
 // Here, not in lightning.ts, so the private boot reaches it without loading the Lightning clients.
+export const EXECUTOR_BASE='https://executor.mutinynet.arkade.sh';
+export const permitsExecutor=(url:URL,method:string)=>method==='GET'&&url.href===EXECUTOR_BASE+'/v1/info'||method==='POST'&&url.href===EXECUTOR_BASE+'/v1/delegation';
 export const LNURL_BASE='https://lnurl.mutinynet.arkade.sh';
 /** The swap package's Nostr kinds the pool's rendezvous carries, and the longest it waits: inside the gateway's 30 s upstream deadline. */
 export const RFQ_KIND=24859,CARD_KIND=38859,RENDEZVOUS_WAIT_MS=25_000;

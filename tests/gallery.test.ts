@@ -64,6 +64,7 @@ const EXPECTED:[string,...string[]][]=[
  ['settings-clear','Clear wallet permanently'],
  ['settings-clear-busy','Clear wallet permanentlyWait until the wallet finishes what it’s doing, then clear it.'],
  ['send-review-private','Private payment'],
+ ['send-review-bitcoin','Bitcoin swap','The address and amount are public on Bitcoin.','Send 25,000 sats'],
  ['send-review-lightning','Coffee and a pastry at the corner shop'],
  ['send-review-lightning-long-memo','including the long walk'],
  ['send-review-expired','The fee and total have expired. Review again for current ones.'],
@@ -75,6 +76,7 @@ const EXPECTED:[string,...string[]][]=[
  ['send-review-sending','Sending…'],
  ['send-link-review','Whoever opens the link first'],
  ['send-result-sent','To Alexandra Konstantinopoulou-Vanderbilt'],
+ ['send-result-funded','Swap funded','Check Activity for Bitcoin confirmation.','Open Activity'],
  ['send-result-not-sent','Not sent'],
  ['send-result-unknown-own','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'],
  ['send-result-unknown-other','This payment may still go through. The wallet couldn’t confirm it, so check Activity before you send it again.','Details'],
@@ -89,6 +91,7 @@ const EXPECTED:[string,...string[]][]=[
  ['status-soundbar-unknown-steps','Submit to the pool','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'],
  ['status-soundbar-in-flight','Payments in progress','Your balance updates when they’re confirmed.'],
  ['status-sync-syncing','Syncing your private balance…'],
+ ['status-home-recent','184,250','Sent on-chain · Confirmed','−25,182 sats','Sent privately · Bo'],
  ['status-sync-busy','Showing your saved balance. The wallet’s servers are busy; trying again within a minute.','Activity loads when the wallet’s servers are free.'],
  ['status-sync-error','Can’t reach the wallet’s servers','Try again','Your balance may be out of date.','Activity couldn’t be loaded.'],
  ['status-sync-retrying','Trying…','Syncing your private balance…'],
@@ -130,6 +133,8 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-unified','Any Lightning wallet can pay this address.'],
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
+ ['receive-bitcoin','Bitcoin address','Minimum 630 sats.','New Bitcoin address','Privacy and fees','The executor can link this deposit to its Arkade payout.'],
+ ['receive-bitcoin-starting','Registering a fresh address…','A fresh address for one Bitcoin payment.'],
  ['receive-arkade-details','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
  ['receive-arkade-expiring','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','Renew expiring sats'],
  ['receive-arkade-private','12,000 sats expire within 25 hours, so they can’t move into your private balance.Renewing expiring sats needs private networking off.How to turn it offTo renew them, turn private networking off: remove shielded-private-transport-v1 from this site\'s local storage, then open this page again without ?private=1 in its address. The wallet\'s requests then go direct, so the services it uses see this browser\'s address.'],
@@ -163,6 +168,19 @@ function renderState(id:string){
  assert.ok(state,id);
  return renderToStaticMarkup(createElement(Fragment,null,state.render()));
 }
+
+test('Bitcoin receive only shows the copy action and QR after registration',()=>{
+ const pending=renderState('receive-bitcoin-starting'),ready=renderState('receive-bitcoin');
+ assert.doesNotMatch(pending,/receive-qr-wrap|Copy address|New Bitcoin address/);
+ assert.match(ready,/aria-label="Copy bitcoin address from QR code"/);
+ assert.match(ready,/id="receive-tab-bitcoin" aria-selected="true"/);
+});
+
+test('wallet sync with no available balance shows a placeholder instead of a number',()=>{
+ const html=renderState('status-sync-syncing');
+ assert.match(html,/<strong aria-hidden="true"><span>···<\/span><\/strong>/);
+ assert.doesNotMatch(html,/184,250/);
+});
 
 test('paid invoice states show their outcome without an invoice description',()=>{
  for(const id of ['receive-invoice-paid','receive-invoice-received','receive-invoice-paid-outcome']){

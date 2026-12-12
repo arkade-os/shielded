@@ -1,5 +1,5 @@
 import {arkTarget,btcTarget,invoiceTarget,type RouteQuote} from '@arkade-os/sdk';
-import {useLayoutEffect,useRef,useState} from 'react';
+import {useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
 import {invoiceDescription} from '../../src/shielded/lightning-receipt.ts';
 import {shieldedTargetOf} from '../../src/shielded/rails.ts';
 import {Icon} from './components.tsx';
@@ -8,12 +8,16 @@ import {formatAssetAmount,type HeldAsset} from './wallet-assets.ts';
 
 const sats=(value:bigint|number)=>Number(value).toLocaleString('en-US'),shortTo=(to:string)=>{const bare=to.replace(/^lightning:/i,'');return bare.length>13?`${bare.slice(0,8)}…${bare.slice(-4)}`:bare;};
 const focusOnMount=(el:HTMLElement|null)=>{el?.focus();};
+const amountFit=(amount:string):CSSProperties|undefined=>{
+ const characters=amount.split(' ',2).join(' ').length;
+ return characters>16?{'--review-characters':characters} as CSSProperties:undefined;
+};
 
 /** The destination the quoted rail pays, read from the request the way that rail reads it; anything unmapped shows what was typed. */
 export function paidTo(quote:Pick<RouteQuote,'railId'|'meta'>,raw:string,typed:string):string{
  const id=quote.railId;
  try{
-  const found=id==='shielded'?shieldedTargetOf(raw):id==='shielded-withdraw'?(quote.meta as {to?:string}|undefined)?.to:id==='ark'||id==='ark-asset'?arkTarget(raw):id==='onchain'||id==='shielded-exit'?btcTarget(raw):id==='lightning'?invoiceTarget(raw):undefined;
+  const found=id==='shielded'?shieldedTargetOf(raw):id==='shielded-withdraw'?(quote.meta as {to?:string}|undefined)?.to:id==='ark'||id==='ark-asset'?arkTarget(raw):id==='onchain'||id==='shielded-exit'||id==='onchain-swap'?btcTarget(raw):id==='lightning'?invoiceTarget(raw):undefined;
   if(found)return found;
  }catch{}
  return typed.trim();
@@ -48,7 +52,7 @@ function Memo({text}:{text:string}){
 
 export function SendReview({review,expired,busy=false,started=false,sendDisabled=false,onSend,onEdit,onReviewAgain}:{review:PaymentReview;expired?:string;busy?:boolean;started?:boolean;sendDisabled?:boolean;onSend:()=>void;onEdit:()=>void;onReviewAgain:()=>void}){
  const route=routeCopy(review.railId);
- return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Review payment</h3><dl>
+ return <div className="stock-send stock-review" style={amountFit(review.send)}><h3 tabIndex={-1} ref={focusOnMount}>Review payment</h3><dl>
   <dt>You send</dt><dd className="stock-review-amount">{review.send}</dd>
   <dt>To</dt><dd>{review.name&&<b>{review.name}</b>}<code>{isInvoice(review.to)?shortTo(review.to):review.to}</code></dd>
   {review.memo&&<><dt>Invoice memo</dt><dd><Memo key={review.memo} text={review.memo}/></dd></>}
@@ -63,7 +67,7 @@ export function SendReview({review,expired,busy=false,started=false,sendDisabled
 }
 
 export function LinkReview({amount,busy=false,disabled=false,onCreate,onEdit}:{amount:string;busy?:boolean;disabled?:boolean;onCreate:()=>void;onEdit:()=>void}){
- return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>Review link</h3><dl>
+ return <div className="stock-send stock-review" style={amountFit(amount)}><h3 tabIndex={-1} ref={focusOnMount}>Review link</h3><dl>
   <dt>You send</dt><dd className="stock-review-amount">{amount}</dd>
   <dt>To</dt><dd>Whoever opens the link first</dd>
   <dt className="stock-review-line">Fee</dt><dd className="stock-review-line">None</dd>
@@ -73,8 +77,14 @@ export function LinkReview({amount,busy=false,disabled=false,onCreate,onEdit}:{a
   <button type="button" className="stock-ghost" disabled={busy} onClick={onEdit}>Edit</button></div>;
 }
 
-export function SendResult({review,error,unknown,own,onDone,onAnother,onBack,onActivity}:{review:PaymentReview;error?:string;unknown?:boolean;own?:boolean;onDone:()=>void;onAnother:()=>void;onBack:()=>void;onActivity:()=>void}){
- if(error===undefined)return <div className="stock-send stock-review"><span className="stock-result-mark" aria-hidden="true"><Icon name="check" size={22}/></span><h3 tabIndex={-1} ref={focusOnMount}>Sent</h3><p className="stock-review-amount">{review.amount}</p><p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">{routeCopy(review.railId).title}</p>
+export function SendResult({review,error,funded,unknown,own,onDone,onAnother,onBack,onActivity}:{review:PaymentReview;error?:string;funded?:boolean;unknown?:boolean;own?:boolean;onDone:()=>void;onAnother:()=>void;onBack:()=>void;onActivity:()=>void}){
+ if(funded)return <div className="stock-send stock-review" style={amountFit(review.amount)}>
+  <span className="stock-pending-mark" aria-hidden="true"><Icon name="clock" size={22}/></span>
+  <h3 tabIndex={-1} ref={focusOnMount}>Swap funded</h3><p className="stock-review-amount">{review.amount}</p>
+  <p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">Check Activity for Bitcoin confirmation. You can keep using your wallet.</p>
+  <button type="button" className="stock-primary" onClick={onActivity}>Open Activity</button>
+  <button type="button" className="stock-ghost" onClick={onDone}>Done</button></div>;
+ if(error===undefined)return <div className="stock-send stock-review" style={amountFit(review.amount)}><span className="stock-result-mark" aria-hidden="true"><Icon name="check" size={22}/></span><h3 tabIndex={-1} ref={focusOnMount}>Sent</h3><p className="stock-review-amount">{review.amount}</p><p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">{routeCopy(review.railId).title}</p>
   <button type="button" className="stock-primary" onClick={onDone}>Done</button><button type="button" className="stock-ghost" onClick={onAnother}>Send another</button></div>;
  const back=<button type="button" className={unknown?'stock-ghost':'stock-primary'} onClick={onBack}>Back to payment</button>;
  return <div className="stock-send stock-review"><h3 tabIndex={-1} ref={focusOnMount}>{unknown?'Not confirmed yet':'Not sent'}</h3>{unknown?own?<p className="stock-caution" role="alert">{error}</p>:<><p className="stock-caution" role="alert">This payment may still go through. The wallet couldn’t confirm it, so check Activity before you send it again.</p><details><summary>Details</summary>{error}</details></>:<p className="stock-blocked" role="alert">{error}</p>}

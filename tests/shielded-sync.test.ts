@@ -5,9 +5,9 @@ import {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
 import {catchUpAfterEvent,epochCatchUp,epochIdle,WATCHDOG_MS} from '../src/shielded/epoch-sync.ts';
-import type {PoolApi} from '../src/shielded/pool.ts';
-import type {RollupPoolStatus} from '../src/shielded/pool.ts';
-import {epochMatchesPool} from '../src/shielded/epoch-checkpoint.ts';
+import {poolApiOf,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
+import {markPrivateFetch} from '../src/shielded/network-privacy.ts';
+import {epochConfirmed,epochMatchesPool} from '../src/shielded/epoch-checkpoint.ts';
 import type {ShieldedSyncProgress} from '../src/shielded/sync-progress.ts';
 import {InMemoryShieldedNoteRepository,type ShieldedNoteRepository,type ShieldedSnapshot} from '../src/shielded/repository.ts';
 import {loadAccount} from '../src/shielded/wallet.ts';
@@ -103,6 +103,43 @@ test('opening reuses an already-fetched matching pool status and still verifies 
  assert.deepEqual(progress.filter(p=>p.stage==='verifying'||p.stage==='verified'),[
   {stage:'verifying',through:6,total:6},{stage:'verified',through:6,total:6},
  ]);
+});
+
+test('private opening verifies an unchanged saved head before downloading history and still checks both roots',async t=>{
+ const {pool,saving,account}=await rotated(),asked:string[]=[],progress:ShieldedSyncProgress[]=[];
+ let now=1_800_000_000_000;
+ t.mock.method(Date,'now',()=>now);
+ const origin='https://pool.test',api=poolApiOf(origin,markPrivateFetch(async url=>{
+  const path=String(url).slice((origin+'/api/rollup').length);asked.push(path);
+  const result=await pool.api<RollupPoolStatus>(path);
+  if(path==='/status')result.pool!.token='g2';
+  return Response.json(result);
+ }));
+ const status=await api<RollupPoolStatus>('/status');
+ const open=async(snapshot=account.snapshot(),source=origin,answer=status)=>{
+  asked.length=0;progress.length=0;
+  return loadAccount(hash,aliceKeys,{repository:await saving(snapshot),token:'g2',bornAt:0,api,status:answer,origin:source,onSyncProgress:p=>{progress.push(p);}});
+ };
+ const loaded=await open();
+ assert.deepEqual(asked,[]);
+ assert.deepEqual([loaded.resumed,loaded.offline,epochConfirmed(loaded.account),loaded.account.balance()],[true,undefined,true,500n]);
+ assert.deepEqual(progress,[{stage:'verifying',through:6,total:6},{stage:'verified',through:6,total:6}]);
+ const snapshot=account.snapshot();
+ await assert.rejects(open({...snapshot,prevNoteRoot:String(account.prevNoteRoot()!+1n)}),/drifted across a rotation/);
+ const replay=await open({...snapshot,frontier:{...snapshot.frontier,top:'1'}});
+ assert.equal(replay.resumed,false);assert.equal(replay.account.balance(),500n);
+ const publicStatus=await poolApiOf(origin,async()=>Response.json(status))<RollupPoolStatus>('/status');
+ for(const [source,answer] of [['https://other.test',status],[origin,structuredClone(status)],[origin,publicStatus]] as const){
+  await open(snapshot,source,answer);
+  assert.deepEqual(asked,['/batches?from=4&limit=4']);
+ }
+ pool.land();
+ const moved=await open(snapshot,origin,await api<RollupPoolStatus>('/status'));
+ assert.deepEqual([moved.account.batchCount,asked],[7,['/batches?from=4&limit=4']]);
+ now+=60_000;
+ const expired=await open();
+ assert.equal(expired.account.batchCount,7);
+ assert.deepEqual(asked,['/batches?from=4&limit=4','/status']);
 });
 
 test('an older count or another pool status still requires a fresh status read',async()=>{

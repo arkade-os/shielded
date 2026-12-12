@@ -8,8 +8,8 @@ import {invoiceInRange,type InvoiceBounds} from './rollup-client.ts';
 import {assetAmountError,formatAssetAmount,parseAssetAmount} from './wallet-assets.ts';
 import './wallet-receive.css';
 
-export type ReceiveMode='unified'|'shielded'|'arkade';
-export type ReceivePayload='unified'|'shielded'|'lightning'|'invoice'|'arkade';
+export type ReceiveMode='unified'|'shielded'|'arkade'|'bitcoin';
+export type ReceivePayload='unified'|'shielded'|'lightning'|'invoice'|'arkade'|'bitcoin';
 export type ReceiveAsset={id:string;label:string;unit:string;decimals:number};
 
 type ReceivePortalProps={
@@ -33,9 +33,10 @@ const MODES:[ReceiveMode,string,string][]=[
  ['unified','Unified','flow'],
  ['shielded','Shielded','shield'],
  ['arkade','Arkade','wallet'],
+ ['bitcoin','Bitcoin','bitcoin'],
 ];
-const TITLES:Record<ReceivePayload,string>={unified:'Unified address',shielded:'Shielded address',lightning:'Unified address',invoice:'Lightning invoice',arkade:'Arkade address'};
-const LABELS:Record<ReceivePayload,string>={unified:'Unified address',shielded:'Shielded address',lightning:'Unified address',invoice:'Lightning invoice',arkade:'Arkade address'};
+const TITLES:Record<ReceivePayload,string>={unified:'Unified address',shielded:'Shielded address',lightning:'Unified address',invoice:'Lightning invoice',arkade:'Arkade address',bitcoin:'Bitcoin address'};
+const LABELS:Record<ReceivePayload,string>={unified:'Unified address',shielded:'Shielded address',lightning:'Unified address',invoice:'Lightning invoice',arkade:'Arkade address',bitcoin:'Bitcoin address'};
 const short=(value:string)=>value.length>48?`${value.slice(0,20)}…${value.slice(-12)}`:value;
 
 export const receiveAmount=(amount:string):bigint|undefined=>/^[1-9]\d{0,9}$/.test(amount)?BigInt(amount):undefined;
@@ -54,13 +55,14 @@ export const typedAmount=(amount:string,typedFor:string,assetId:string)=>typedFo
 export function amountQrValue(mode:Exclude<ReceiveMode,'unified'>,value:string,amount:string,asset?:{assetId:string;decimals:number}):string|undefined{
  const key=mode==='shielded'?'shielded':'ark';
  if(asset){
+  if(mode==='bitcoin')return undefined;
   const atomic=parseAssetAmount(amount,asset.decimals);
   return value.trim()&&atomic!==undefined?`bitcoin:?${key}=${value}&assetid=${asset.assetId}&amount=${formatAssetAmount(atomic,asset.decimals,false)}`:undefined;
  }
  const sats=receiveAmount(amount);
  if(!value.trim()||sats===undefined)return undefined;
  const btc=(sats/100000000n).toString()+'.'+String(sats%100000000n).padStart(8,'0');
- return `bitcoin:?${key}=${value}&amount=${btc}`;
+ return mode==='bitcoin'?`bitcoin:${value}?amount=${btc}`:`bitcoin:?${key}=${value}&amount=${btc}`;
 }
 
 export function ReceiveQrButton({value,label,disabled=false}:{value:string;label:string;disabled?:boolean}){
@@ -83,7 +85,7 @@ export function ReceivePortal({active=true,unified=true,mode,payload,onModeChang
  const buttons=useRef<(HTMLButtonElement|null)[]>([]);
  const strip=useRef<HTMLDivElement>(null),lens=useRef<HTMLSpanElement>(null);
  const focusIfAsked=(element:HTMLElement|null)=>{if(element&&focusNext.current){focusNext.current=false;element.focus();}};
- const modes=unified?MODES:MODES.slice(1);
+ const modes=unified?MODES:MODES.slice(1,3);
  const selected=modes.findIndex(([id])=>id===mode);
  const navigation=useRef({selected,onModeChange,modes});navigation.current={selected,onModeChange,modes};
  const canShare=typeof navigator!=='undefined'&&typeof navigator.share==='function';

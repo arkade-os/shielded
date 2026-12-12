@@ -7,6 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import express from 'express';
 import {AEAD_AES_128_GCM,CipherSuite,KDF_HKDF_SHA256,KEM_DHKEM_X25519_HKDF_SHA256} from 'hpke';
 import {KeyConfig,OHTTPClient} from 'ohttp-ts';
+import {EXECUTOR_BASE,permitsExecutor} from '../src/shielded/network-privacy.ts';
 import {createOhttpGateway,type OhttpOpen} from '../src/rollup/ohttp-gateway.ts';
 import {generateOhttpKey,loadOhttpKey,type OhttpGatewayKey} from '../src/rollup/ohttp-keys.ts';
 
@@ -34,6 +35,17 @@ async function gateway(t:TestContext,{reply=()=>Response.json({ok:true}),before,
  };
  return {key,keys,config,calls,base,post,seal,exchange,router,open:async(url:string,init?:RequestInit)=>exchange(await seal(url,init))};
 }
+
+test('sealed boarding forwards only executor info and delegation, without wallet authorization',async t=>{
+ const g=await gateway(t,{upstreams:[{origin:EXECUTOR_BASE,prefix:'/v1/',permits:permitsExecutor}]});
+ const post={method:'POST',headers:{authorization:'Bearer test'},body:'{}'};
+ assert.equal((await g.open(EXECUTOR_BASE+'/v1/info')).status,200);
+ assert.equal((await g.open(EXECUTOR_BASE+'/v1/delegation',post)).status,200);
+ for(const path of ['/v1/info','/v1/delegation/','/v1/delegation?address=other','/v1/tx/submit'])
+  assert.equal((await g.open(EXECUTOR_BASE+path,post)).status,403);
+ assert.equal(g.calls.length,2);
+ assert.equal(new Headers(g.calls[1]!.init.headers).has('authorization'),false);
+});
 
 test('a sealed GET to an allowed upstream comes back sealed with the upstream status and body',async t=>{
  const g=await gateway(t,{reply:()=>new Response('{"height":7}',{status:202,headers:{'content-type':'application/json','cache-control':'max-age=5','set-cookie':'id=1','x-upstream':'internal'}})});

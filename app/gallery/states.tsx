@@ -1,5 +1,5 @@
 import type {CSSProperties,ReactElement,ReactNode} from 'react';
-import {bech32} from '@scure/base';
+import {bech32,bech32m} from '@scure/base';
 import WalletOnboarding from '../src/WalletOnboarding.tsx';
 import WalletSettings from '../src/WalletSettings.tsx';
 import WalletSyncStatus,{ActivityEmpty,ReadFailure} from '../src/WalletSyncStatus.tsx';
@@ -18,7 +18,8 @@ import {WalletBrand} from '../src/WalletHeaderActions.tsx';
 import {CopyButton,Icon,WalletBalanceNotice} from '../src/components.tsx';
 import {Soundbar,soundbarItem,useMedia} from '../src/wallet-soundbar.tsx';
 import {walletSyncProgressLabel} from '../src/wallet-opening-progress.ts';
-import {ACCEPT_FEE,COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_TITLE,depositFeeBanner,invoiceFeeClause,invoiceQr,lightningAddressQr,releaseLine,sendLimitLine} from '../src/rollup-client.ts';
+import {ACCEPT_FEE,COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_TITLE,depositFeeBanner,depositFeeLine,invoiceFeeClause,invoiceQr,lightningAddressQr,releaseLine,satsText,sendLimitLine} from '../src/rollup-client.ts';
+import {bitcoinMinimum} from '../../src/shielded/bitcoin-receive.ts';
 import {OFFLINE_TEXT,OPEN_RETRY_LINE,pageBusyText,WALLET_EXISTS,earlyPhraseOffered,failedSend,passkeyNextStep,passkeyUserName,poolWaitLine} from '../src/shielded-page.ts';
 import {PRIVATE_FLAG} from '../src/private-boot.ts';
 import {SHIELD_FLOOR_MS} from '../../src/shielded/wallet.ts';
@@ -40,7 +41,7 @@ export const MARKUP:string[]=[
  "<div className=\"app-header-status\">{headerControls}<AppUpdateNotice/><button type=\"button\" className=\"stock-settings-open\"",
  "<details className=\"stock-warning stock-network\">",
  "<section className=\"stock-card stock-balance\">",
- "<div className=\"stock-balance-main\"><div className=\"stock-balance-head\"><small>Your private balance</small><button type=\"button\" className=\"stock-balance-eye\"",
+ "<div className=\"stock-balance-main\" style={{'--balance-characters':maskAmount(sats(balance),balanceHidden,'•••••').length} as CSSProperties}><div className=\"stock-balance-head\"><small>Your private balance</small><button type=\"button\" className=\"stock-balance-eye\"",
  "<section className=\"stock-card stock-history stock-history-preview\"><div className=\"stock-recent-head\">",
  "<nav ref={mainTabsNode} className=\"stock-tabs stock-main-tabs wallet-glass-track\"",
  "<div className=\"stock-grid\"><div className=\"stock-col\">",
@@ -74,7 +75,7 @@ const T={wallet:copied(RW,'Shielded wallet',"<h1 className=\"visually-hidden\">S
  waitingFor:copied(RW,'Waiting for a payment of ',WAITING),serviceKeeps:copied(RW,' sats. The Lightning service keeps ',WAITING),satsWord:copied(RW,' sats',WAITING),paid:copied(RW,'Paid. Receiving the sats…',"funded:'Paid. Receiving the sats…'"),received:copied(RW,'Received.',"claimed:'Received.'"),
  expiring:[copied(RW,' sats expire within ',EXPIRING),copied(RW,' hours, so they can’t move into your private balance.',EXPIRING),copied(RW,' Renew them before they expire.',EXPIRING)],renewNeeds:copied(RW,'Renewing expiring sats needs private networking off.',">Renewing expiring sats needs private networking off.</p>"),howOff:copied(RW,'How to turn it off',"<summary>How to turn it off</summary>"),
  renewOff:[copied(RW,'To renew them, turn private networking off: remove '),copied(RW,' from this site',"{PRIVATE_FLAG} from this site&apos;s local storage"),copied(RW,'s local storage, then open this page again without ?private=1 in its address. The wallet',"site&apos;s local storage, then open this page again without ?private=1 in its address. The wallet&apos;s"),copied(RW,'s requests then go direct, so the services it uses see this browser',"wallet&apos;s requests then go direct, so the services it uses see this browser&apos;s address."),copied(RW,'s address.',"see this browser&apos;s address.</p>")],
- clearHead:copied(RW,'This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.',"<p className=\"stock-blocked\"><strong>This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.</strong>"),clearTail:copied(RW,' If you have not saved the recovery phrase, you will not be able to recover these funds here.'),clearPending:copied(RW,'Pending Lightning swaps and payouts may still need their saved recovery records. Finish or recover them before clearing the wallet.'),clearing:copied(RW,'Clearing wallet…',"{clearing?'Clearing wallet…'"),wait:copied(RW,'Wait until the wallet finishes what it’s doing, then clear it.'),clearNow:copied(RW,'Clear wallet permanently',"'Clear wallet permanently'}</button>{walletBusy&&!clearing"),
+ clearHead:copied(RW,'This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.',"<p className=\"stock-blocked\"><strong>This removes the wallet and its recovery secret from this device, and deletes saved contacts and recent payees.</strong>"),clearTail:copied(RW,' If you have not saved the recovery phrase, you will not be able to recover these funds here.'),clearPending:copied(RW,'Pending Bitcoin deposits, swaps and payouts may still need their saved recovery records. Finish or recover them before clearing the wallet.'),clearing:copied(RW,'Clearing wallet…',"{clearing?'Clearing wallet…'"),wait:copied(RW,'Wait until the wallet finishes what it’s doing, then clear it.'),clearNow:copied(RW,'Clear wallet permanently',"'Clear wallet permanently'}</button>{walletBusy&&!clearing"),
  forYou:copied(RW,'A claim link for you',"'A claim link for you'}</h2>"),linkUnread:copied(RW,'This link couldn’t be read.'),tryClaim:copied(RW,'Try again',">Try again</button></p><details><summary>Details</summary>{claimView.error}"),feeAccepted:copied(RW,'New fee accepted. Shielding is no longer paused.',">New fee accepted. Shielding is no longer paused.</section>}"),feeFailed:copied(RW,'The new fee couldn’t be accepted.',"<span>The new fee couldn’t be accepted.</span>"),walletLoaded:copied(RW,'A wallet is already loaded. Clear it before restoring another wallet.'),requestClosed:copied('app/src/passkey-reveal.ts','Your recovery phrase wasn’t shown because the request was interrupted. Try again.'),walletClosed:copied('src/shielded/wallet.ts','The wallet was closed.'),
  lost:copied('app/src/native-setup-journal.ts','The native wallet secret is unavailable. Keep the app data and restore access to its vault.')};
 
@@ -107,10 +108,10 @@ function Wallet({tab='home',sheet=false,home=<><Balance/><Recent/></>,notice,hea
  </div>;
 }
 function Balance({sats='184,250',privateReady=true,error='',retrying}:{sats?:string;privateReady?:boolean;error?:string;retrying?:boolean}){
- return <section className="stock-card stock-balance"><div className="stock-balance-main"><div className="stock-balance-head"><small>{T.balance}</small><button type="button" className="stock-balance-eye" aria-pressed={false} aria-label={T.hide}><Icon name="eye"/></button></div><strong><span>{sats}</span> <em>sats</em></strong><WalletSyncStatus privateReady={privateReady} error={error} retrying={retrying}/></div></section>;
+ return <section className="stock-card stock-balance"><div className="stock-balance-main" style={{'--balance-characters':sats.length} as CSSProperties}><div className="stock-balance-head"><small>{T.balance}</small><button type="button" className="stock-balance-eye" aria-pressed={false} aria-label={T.hide}><Icon name="eye"/></button></div>{privateReady?<strong><span>{sats}</span> <em>sats</em></strong>:<strong aria-hidden="true"><span>···</span></strong>}<WalletSyncStatus privateReady={privateReady} error={error} retrying={retrying}/></div></section>;
 }
-function Recent({read=true,error=''}:{read?:boolean;error?:string}){
- return <section className="stock-card stock-history stock-history-preview"><div className="stock-recent-head"><h2>{T.recent}</h2><button type="button">{T.seeAll}</button></div>{read&&!error?<><p className="stock-muted">{T.noPayments}</p><button type="button" className="stock-ghost">{T.receive}</button></>:<ActivityEmpty read={read} error={error}/>}</section>;
+function Recent({read=true,error='',children}:{read?:boolean;error?:string;children?:ReactNode}){
+ return <section className="stock-card stock-history stock-history-preview"><div className="stock-recent-head"><h2>{T.recent}</h2><button type="button">{T.seeAll}</button></div>{children??(read&&!error?<><p className="stock-muted">{T.noPayments}</p><button type="button" className="stock-ghost">{T.receive}</button></>:<ActivityEmpty read={read} error={error}/>)}</section>;
 }
 
 const field=(type:number,bytes:Uint8Array)=>{const words=bech32.toWords(bytes);return [type,words.length>>5,words.length&31,...words];};
@@ -150,9 +151,11 @@ const contacts=[{name:LONG_NAME,address:SHIELDED,at:AT},{name:'Bo',address:ARK,a
 
 const clearView=(walletBusy:boolean)=><><p className="stock-blocked"><strong>{T.clearHead}</strong>{T.clearTail}</p><p className="stock-muted">{T.clearPending}</p><button type="button" className="stock-danger" disabled={walletBusy}>{T.clearNow}</button>{walletBusy&&<p className="stock-muted">{T.wait}</p>}</>;
 const FEE={fixedSats:200,bps:50};
+const BITCOIN=bech32m.encode('tb',[1,...bech32m.toWords(Uint8Array.from({length:32},(_,i)=>i))]);
 const send=(child:ReactNode)=><Wallet tab="send" sheet>{child}</Wallet>;
 const lightning=(memo:string)=>paymentReview({railId:'lightning',amount:2100,fee:23,total:2123,meta:{expiresAt:AT/1000}},{to:invoiceWith(memo)});
 const privateReview=paymentReview({railId:'shielded',amount:25000,fee:0,total:25000},{to:SHIELDED});
+const bitcoinReview=paymentReview({railId:'onchain-swap',amount:25000,fee:182,total:25182,meta:{expiresAt:AT/1000}},{to:BITCOIN});
 const review=(r:PaymentReview,o:Partial<Parameters<typeof SendReview>[0]>={})=>send(<SendReview review={r} onSend={noop} onEdit={noop} onReviewAgain={noop} {...o}/>);
 const result=(r:PaymentReview,o:Partial<Parameters<typeof SendResult>[0]>={})=>send(<SendResult review={r} onDone={noop} onAnother={noop} onBack={noop} onActivity={noop} {...o}/>);
 
@@ -167,9 +170,12 @@ const tx=(view:TxView,from:TxSource,native=false)=><Wallet overlay={<TxSheet vie
 const QUOTE={vtxos:[{delay:{type:'blocks',value:144}}],totals:{recoveredSats:48210,totalFeeSats:1790,txCount:3,fundingRequiredSats:2400},feeRate:4,currentBalanceSats:0,shortfallSats:2400,fundingAddress:'tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7',validUntil:AT/1000+86400};
 const recoveryService={quoteRecovery:()=>Promise.resolve(QUOTE),getRecovery:()=>Promise.resolve(undefined),prepareRecovery:()=>Promise.resolve(),repairRecovery:()=>Promise.resolve(),startRecovery:()=>Promise.resolve(),pauseRecovery:()=>Promise.resolve()} as unknown as Parameters<typeof LightningRecoveryQuote>[0]['service'];
 const when=new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
-const row=(kind:string,label:string,amount:string,direction:string)=><li><details><summary><span className={'stock-kind '+kind}>{label}</span><b className={direction}>{amount}</b><time>{when}</time></summary><dl><dt>{T.status}</dt><dd>{T.settled}</dd></dl></details></li>;
+const row=(kind:string,label:string,amount:string,direction:string,time=when)=><li><details><summary><span className={'stock-kind '+kind}>{label}</span><b className={direction}>{amount}</b><time>{time}</time></summary><dl><dt>{T.status}</dt><dd>{T.settled}</dd></dl></details></li>;
 const recovery=<Wallet tab="activity" sheet><ul><li><details open><summary><span className="stock-kind receive">Lightning payment · {T.waitingToShield}</span><b className="in">+50,000 sats</b><time>{new Date(AT).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}</time></summary><dl><dt>{T.where}</dt><dd>{T.payoutPublic}</dd><dt>{T.status}</dt><dd>{T.waitingToShield}</dd><LightningRecoveryQuote service={recoveryService} outpoint={`${TXID}:0`} disabled={false}/></dl></details></li></ul></Wallet>;
 const portal=(o:Partial<Parameters<typeof ReceivePortal>[0]>&Pick<Parameters<typeof ReceivePortal>[0],'mode'|'payload'|'value'|'description'>)=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} {...o}/></Wallet>;
+const bitcoinLine=copied(RW,'Use once on Mutinynet. Minimum ')+satsText(bitcoinMinimum(FEE))+copied(RW,'. The executor can charge up to ')+satsText(100)+'.';
+const bitcoinAction=copied(RW,'New Bitcoin address'),bitcoinDetails=copied(RW,'Privacy and fees'),bitcoinPrivacy=copied(RW,'The Bitcoin address, amount and timing are public. The executor can link this deposit to its Arkade payout. After confirmation, open this wallet to move the payout into the private pool.');
+const bitcoinWaiting=copied(RW,'Registering a fresh address…'),bitcoinIntro=copied(RW,'A fresh address for one Bitcoin payment.');
 const swapFailed=copied(RW,'The swap ','`The swap ${i.outcome')+copied(RW,'failed',"'needs recovery':'failed'")+'.';
 function invoicePortal(invoiceStatus:Parameters<typeof showReceiveDescription>[1],loading:string){
  const description=showReceiveDescription('invoice',invoiceStatus)?T.exactInvoice:undefined;
@@ -230,6 +236,7 @@ export const STATES:GalleryState[]=[
  {id:'settings-clear-busy',group:'settings',render:()=>settings('clear',clearView(true))},
 
  {id:'send-review-private',group:'send',render:()=>review(privateReview)},
+ {id:'send-review-bitcoin',group:'send',render:()=>review(bitcoinReview)},
  {id:'send-review-lightning',group:'send',render:()=>review(lightning('Coffee and a pastry at the corner shop'))},
  {id:'send-review-lightning-long-memo',group:'send',render:()=>review(lightning('Invoice 2026-0412 for the December workshop series: three evening sessions on self-custody, including the long walk through backups, passkeys and what to do when a device is lost'))},
  {id:'send-review-expired',group:'send',render:()=>review(lightning('Coffee and a pastry at the corner shop'),{expired:T.expired})},
@@ -241,6 +248,7 @@ export const STATES:GalleryState[]=[
  {id:'send-review-sending',group:'send',render:()=>review(privateReview,{busy:true,started:true})},
  {id:'send-link-review',group:'send',render:()=>send(<LinkReview amount="25,000 sats" onCreate={noop} onEdit={noop}/>)},
  {id:'send-result-sent',group:'send',render:()=>result(paymentReview({railId:'shielded',amount:25000,fee:0,total:25000},{to:SHIELDED,name:()=>LONG_NAME}))},
+ {id:'send-result-funded',group:'send',render:()=>result(bitcoinReview,{funded:true})},
  {id:'send-result-not-sent',group:'send',render:()=>result(lightning('Coffee and a pastry at the corner shop'),failedSend(new Error(NO_SWAP_LINE),false))},
  {id:'send-result-unknown-own',group:'send',render:()=>result(privateReview,failedSend(Object.assign(new Error(T.deadline),{code:'outcome-unknown'}),true))},
  {id:'send-result-unknown-other',group:'send',render:()=>result(privateReview,failedSend(new Error(T.noAnswer),true))},
@@ -256,6 +264,11 @@ export const STATES:GalleryState[]=[
  {id:'status-soundbar-unknown-steps',group:'status',render:()=><Wallet overlay={<Soundbar item={step({current:3,error:T.deadline,unknown:true})} onDismiss={noop}/>}/>,play:[press('.stock-soundbar-toggle')]},
  {id:'status-soundbar-in-flight',group:'status',render:()=><Wallet overlay={<Soundbar item={soundbarItem({recovering:false,inFlight:true,recoveryLine:''})} onDismiss={noop}/>}/>},
  {id:'status-sync-syncing',group:'status',render:()=><Wallet home={<><Balance privateReady={false}/><Recent read={false}/></>}/>},
+ {id:'status-home-recent',group:'status',render:()=><Wallet home={<><Balance/><Recent><ul>
+  {row('withdraw','Sent on-chain · Confirmed','−25,182 sats','out')}
+  {row('receive','Received','+80,000 sats','in',new Date(AT-3600000).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}))}
+  {row('send','Sent privately · Bo','−2,100 sats','out',new Date(AT-86400000).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}))}
+ </ul></Recent></>}/>},
  {id:'status-sync-busy',group:'status',render:()=><Wallet home={<><Balance error={pageBusyText(30_000)}/><Recent error={pageBusyText(30_000)}/></>}/>},
  {id:'status-sync-error',group:'status',render:()=><Wallet below={<ReadFailure native={false} detail={OFFLINE_TEXT} retrying={false} onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT}/><Recent error={OFFLINE_TEXT}/></>}/>},
  {id:'status-sync-retrying',group:'status',render:()=><Wallet below={<ReadFailure native={false} detail={OFFLINE_TEXT} retrying onRetry={noop}/>} home={<><Balance error={OFFLINE_TEXT} retrying/><Recent error={OFFLINE_TEXT}/></>}/>},
@@ -300,6 +313,10 @@ export const STATES:GalleryState[]=[
  {id:'receive-unified',group:'receive',render:()=>portal({mode:'unified',payload:'lightning',value:LN_ADDRESS,qrValue:lightningAddressQr(LN_ADDRESS),description:T.unifiedLine})},
  {id:'receive-shielded',group:'receive',render:()=>portal({mode:'shielded',payload:'shielded',value:SHIELDED,description:T.shieldedLine})},
  {id:'receive-arkade',group:'receive',render:()=>portal({mode:'arkade',payload:'arkade',value:ARK,description:T.arkadeLine})},
+ {id:'receive-bitcoin',group:'receive',render:()=>portal({mode:'bitcoin',payload:'bitcoin',value:BITCOIN,onAmount:noop,description:bitcoinLine,
+  action:<button type="button" className="stock-ghost stock-mini">{bitcoinAction}</button>,
+  children:<details className="stock-more"><summary>{bitcoinDetails}</summary><p className="stock-muted">{bitcoinPrivacy} {depositFeeLine(FEE)}</p></details>})},
+ {id:'receive-bitcoin-starting',group:'receive',render:()=>portal({mode:'bitcoin',payload:'bitcoin',value:'',onAmount:noop,loading:bitcoinWaiting,description:bitcoinIntro})},
  {id:'receive-arkade-details',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more"><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool}</p></details><button type="button" className="stock-ghost stock-mini">{T.renew}</button></ReceivePortal><div className="stock-address"><small>{T.backOn}</small><b>48,000 sats</b><p className="stock-muted">{T.stayOn}</p><button className="stock-ghost stock-mini">{T.shieldAgain}</button></div></Wallet>},
  {id:'receive-arkade-expiring',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more" open><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool} 12,000{T.expiring[0]}{SHIELD_FLOOR_MS/3_600_000}{T.expiring[1]}{T.expiring[2]}</p></details><button type="button" className="stock-ghost stock-mini">{T.renew}</button></ReceivePortal></Wallet>},
  {id:'receive-arkade-private',group:'receive',render:()=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}><details className="stock-more" open><summary>{T.fees}</summary><p className="stock-muted">{T.intoPool} 12,000{T.expiring[0]}{SHIELD_FLOOR_MS/3_600_000}{T.expiring[1]}</p></details><p className="stock-muted">{T.renewNeeds}</p><details className="stock-more" open><summary>{T.howOff}</summary><p className="stock-muted">{T.renewOff[0]}{PRIVATE_FLAG}{T.renewOff[1]}'{T.renewOff[2]}'{T.renewOff[3]}'{T.renewOff[4]}</p></details></ReceivePortal></Wallet>},

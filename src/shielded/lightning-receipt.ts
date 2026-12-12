@@ -57,7 +57,8 @@ export async function repairLightningReceipt(repository:AssetSwapRepository,inde
  const stored=await repository.getSwapRecord(id);
  if(!stored||stored.family!=='rfq'||stored.kind!=='lightning_send'||stored.state!=='refunded'||stored.refundTxid)return false;
  const expected=JSON.parse(JSON.stringify(stored)) as typeof stored;
- const fate=await readLockupFate(indexer,{swapPkScript:hex.decode(expected.lockupPkScript),paymentHash:expected.lock.hash});
+ const read=expected.contractVersion===undefined?(await import('@arkade-os/swap-legacy/protocol')).readLockupFate:readLockupFate;
+ const fate=await read(indexer,{swapPkScript:hex.decode(expected.lockupPkScript),paymentHash:expected.lock.hash});
  if(fate.fate!=='claimed')return false;
  return conditional.saveSwapRecordIfUnchanged(expected,{...expected,state:'settled',settlementPreimageHex:hex.encode(fate.preimage),
   lockupSpendTxids:[...new Set(fate.spends.flatMap(spend=>spend.txid?[spend.txid]:[]))],updatedAt:Math.max(expected.updatedAt,Math.floor(Date.now()/1000))});

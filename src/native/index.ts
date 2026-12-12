@@ -1,6 +1,6 @@
 import {Channel,invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
-import {ESPLORA_URL,RestArkProvider,RestIndexerProvider,type EventSourceFactory,type NetworkName,type OnchainProvider} from '@arkade-os/sdk';
+import {CachingOperatorProvider,ESPLORA_URL,RestArkProvider,RestIndexerProvider,type EventSourceFactory,type NetworkName,type OnchainProvider} from '@arkade-os/sdk';
 import type {SwapClientConfig} from '@arkade-os/swap';
 import {attesting} from '@arkade-os/swap/advanced';
 import {nostrCardFetcher,nostrRfqTransport} from '@arkade-os/swap/nostr';
@@ -30,6 +30,7 @@ function connection(){
 }
 export const nativeFetch:typeof fetch=markPrivateFetch((input,init)=>connection().fetch(input,init));
 export const nativeSessionFetch=(fetcher:typeof fetch=nativeFetch):typeof fetch=>markPrivateFetch(connection().bindFetch(fetcher));
+export const nativeSessionUrl=(url:string)=>connection().sessionUrl(url);
 export const nativeSessionGuard=()=>connection().sessionGuard();
 function scopedFetch(purpose:NativePurpose):typeof fetch {
  return markPrivateFetch((input,init)=>{
@@ -73,7 +74,9 @@ export function nativeWalletProviders(arkUrl:string,indexerUrl:string){
  const b=connection(),check=b.sessionGuard();b.policy.registerArk(arkUrl,indexerUrl);
  const eventSource:EventSourceFactory=url=>{check();return new NativeEventSource(url,b);};
  const indexerSessionUrl=b.sessionUrl(indexerUrl),base=bindNativeProvider(new RestIndexerProvider(indexerSessionUrl,{eventSource}),check),indexerProvider=new IsolatedIndexerProvider(indexerSessionUrl,eventSource,base);indexers.add(indexerProvider);
- return {arkProvider:bindNativeProvider(new RestArkProvider(b.sessionUrl(arkUrl),{eventSource}),check),indexerProvider:bindNativeProvider(indexerProvider,check),onchainProvider:(network:NetworkName):OnchainProvider=>{
+ const operator=new RestArkProvider(b.sessionUrl(arkUrl),{eventSource});
+ // A zero TTL shares only the in-flight info request made by the wallet and its companion.
+ return {arkProvider:bindNativeProvider(new CachingOperatorProvider(operator,0),check),indexerProvider:bindNativeProvider(indexerProvider,check),onchainProvider:(network:NetworkName):OnchainProvider=>{
   check();const url=ESPLORA_URL[network];b.policy.registerEsplora(url);return bindNativeProvider(new IsolatedOnchainProvider(b.sessionUrl(url),PRIVATE_ONCHAIN_POLL_MS),check);
  }};
 }

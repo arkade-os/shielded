@@ -64,6 +64,17 @@ export class IsolatedIndexerProvider extends RestIndexerProvider {
   const unique=[...new Map(rows.map(coin=>[coin.txid+':'+coin.vout,coin])).values()].sort((a,b)=>a.txid.localeCompare(b.txid)||a.vout-b.vout),result=pageOf(unique,opts);
   return {vtxos:result.items,...(result.page?{page:result.page}:{})};
  }
+ override async getUtxos(opts:Parameters<RestIndexerProvider['getUtxos']>[0]):ReturnType<RestIndexerProvider['getUtxos']>{
+  if(opts.scripts||!opts.outpoints?.length||!this.base.getUtxos)throw new Error('Private boarding spend checks require explicit outpoints');
+  const items=[...new Map(opts.outpoints.map(o=>[outpointOf(o),o])).values()];
+  const rows=(await mapItems(items,async item=>{
+   const {utxos,page}=await this.base.getUtxos!({outpoints:[item]});
+   if(utxos.length>1||utxos.some(row=>outpointOf(row)!==outpointOf(item))||page&&page.current<page.total)throw new Error('Invalid isolated boarding spend');
+   return utxos;
+  })).flat().sort((a,b)=>a.txid.localeCompare(b.txid)||a.vout-b.vout);
+  const result=pageOf(rows,opts);
+  return {utxos:result.items,...(result.page?{page:result.page}:{})};
+ }
  override async getVirtualTxs(txids:string[],opts?:PaginationOptions):ReturnType<IndexerProvider['getVirtualTxs']>{
   if(txids.length<=1)return this.base.getVirtualTxs(txids,opts);
   const rows=(await mapItems([...new Set(txids)],id=>this.base.getVirtualTxs([id]))).flatMap(result=>result.txs),result=pageOf([...new Set(rows)].sort(),opts);

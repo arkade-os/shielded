@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {ActivityRegistry,FetchError,makeHandle,ProviderUnavailableError,TxType,Wallet,type Activity,type ArkTransaction,type RouteQuote} from '@arkade-os/sdk';
+import {ActivityRegistry,FetchError,makeHandle,PaymentRouter,ProviderUnavailableError,TxType,Wallet,type Activity,type ArkTransaction,type RouteQuote} from '@arkade-os/sdk';
 import type {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {InMemoryShieldedNoteRepository,type ShieldedSnapshot} from '../src/shielded/repository.ts';
 import {epochCatchUp,epochIdle} from '../src/shielded/epoch-sync.ts';
@@ -558,6 +558,62 @@ test('a shield or merge row keeps the sats in the wallet, so History shows it ne
 });
 
 const quoteOf=(railId:string,send:()=>Promise<unknown>=async()=>undefined)=>({railId,amount:500,fee:0,total:500,send}) as RouteQuote;
+
+test('a Taproot request never drops to the batch rail while swaps start, even with other payment parameters',async()=>{
+ const router=new PaymentRouter({wallet:{} as Wallet,prefs:{priority:['shielded','onchain-swap','onchain']}});
+ let exits=0;
+ router.use({id:'onchain',match:()=>true,quote:async()=>{exits++;return quoteOf('onchain');}});
+ const to='tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd';
+ const raw='bitcoin:'+to+'?amount=0.000005&shielded=invalid';
+ await assert.rejects(page.pagePaymentRoute(router,{raw}),/Bitcoin swaps are unavailable/);
+ assert.equal(exits,0);
+ router.use({id:'onchain-swap',match:()=>true,quote:async()=>quoteOf('onchain-swap')});
+ assert.equal((await page.pagePaymentRoute(router,{raw})).railId,'onchain-swap');
+ router.use({id:'shielded',match:()=>true,quote:async()=>quoteOf('shielded')});
+ assert.equal((await page.pagePaymentRoute(router,{raw})).railId,'shielded');
+ assert.equal(exits,0);
+});
+
+test('Bitcoin funding releases only the form while the swap is still confirming',async()=>{
+ const gate=deferred(),result={railId:'onchain-swap',swapId:'rfq:paid',txid:'aa'.repeat(32)};
+ const handle=makeHandle('btc',async emit=>{
+  emit({status:'sent',result});await gate.promise;emit({status:'settled',result});return result;
+ });
+ assert.equal(await page.paymentStage(handle),'funded');
+ assert.equal(handle.status,'sent');
+ gate.resolve();await handle.settled();assert.equal(handle.status,'settled');
+ for(const partial of [{...result,railId:'lightning'},{...result,txid:undefined},{...result,swapId:undefined}]){
+  const next=makeHandle('test',async emit=>{
+   emit({status:'sent',result:partial});await Promise.resolve();throw new Error('incomplete');
+  });
+  await assert.rejects(page.paymentStage(next),/incomplete/);
+ }
+});
+
+test('the Bitcoin receipt stays pending until the claim confirms, including when history arrives later',()=>{
+ const tx={key:{arkTxid:'funding',boardingTxid:'',commitmentTxid:''},type:TxType.TxSent,amount:1100,settled:true,createdAt:100};
+ const withdrawal:Activity={id:'pool',amount:-1100,createdAt:100,settled:true,txs:[tx],intent:{kind:'unshield',metadata:{batch:2}}};
+ const receipt:Activity={...withdrawal,id:'bitcoin',settled:false,intent:{kind:'onchain-swap',outcome:'pending',metadata:{fundingTxid:'funding',delivered:1000}}};
+ const withdrawalFirst=page.pageActivityNotice([withdrawal],page.pageActivityNotice([],undefined,3).seen,3);
+ assert.equal(withdrawalFirst.notice?.text,'Withdrew 1,100 sats');
+ assert.equal(page.pageActivityNotice(page.pageActivityHistory([withdrawal],[receipt]),withdrawalFirst.seen,3).notice?.text,'Sending 1,100 sats');
+ const first=page.pageActivityHistory([],[receipt]);
+ assert.deepEqual(first,[receipt]);
+ const start=page.pageActivityNotice(first,page.pageActivityNotice([],undefined,3).seen,3);
+ assert.equal(start.notice?.text,'Sending 1,100 sats');
+ assert.equal(start.notice?.detail,'Awaiting Bitcoin confirmation');
+ const joined=page.pageActivityHistory([withdrawal],[receipt]);
+ assert.equal(joined.length,1);assert.equal(joined[0]!.settled,false);
+ assert.equal(joined[0]!.intent?.metadata?.batch,2);
+ assert.equal(page.pageActivityNotice(joined,start.seen,3).notice,undefined);
+ const boarding:Activity={...withdrawal,id:'boarding',amount:900,intent:{kind:'lightning-receive',metadata:{rail:'bitcoin',stage:'boarding'}}};
+ assert.equal(page.pageActivityNotice([boarding],start.seen,3).notice,undefined);
+});
+
+test('only pool-funded rails skip the unrelated Arkade balance read before confirmation',()=>{
+ for(const id of ['shielded','shielded-withdraw','onchain-swap','lightning','lnurl-shielded','lnurl-lightning','lnurl-arkade'])assert.equal(page.readsArkCoins(id),false);
+ for(const id of ['ark','ark-asset','onchain','shielded-exit','future-rail'])assert.equal(page.readsArkCoins(id),true);
+});
 
 test('a paid Lightning receipt enriches exactly one matching withdrawal without duplicating its debit',()=>{
  const tx={key:{arkTxid:'funding',boardingTxid:'',commitmentTxid:''},type:TxType.TxSent,amount:2113,settled:true,createdAt:100};

@@ -134,7 +134,7 @@ test('a refused invoice says why, without echoing the invoice, while a link with
 
 test('through the real swap library, a mistyped invoice is refused without any part of it, and a readable reason is kept',async t=>{
  t.mock.method(globalThis,'fetch',async()=>{throw new Error('offline');});
- const swaps=createSwapClient({wallet:{getArkadeInfo:async()=>({network:'mutinynet',signerPubkey:'02'+'11'.repeat(32),unilateralExitDelay:'512',dust:330n,deprecatedSigners:[]})} as never,policy:{drive:'readonly'}});
+ const swaps=createSwapClient({wallet:{getOperatorInfo:async()=>({network:'mutinynet',signerPubkey:'02'+'11'.repeat(32),unilateralExitDelay:'512',dust:330n,deprecatedSigners:[]})} as never,policy:{drive:'readonly'}});
  const {wallet}=fakeWallet({arkade:0}),router=new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never);
  for(const rail of lightningRails(wallet,swaps))router.use(rail);
  const refusal=(raw:string)=>router.route(req(raw)).then(()=>'',(e:Error)=>e.message);

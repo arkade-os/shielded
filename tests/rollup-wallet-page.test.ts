@@ -252,7 +252,7 @@ test('transaction retry focuses the live read region after showing progress',()=
 });
 
 test('private receive restart focuses the Receive code area on the in-place path',()=>{
- const page=walletPage(),action=page.split('\n').find(line=>line.includes('const receiveAction='))??'';
+ const page=walletPage(),action=page.slice(page.indexOf('const receiveAction='),page.indexOf('const receiveLoading='));
  assert.doesNotMatch(action,/unifiedStalledRef\.current\|\|!wallet\?\.swaps\|\|!lnurlRef\.current/);
  assert.match(action,/onClick=\{\(\)=>\{if\(flushSync\(retryPrivateReceive\)\)focusReceiveCode\(\);\}\}>Restart private receive/);
  const retry=/const retryPrivateReceive=\(\):boolean=>\{([\s\S]*?)\n \};/.exec(page)?.[1];
@@ -310,7 +310,7 @@ test('metadata comes from the wallet\'s own indexer, and its arrival re-renders 
  assert.doesNotMatch(assets,/fetch\(|https?:\/\//);
  assert.ok(wallet.includes('const referenced=new Set([...held.map(h=>h.assetId),...rows.flatMap(row=>row.txs.flatMap(tx=>tx.assets??[]).map(a=>a.assetId)),...reserves])'),'never an id only a scanned or pasted link names');
  assert.ok(wallet.includes('useEffect(()=>{metadata?.want(referenced);},[metadata,referencedKey,tick]);'));
- const early=wallet.indexOf('if(!secret||!wallet)return'),history=wallet.indexOf('const historyItems=');
+ const early=wallet.indexOf('if(!secret||!wallet&&!localReady)return'),history=wallet.indexOf('const historyItems=');
  for(const hook of ['assetMetadata(','metadata?.want('])assert.ok(wallet.includes(hook)&&wallet.indexOf(hook)<Math.min(early,history),hook);
 });
 
@@ -344,7 +344,7 @@ test('the transaction sheet of an asset row names its full asset id',()=>{
 });
 
 test('an asset send reads display units, keys its quote on the atomic units, and refuses what only an Arkade address can take',()=>{
- const wallet=walletPage(),form=/<form className="stock-send"[\s\S]*?<\/form>/.exec(wallet)?.[0]??'',early=wallet.indexOf('if(!secret||!wallet)return');
+ const wallet=walletPage(),form=/<form className="stock-send"[\s\S]*?<\/form>/.exec(wallet)?.[0]??'',early=wallet.indexOf('if(!secret||!wallet&&!localReady)return');
  assert.ok(wallet.includes('units=assetId?parseAssetAmount(amount,decimals):undefined'));
  assert.ok(wallet.includes('const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);'),'details arriving change the units, so the quote is redone');
  assert.ok(wallet.includes('{raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'),'a unified link pays on its Arkade leg an Arkade-only asset, or an amount above the private limit');
@@ -361,7 +361,7 @@ test('an asset send reads display units, keys its quote on the atomic units, and
 });
 
 test('a payment link for an asset waits for the first coin read and its details, then fills only through the held and read-decimals checks',()=>{
- const wallet=walletPage(),fill=/const fill=\(code:string,replace=false\)=>\{[\s\S]*?\n \};/.exec(wallet)?.[0]??'',early=wallet.indexOf('if(!secret||!wallet)return');
+ const wallet=walletPage(),fill=/const fill=\(code:string,replace=false\)=>\{[\s\S]*?\n \};/.exec(wallet)?.[0]??'',early=wallet.indexOf('if(!secret||!wallet&&!localReady)return');
  assert.ok(wallet.includes('if(data.coins){setCoins(data.coins);setCoinsRead(true);}'));
  assert.ok(wallet.includes('holdingsKnown=!!wallet&&coinsRead'));
  assert.ok(fill.includes('linked=target.asset&&assetLinkFill(target.asset,holdingsKnown?held:undefined,metadata?.get(target.asset.assetId));}catch(error){setPendingLink(undefined);stop(errorText(error));return;}'),'inside the try, so an asset not held is refused like an unreadable link, and stops waiting');
@@ -389,7 +389,7 @@ test('while a payment link waits, neither a quote nor a claim link can start',()
 });
 
 test('a receive request names only an asset whose details are read, and asks in its units',()=>{
- const wallet=walletPage(),early=wallet.indexOf('if(!secret||!wallet)return');
+ const wallet=walletPage(),early=wallet.indexOf('if(!secret||!wallet&&!localReady)return');
  assert.ok(wallet.includes(`requestIds=requestAssets(receiveMode,held,reserves,id=>!!metadata?.get(id)),requestAsset=requestIds.includes(chosenRequestAsset)?chosenRequestAsset:''`));
  assert.ok(wallet.includes(`receiveMode!=='unified'&&amountNow?amountQrValue(receiveMode,receiveValue,amountNow,requestMeta&&{assetId:requestAsset,decimals:requestMeta.decimals})`),'the requested asset\'s decimals, not the send form\'s');
  assert.ok(wallet.includes("label:`${assetTitle(id,meta)} · ${UNVERIFIED}`,unit:markedUnit(meta),decimals:meta?.decimals??0"));
@@ -778,7 +778,7 @@ test('contacts are read from this device and refreshed after a change',()=>{
  assert.match(page,/useMemo\(\(\)=>readContacts\(storage\),\[storage,contactsRevision\]\)/);
  assert.match(page,/useMemo\(\(\)=>readRecents\(storage\),\[storage,contactsRevision\]\)/);
  assert.match(page,/useMemo\(\(\)=>recentsOn\(storage\),\[storage,contactsRevision\]\)/);
- assert.ok(page.indexOf('readContacts(storage)')<page.indexOf('if(!secret||!wallet)return'),'hooks sit above the early return');
+ assert.ok(page.indexOf('readContacts(storage)')<page.indexOf('if(!secret||!wallet&&!localReady)return'),'hooks sit above the early return');
 });
 
 test('a picked contact fills To as typed, not through fill',()=>{
@@ -801,7 +801,7 @@ test('the save offer shows only while To still holds the paid address',()=>{
 
 test('a contact changed in another tab refreshes this one, from above the onboarding return',()=>{
  const page=walletPage(),effect=page.indexOf("window.addEventListener('storage',onStorage)");
- assert.ok(effect>0&&effect<page.indexOf('if(!secret||!wallet)return'));
+ assert.ok(effect>0&&effect<page.indexOf('if(!secret||!wallet&&!localReady)return'));
  assert.match(page,/e\.key===null\|\|e\.key===CONTACTS_KEY\|\|e\.key===RECENTS_KEY\|\|e\.key===RECENTS_ON_KEY\)setContactsRevision\(n=>n\+1\)/);
  assert.match(page,/return\(\)=>window\.removeEventListener\('storage',onStorage\)/);
 });

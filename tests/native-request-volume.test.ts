@@ -104,6 +104,18 @@ const nativeHost=async()=>{
  return native;
 };
 
+test('wallet and companion share a concurrent operator info read only within a single native provider',async t=>{
+ const {nativeWalletProviders}=await nativeHost(),url='https://ark.example';
+ const provider=()=>nativeWalletProviders(url,url).arkProvider,shared=provider(),another=provider();
+ const requests:string[]=[];
+ t.mock.method(globalThis,'fetch',async(input:unknown)=>{requests.push(String(input));return Response.json(info);});
+ const [wallet,companion]=await Promise.all([shared.getInfo(),shared.getInfo(),another.getInfo()]);
+ assert.deepEqual(wallet,companion);
+ assert.equal(requests.length,2);
+ await shared.getInfo();
+ assert.equal(requests.length,3,'a later fee or signer read always reaches the operator');
+});
+
 test('the native explorer watch polls on the private interval instead of the SDK default',async()=>{
  const {nativeWalletProviders}=await nativeHost();
  const onchain=nativeWalletProviders('https://ark.example','https://ark.example').onchainProvider('mutinynet') as unknown as {pollingInterval:number;forcePolling:boolean};

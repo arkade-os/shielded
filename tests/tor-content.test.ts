@@ -572,7 +572,7 @@ test('real SDK automatic send and settlement exclude restarted uncertain deposit
  const journal=makeNativeMutationJournal(storage),sent:string[][]=[],settled:string[][]=[],selected=new Error('selection inspected');let available=[input];
  const wallet=Object.assign(Object.create(ShieldedWallet.prototype),{
   used:new Set<string>(),usedTxids:new Set<string>(),pendingOutpoints:()=>new Set(journal.pendingPoolOutpoints(origin)),stopped:false,selfSending:false,nativeOperations:0,
-  restoreLightningSpends:async()=>{},identity,network:{hrp:'tark'},dustAmount:330n,_txLock:Promise.resolve(),_offchainTapscript:tree,_boardingTapscript:tree,_arkServerPublicKey:server,_deprecatedSigners:[],
+  restoreLightningSpends:async()=>{},identity,network:{hrp:'tark'},dustAmount:330n,_txLock:Promise.resolve(),_offchainTapscript:tree,_boardingTapscript:tree,_operatorPubkey:server,_deprecatedSigners:[],
   getAddress:async()=>address,getSelectableBoardingUtxos:async()=>[],onchainProvider:{},
   arkProvider:{getInfo:async()=>({vtxoMinAmount:330n,vtxoMaxAmount:-1n,fees:{intentFee:{offchainInput:'0.0',offchainOutput:'0.0',onchainInput:'0.0',onchainOutput:'0.0'}}})},
   _submitOffchainSpend:async(inputs:typeof available)=>{sent.push(inputs.map(coin=>coin.txid));return 'sent';},

@@ -38,7 +38,8 @@ export function watchHandle(handle:PaymentHandle,title:string,onState:(s:StepSta
  let at=0;
  return handle.subscribe(u=>{
   if(u.status!=='failed')at=PLAIN[u.status];
-  onState({title,steps,current:at,...(u.status==='settled'?{done:true}:{}),
+  const labels=u.result?.railId==='onchain-swap'?['Fund the swap','Await Bitcoin confirmation','Confirmed']:steps;
+  onState({title,steps:labels,current:at,...(u.status==='settled'?{done:true}:{}),
    ...(u.status==='failed'?{error:u.error instanceof Error?u.error.message:typeof u.error==='string'?u.error:'The payment failed.'}:{})});
  });
 }

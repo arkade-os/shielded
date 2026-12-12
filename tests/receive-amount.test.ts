@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {Children,createElement,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {registerHooks} from 'node:module';
+import {bitcoinRequest} from '../app/src/bitcoin-receive.ts';
 import {payTarget} from '../app/src/rollup-client.ts';
 import {parseAssetAmount} from '../app/src/wallet-assets.ts';
 
@@ -23,7 +24,7 @@ const amounts=[
 ] as const;
 
 test('the shared amount form covers every receive tab',()=>{
- for(const mode of ['unified','shielded','arkade'] as const){
+ for(const mode of ['unified','shielded','arkade','bitcoin'] as const){
   const rendered=renderToStaticMarkup(createElement(ReceivePortal,{mode,payload:mode,value:'placeholder',description:'Test receive',amount:'330',onAmount:()=>{},onModeChange:()=>{}}));
   assert.match(rendered,/aria-label="Exact amount in sats"/);
  }
@@ -32,12 +33,27 @@ test('the shared amount form covers every receive tab',()=>{
 test('without unified, the portal offers shielded and arkade only',()=>{
  const tabs=(unified?:boolean)=>{const rendered=renderToStaticMarkup(createElement(ReceivePortal,{...(unified===undefined?{}:{unified}),mode:'shielded',payload:'shielded',value:'shrol_example',description:'Test receive',onModeChange:()=>{}}));return [[...rendered.matchAll(/id="receive-tab-(\w+)"/g)].map(m=>m[1]),/--glass-count:(\d)/.exec(rendered)?.[1]];};
  assert.deepEqual(tabs(false),[['shielded','arkade'],'2']);
- assert.deepEqual(tabs(),[['unified','shielded','arkade'],'3']);
+ assert.deepEqual(tabs(),[['unified','shielded','arkade','bitcoin'],'4']);
 });
 
 test('the receive strip lays out one column per offered tab, as its lens does',()=>{
  const pill=/\.receive-pill\{[^}]*\}/.exec(readFileSync(new URL('../app/src/wallet-receive.css',import.meta.url),'utf8'))?.[0]??'';
  assert.match(pill,/grid-template-columns:repeat\(var\(--glass-count,3\),minmax\(0,1fr\)\)/);
+});
+
+test('Bitcoin receive uses a BIP21 path, with no Arkade or shielded identity, and no assets',()=>{
+ const address='tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd';
+ for(const [amount,btc] of amounts){
+  const uri=amountQrValue('bitcoin',address,amount);
+  assert.equal(uri,`bitcoin:${address}?amount=${btc}`);
+  assert.deepEqual(payTarget(uri!),{to:address,amount:Number(amount)});
+ }
+ assert.equal(amountQrValue('bitcoin',address,'330',{assetId:'11'.repeat(34),decimals:0}),undefined);
+ const receipt=new AbortController(),watch={address,maxFee:100,minSats:430,expiresAt:1700,received:receipt.signal};
+ assert.equal(bitcoinRequest(watch,1_699_999),watch);
+ assert.equal(bitcoinRequest(watch,1_700_000),undefined);
+ receipt.abort();
+ assert.equal(bitcoinRequest(watch,1_699_999),undefined);
 });
 
 test('payment URIs encode exact sats as eight decimal BTC amounts',()=>{

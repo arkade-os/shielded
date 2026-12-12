@@ -17,7 +17,7 @@ import {openRollupService,rollupDepositFeeFromEnv,type RollupService} from './ro
 import {createSolverRegistryMirror} from './rollup/solver-registry.ts';
 import {securityHeadersMiddleware} from './security-headers.ts';
 import {MUTINY_ARK_URL,parseStockEndpoint} from './stock/network.ts';
-import {LNURL_BASE} from './shielded/network-privacy.ts';
+import {EXECUTOR_BASE,LNURL_BASE,permitsExecutor} from './shielded/network-privacy.ts';
 import {serveWeb} from './web.ts';
 
 const root=fileURLToPath(new URL('..',import.meta.url)),web=join(root,'app/dist');
@@ -42,7 +42,7 @@ if(ohttpKey&&gatewayToken){
  const rfqRelays=nostrRelaysFromEnv(process.env.SHIELDED_RFQ_RELAYS,RFQ_RELAYS,'SHIELDED_RFQ_RELAYS');
  // The Lightning address service alone gets PATCH and the wallet's bearer, and its pay requests only on this one origin, so no payee can name the host.
  gateway=createOhttpGateway({key:ohttpKey,gatewayToken,http:ohttpHttp,poolOrigin:process.env.SHIELDED_PUBLIC_ORIGIN||'https://shielded.mutinynet.arkade.sh',poolLoopback:`http://127.0.0.1:${port}`,
-  upstreams:[{origin:ark,prefix:'/v1/'},{origin:indexer,prefix:'/v1/indexer/'},{origin:esplora.origin,prefix:esplora.pathname.replace(/\/?$/,'/')},{origin:lnurl,prefix:'/lnurl/',methods:['PATCH'],headers:['authorization']},{origin:lnurl,prefix:'/.well-known/lnurlp/'}],
+  upstreams:[{origin:EXECUTOR_BASE,prefix:'/v1/',permits:permitsExecutor},{origin:ark,prefix:'/v1/'},{origin:indexer,prefix:'/v1/indexer/'},{origin:esplora.origin,prefix:esplora.pathname.replace(/\/?$/,'/')},{origin:lnurl,prefix:'/lnurl/',methods:['PATCH'],headers:['authorization']},{origin:lnurl,prefix:'/.well-known/lnurlp/'}],
   ...(process.env.SHIELDED_OHTTP_RATE?{rate:Number(process.env.SHIELDED_OHTTP_RATE)}:{})});
  app.use('/api/rollup',gateway);
  app.use('/api/rollup',createRendezvousRouter({relays:rfqRelays,fromGateway:gatewayCaller(gatewayToken)}),createSolverRegistryMirror());

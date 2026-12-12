@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 
 pub const POOL: &str = "shielded.mutinynet.arkade.sh";
 const ARK: &str = "mutinynet.arkade.sh";
+const EXECUTOR: &str = "executor.mutinynet.arkade.sh";
 const ESPLORA: &str = "mempool.mutinynet.arkade.sh";
 
 fn hex(value: &str, len: usize) -> bool {
@@ -68,13 +69,22 @@ pub fn binding(
         return denied();
     }
     if ["lnurl", "swap", "discovery"].contains(&purpose) {
-        if [POOL, ARK, ESPLORA].contains(&host) {
+        if [POOL, ARK, ESPLORA, EXECUTOR].contains(&host) {
             return denied();
         }
         return Ok(format!(
             "dynamic|{}",
             checked.url.origin().ascii_serialization()
         ));
+    }
+    if host == EXECUTOR && checked.url.query().is_none() {
+        if get && purpose == "public" && path == "/v1/info" {
+            return Ok(path.into());
+        }
+        if post && purpose == "ark" && path == "/v1/delegation" {
+            return Ok(format!("{path}|{}", digest(&checked.body)));
+        }
+        return denied();
     }
     if host == POOL
         && purpose == "release"
@@ -153,6 +163,33 @@ pub fn binding(
         if purpose == "indexer" && parts.starts_with(&["v1", "indexer"]) {
             let suffix = &parts[2..];
             match suffix {
+                ["virtualTxs" | "utxos"] if get => {
+                    let tx = suffix[0] == "virtualTxs";
+                    let key = if tx { "txids" } else { "outpoints" };
+                    if !query_allowed(checked, &[key, "page.index", "page.size"]) {
+                        return denied();
+                    }
+                    let mut item = None;
+                    for (name, value) in checked.url.query_pairs() {
+                        if name == key {
+                            item = Some(value);
+                        } else if !number(&value) {
+                            return denied();
+                        }
+                    }
+                    let Some(value) = item else { return denied() };
+                    if tx && hex(&value, 64) {
+                        return Ok(format!("/v1/indexer/virtualTx/{value}"));
+                    }
+                    if !tx
+                        && value.split_once(':').is_some_and(|(txid, vout)| {
+                            hex(txid, 64) && number(vout) && vout.parse::<u32>().is_ok()
+                        })
+                    {
+                        return Ok(format!("utxo|{value}"));
+                    }
+                    return denied();
+                }
                 ["vtxos"] if get => {
                     let pairs: Vec<_> = checked.url.query_pairs().collect();
                     if pairs.iter().any(|(name, _)| {
@@ -285,6 +322,7 @@ pub fn binding(
                     "/v1/tx/submit",
                     "/v1/tx/finalize",
                     "/v1/tx/pending",
+                    "/v1/tx/onchain/cosign",
                     "/v1/batch/registerIntent",
                     "/v1/batch/deleteIntent",
                     "/v1/batch/ack",
@@ -360,6 +398,28 @@ mod tests {
             false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn executor_watches_are_bound_to_one_registration() {
+        let cosign = format!("https://{ARK}/v1/tx/onchain/cosign");
+        let sign = |body| binding("ark", &checked(&cosign, Some(body)), None).unwrap();
+        assert_ne!(sign("one"), sign("two"));
+        assert!(binding("ark", &checked(&cosign, None), None).is_err());
+        let info = format!("https://{EXECUTOR}/v1/info");
+        let register = format!("https://{EXECUTOR}/v1/delegation");
+        let call = |body| binding("ark", &checked(&register, Some(body)), None).unwrap();
+        assert_ne!(
+            call(r#"{"variables":["a"]}"#),
+            call(r#"{"variables":["b"]}"#)
+        );
+        assert!(binding("public", &checked(&info, None), None).is_ok());
+        assert!(binding("ark", &checked(&register, None), None).is_err());
+        for purpose in ["lnurl", "discovery", "swap", "public"] {
+            assert!(binding(purpose, &checked(&register, Some("{}")), None).is_err());
+        }
+        let query = format!("{register}?address=abc");
+        assert!(binding("ark", &checked(&query, Some("{}")), None).is_err());
     }
 
     #[test]
@@ -479,6 +539,38 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn indexer_queries_isolate_each_checkpoint_and_boarding_outpoint() {
+        let id = "ab".repeat(32);
+        let read = |tail: &str| {
+            let url = format!("https://{ARK}/v1/indexer/{tail}");
+            binding("indexer", &checked(&url, None), None)
+        };
+        let tx = format!("virtualTxs?txids={id}");
+        let outpoint = format!("utxos?outpoints={id}%3A1");
+        assert_eq!(
+            read(&tx).unwrap(),
+            read(&format!("virtualTx/{id}")).unwrap()
+        );
+        assert_eq!(read(&outpoint).unwrap(), format!("utxo|{id}:1"));
+        for item in [tx, outpoint] {
+            let paged = format!("{item}&page.index=0&page.size=10");
+            assert_eq!(read(&item).unwrap(), read(&paged).unwrap());
+            for extra in [
+                ",aa",
+                "&outpoints=aa",
+                "&txids=bb",
+                "&scripts=aa",
+                "&page.size=x",
+            ] {
+                assert!(read(&format!("{item}{extra}")).is_err());
+            }
+        }
+        assert!(read(&format!("utxos?outpoints={id}:4294967296")).is_err());
+        assert!(read("utxos?scripts=aa").is_err());
+        assert!(read("virtualTxs?page.size=10").is_err());
     }
 
     #[test]

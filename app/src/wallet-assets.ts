@@ -130,7 +130,7 @@ export function heldAssets(o:{reserves:readonly string[];shielded:(assetId:strin
 
 export const holdingKind=(a:HeldAsset):HoldingKind=>a.shielded>0n?(a.unshielded>0n?'both':'shielded'):'unshielded';
 
-export function requestAssets(mode:'unified'|'shielded'|'arkade',held:readonly HeldAsset[],reserves:readonly string[],known:(assetId:string)=>boolean):string[]{
+export function requestAssets(mode:'unified'|'shielded'|'arkade'|'bitcoin',held:readonly HeldAsset[],reserves:readonly string[],known:(assetId:string)=>boolean):string[]{
  const ids=mode==='arkade'?held.map(h=>h.assetId):mode==='shielded'?reserves:[];
  return ids.filter(known);
 }

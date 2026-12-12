@@ -30,9 +30,11 @@ const confirmed=new WeakMap<EpochAccount,number>();
 export const epochConfirmed=(account:EpochAccount)=>confirmed.get(account)===account.batchCount;
 
 /** Caught up, an account must have the pool's accepted root. A previous-epoch root that contradicts the account's throws: a quiet replay would hide the drift. */
-export async function epochMatchesPool(account:EpochAccount,api:PoolApi,tries=3,onBatch?:EpochOnBatch,watched?:()=>Iterable<bigint>,known?:RollupPoolStatus['pool'],onSyncProgress?:SyncProgressObserver):Promise<boolean>{
+export async function epochMatchesPool(account:EpochAccount,api:PoolApi,tries=3,onBatch?:EpochOnBatch,watched?:()=>Iterable<bigint>,known?:RollupPoolStatus['pool'],onSyncProgress?:SyncProgressObserver,resumeAtHead=false):Promise<boolean>{
  for(let i=0;i<tries;i++){
-  await epochCatchUp(account,api,onBatch,undefined,watched,onSyncProgress);
+  // Watch setup still reads history. An unchanged saved head can be verified before it.
+  if(i||!resumeAtHead||known?.batches!==account.batchCount||known.epoch!==account.epoch||known.prevNoteRoot===undefined||account.prevNoteRoot()===undefined)
+   await epochCatchUp(account,api,onBatch,undefined,watched,onSyncProgress);
   reportSyncProgress(onSyncProgress,{stage:'verifying',through:account.batchCount,...(i===0&&known?.batches===account.batchCount?{total:known.batches}:{})});
   // A count's root never changes, so a status the caller just read answers for its own count.
   const pool=i===0&&known?.batches===account.batchCount?known:(await api<RollupPoolStatus>('/status')).pool;

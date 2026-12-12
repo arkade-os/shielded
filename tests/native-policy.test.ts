@@ -1,15 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {EXECUTOR_BASE} from '../src/shielded/network-privacy.ts';
 import {createNativeOperationScope,NativePolicy} from '../src/native/policy.ts';
 
 const script='0014'+'ab'.repeat(20),other='0014'+'cd'.repeat(20);
 const policy=()=>{const p=new NativePolicy('https://pool.example');p.registerArk('https://ark.example','https://ark.example');return p;};
+test('executor registrations and cosigns have isolated scopes and no extra routes',()=>{
+ const p=policy(),info=EXECUTOR_BASE+'/v1/info';
+ assert.equal(p.classify(info).purpose,'public');
+ assert.throws(()=>p.classify(info,'POST'));assert.throws(()=>p.classify(info+'?address=test'));
+ for(const url of [EXECUTOR_BASE+'/v1/delegation','https://ark.example/v1/tx/onchain/cosign']){
+  const one=p.classify(url,'POST','{"key":"one"}'),two=p.classify(url,'POST','{"key":"two"}');
+  assert.equal(one.purpose,'ark');assert.notEqual(one.key,two.key);
+  assert.throws(()=>p.classify(url,'GET'));assert.throws(()=>p.classify(url+'?other','POST'));
+ }
+});
+
 test('native routes identify one item independently of pagination and reject grouped requests',()=>{
  const p=policy(),a=p.classify('https://ark.example/v1/indexer/vtxos?scripts='+script,'GET');
  assert.deepEqual(a,p.classify('https://ark.example/v1/indexer/vtxos?scripts='+script+'&page.index=3','GET'));
  assert.notEqual(a.key,p.classify('https://ark.example/v1/indexer/vtxos?scripts='+other,'GET').key);
  assert.throws(()=>p.classify('https://ark.example/v1/indexer/vtxos?scripts='+script+'&scripts='+other,'GET'),/one|group/i);
  assert.throws(()=>p.classify('https://ark.example/v1/indexer/script/subscribe','POST',JSON.stringify({scripts:[script,other]})),/one|group/i);
+});
+test('checkpoint and boarding spend queries are scoped to one item with numeric paging only',()=>{
+ const p=policy(),base='https://ark.example/v1/indexer/',id='ab'.repeat(32),other='cd'.repeat(32);
+ const tx=base+'virtualTxs?txids='+id,coin=base+'utxos?outpoints='+id+'%3A1';
+ assert.deepEqual(p.classify(tx),p.classify(base+'virtualTx/'+id));
+ for(const url of [tx,coin]){
+  assert.equal(p.classify(url).purpose,'indexer');
+  assert.notEqual(p.classify(url).key,p.classify(url.replace(id,other)).key);
+  assert.deepEqual(p.classify(url),p.classify(url+'&page.index=0&page.size=50'));
+  assert.throws(()=>p.classify(url,'POST'));
+  for(const suffix of [',abc','&txids='+other,'&outpoints='+other+':1','&scripts=ab','&page.index=0&page.index=1','&page.size=a'])assert.throws(()=>p.classify(url+suffix));
+ }
+ for(const path of ['utxos?outpoints='+id+':4294967296','utxos?scripts=aa','virtualTxs?txids=ab','virtualTxs?page.size=10'])assert.throws(()=>p.classify(base+path));
 });
 test('native routes reject direct unknown traffic and encoded global streams',()=>{
  const p=policy();
