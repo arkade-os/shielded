@@ -643,6 +643,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   return()=>{root.classList.remove('native-sheet-open');};
  },[docked,sheetOpen,nativeHost]);
  useEffect(()=>{if(!docked)setSheetOpen(false);},[docked]);
+ // The sheets share a scroller. A deep Activity offset can hide the next tab's QR or recipient.
+ useLayoutEffect(()=>{if(docked&&panelBody.current)panelBody.current.scrollTop=0;},[tab,docked]);
  useEffect(()=>{const panel=panelNode.current;if(!viewActive||suspended||!sheetOpen||!docked||!panel)return;
   // Everything behind the open sheet goes inert, for Tab and for a screen reader's cursor; the backdrop still closes it and the bar keeps reporting.
   const behind:Element[]=[];let el:Element=panel;

@@ -173,7 +173,14 @@ test('each open sheet names itself in its head, the dialog takes that heading as
  assert.match(wallet,/<div className="stock-panel-head"><h2 id="stock-panel-title" data-sheet-page="">\{titled\(tab\)\}<\/h2>/);
  assert.match(wallet,/className="stock-panel-body" data-sheet-page=""/);assert.match(wallet,/data-sheet-page=\{side\} aria-hidden="true"><h2>\{titled\(name\)\}<\/h2>/);
  assert.match(wallet,/flushSync\(\(\)=>view\.openPanel\(next\)\)/);
- assert.match(readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8'),/\.stock-panel\.is-send,\.stock-page\.has-dock \.stock-panel\.is-receive\{height:/,'Send and Receive share one frame, so paging between them never resizes the sheet');
+ const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ assert.match(css,/\.stock-page \.stock-panel-head\{[^}]*-webkit-user-select:none;user-select:none/,'dragging the header must not select the next page title');
+ assert.match(css,/\.stock-panel\.is-send,\.stock-page\.has-dock \.stock-panel\.is-receive\{height:/,'Send and Receive share one frame, so paging between them never resizes the sheet');
+});
+
+test('switching docked tabs clears the shared scroll offset before paint without resetting a reopened sheet',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.match(wallet,/useLayoutEffect\(\(\)=>\{if\(docked&&panelBody\.current\)panelBody\.current\.scrollTop=0;\},\[tab,docked\]\);/);
 });
 
 test('a closing drag claims the native pan on Android, leaving upward, scrolled and pinch moves to the browser',()=>{

@@ -369,7 +369,7 @@
  .stock-page.has-dock .stock-panel.is-activity:not(.is-open){transform:translateY(calc(100% + 96px + env(safe-area-inset-bottom)))}
  .stock-page.has-dock .stock-panel.is-send,.stock-page.has-dock .stock-panel.is-receive{height:min(100dvh - 72px,840px);padding-bottom:max(14px,env(safe-area-inset-bottom))}
  .stock-page.has-dock .stock-panel-body{margin-inline:-14px;padding-inline:14px}
- .stock-page .stock-panel-head{margin:-10px -14px 0;padding:0 4px;border-radius:30px 30px 0 0;background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.08));cursor:grab;touch-action:none}
+ .stock-page .stock-panel-head{margin:-10px -14px 0;padding:0 4px;border-radius:30px 30px 0 0;background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.08));cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none}
  .stock-page .stock-grabber{width:44px;height:5px;border-radius:99px;background:rgba(16,53,84,.32);box-shadow:0 1px 0 rgba(255,255,255,.9)}
  .stock-page.has-dock::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:39;opacity:0;background:rgba(13,42,67,.32);transition:opacity .2s ease-out}
  .stock-page.has-dock.has-sheet::after{opacity:1}
