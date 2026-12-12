@@ -707,7 +707,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   const funds=fundsRef.current;if(funds?.wallet!==wallet)return;
   quotes.load({...quoteContext,revision:funds.watch.update()},assertCurrent=>{
    const request:PaymentRequest={raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}:sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{})};
-   return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(),request,assertCurrent),()=>startingRef.current,assertCurrent);
+   return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(assertCurrent),request,assertCurrent),()=>startingRef.current,assertCurrent);
   });
  };
  const paidOut=coins.filter(c=>wallet?.isPoolPayout(c)&&!c.assets?.length),paidOutSats=paidOut.reduce((sum,c)=>sum+c.value,0);

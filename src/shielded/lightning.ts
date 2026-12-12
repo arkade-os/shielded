@@ -85,20 +85,25 @@ function addressRails(wallet:ShieldedWallet,client:LnurlClient,lightning:Payment
  }));
 }
 
-export function lightningRails(wallet:ShieldedWallet,swaps:SwapRailClient&Pick<SwapClient,'markets'>&{recordLightning?:(quoteId:string,lightning:string)=>Promise<void>},fetcher?:typeof fetch):PaymentRail[]{
+export function lightningRails(wallet:ShieldedWallet,swaps:SwapRailClient&Pick<SwapClient,'markets'>&{recordLightning?:(quoteId:string,lightning:string)=>Promise<void>},fetcher?:typeof fetch,assertReviewCurrent?:()=>void):PaymentRail[]{
  const base=lightningRail(swaps);
  // `available` resolves offline against the cached registry, which nothing has fetched on a fresh page.
- const lightning=poolFunded(wallet,{...base,available:async(req,ctx)=>{
+ const lightning=poolFunded(wallet,{...base,quote:(req,ctx)=>{assertReviewCurrent?.();return base.quote(req,ctx);},available:async(req,ctx)=>{
   await swaps.markets().catch(()=>{});if(await base.available!(req,ctx))return true;
   // Only a bare invoice reaches quote to show its refusal: a link may carry another leg that a lower rail pays.
   const invoice=invoiceTarget(req.raw);
   return !!invoice&&!link(req)&&!req.assets?.length&&swaps.resolve({to:invoice}).then(()=>false,error=>error instanceof AmbiguousDestination);
  }});
- const client=createLnurlClient(fetcher?{fetchImpl:fetcher}:undefined);
+ // A delayed lookup or refusal must not disclose a discarded amount to a callback.
+ const client=createLnurlClient({fetchImpl(input,init){
+  assertReviewCurrent?.();
+  return fetcher?fetcher(input,init):globalThis.fetch(input,init);
+ }});
  const [arkade,lnurlLightning,shielded]=addressRails(wallet,client,lightning);
  // The swap is funded inside its session, which never sees the address, so the quote's artifact takes it first.
  const viaLightning:PaymentRail={...lnurlLightning,quote:async(req,ctx)=>{const quote=await lnurlLightning.quote(req,ctx);return {...quote,send:async()=>{await swaps.recordLightning?.(String(quote.meta?.quoteId),req.raw.trim());return quote.send();}};}};
  const handOver=async(error:unknown,req:PaymentRequest,ctx:RouterContext,...rails:PaymentRail[])=>{
+  assertReviewCurrent?.();
   if(!transient(error))for(const rail of rails)if(await Promise.resolve().then(()=>rail.available!(req,ctx)).catch(()=>false))return rail.quote(req,ctx);
   throw error;
  };
@@ -119,7 +124,7 @@ export function lightningRails(wallet:ShieldedWallet,swaps:SwapRailClient&Pick<S
  // shielded address and the payer's IP at that parameter's domain. It reads through a lightning: prefix, so this must too.
  const link=(req:PaymentRequest)=>/^(?:lightning:)?(?:bitcoin|arkade):/i.test(req.raw.trim());
  const addresses=[lnurlArkade,viaLightning,lnurlShielded].map(rail=>({...rail,match:(req:PaymentRequest,ctx:RouterContext)=>!link(req)&&rail.match(req,ctx)}));
- const bitcoin=bitcoinSendRail(wallet,swaps);
+ const bitcoin=bitcoinSendRail(wallet,swaps,assertReviewCurrent);
  if(!isSealedFetch(fetcher??globalThis.fetch))return [lightning,bitcoin,...addresses];
  // Sealed, the gateway reaches one Lightning address service: an address elsewhere gets this rail alone, which refuses it before any request.
  const foreign=(req:PaymentRequest)=>{const raw=req.raw.trim();if(link(req)||!isLnurl(raw))return false;try{return new URL(toPayRequestUrl(raw).url).origin!==new URL(LNURL_BASE).origin;}catch{return true;}};

@@ -27,7 +27,7 @@ export function bitcoinTerms(q:Quote|CorridorSwapRecord){
  return {to,amount,total,binding};
 }
 
-export function bitcoinSendRail(wallet:ShieldedWallet,swaps:SwapRailClient):PaymentRail{
+export function bitcoinSendRail(wallet:ShieldedWallet,swaps:SwapRailClient,assertReviewCurrent?:()=>void):PaymentRail{
  return {
   id,match:req=>!!bitcoinTarget(req.raw),
   available:req=>!req.assets?.length&&req.selectedVtxos===undefined,
@@ -39,7 +39,7 @@ export function bitcoinSendRail(wallet:ShieldedWallet,swaps:SwapRailClient):Paym
     await wallet.restoreLightningSpends();
     if(!wallet.canWithdraw(BigInt(total)))throw new Error(`No single unreserved pool note covers the ${total.toLocaleString('en-US')} sats this Bitcoin payment needs.`);
    };
-   await check(amount);
+   await check(amount);assertReviewCurrent?.();
    // Swap 0.1.24 already budgets the miner fee on a take pin. Its higher-level rail adds a second claim fee.
    const q=await swaps.quote({to,amount:BigInt(amount),amountOn:'take'}).catch(error=>{
     if(error instanceof UnsupportedRoute)throw new Error('No Bitcoin swap is available for this amount right now.');

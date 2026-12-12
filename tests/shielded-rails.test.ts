@@ -9,7 +9,7 @@ import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
 import {lightningRails,lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {ASSET_CARRIER_SHORT,ASSET_CARRIER_SHORT_BARE,SHIELDED_PRIORITY,assetCarrierShortfall,poolFundedExit,shieldedRail,shieldedTargetOf,shieldedWithdrawRail,unshieldedAssetRail} from '../src/shielded/rails.ts';
-import type {ShieldedWallet} from '../src/shielded/wallet.ts';
+import {ShieldedWallet} from '../src/shielded/wallet.ts';
 import {assetRecipientError,sendTarget} from '../app/src/wallet-assets.ts';
 import {payTarget} from '../app/src/rollup-client.ts';
 
@@ -530,6 +530,42 @@ const routerWith=(wallet:ShieldedWallet,rails:PaymentRail[])=>{
  for(const rail of rails)router.use(rail);
  return router;
 };
+
+for(const pause of ['lookup','refusal'] as const)test(`discarding a review during a Lightning address ${pause} prevents further callbacks`,async()=>{
+ const service=lnurlService([SHIELDED_OPTION,ARKADE_OPTION,LIGHTNING_OPTION]),wallet=fake();
+ const answer=service.answer;
+ if(pause==='refusal')service.answer=option=>option===SHIELDED_OPTION.id?lnurlJson({status:'ERROR',reason:'Disabled'}):answer(option);
+ let release!:()=>void,active=true;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const fetcher=async(input:string|URL)=>{
+  const reply=await service.fetchImpl(input);
+  if(service.urls.length===(pause==='lookup'?1:2))await gate;
+  return reply;
+ };
+ Object.assign(wallet,{swaps:lnurlSwaps(),lnurlFetch:fetcher});
+ const router=ShieldedWallet.prototype.router.call(wallet,()=>{if(!active)throw new Error('Review cancelled');});
+ const result=router.route(req(ALICE,1000)).then(q=>q.railId,()=>undefined);
+ await new Promise(resolve=>setImmediate(resolve));
+ const before=service.urls.slice();active=false;release();
+ const quoted=await result;
+ assert.equal(before.length,pause==='lookup'?1:2);
+ assert.deepEqual(service.urls,before,'no amount callback or public fallback after cancellation');
+ assert.equal(quoted,undefined);
+});
+
+for(const [rail,raw] of [['lightning',INVOICE],['onchain-swap','tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd']] as const)
+test(`discarding the ${rail} review during reservation checks skips the solver request`,async()=>{
+ let active=true,requests=0;
+ const wallet=fake({restore:async()=>{active=false;}});
+ const swaps={...lnurlSwaps(),quote:async()=>{requests++;throw new Error('Unexpected quote');}};
+ Object.assign(wallet,{swaps});
+ const router=ShieldedWallet.prototype.router.call(wallet,()=>{if(!active)throw new Error('Review cancelled');});
+ const options=await router.options(req(raw,1000));
+ const option=options.find(o=>o.railId===rail);assert.ok(option);
+ assert.equal(active,true);
+ await assert.rejects(option.quote(),/Review cancelled/);
+ assert.equal(requests,0);
+});
 
 test('one review shares the Lightning address lookup across all rails but each quote gets a new callback',async()=>{
  const service=lnurlService([SHIELDED_OPTION,ARKADE_OPTION,LIGHTNING_OPTION]),wallet=fake();

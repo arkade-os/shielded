@@ -282,7 +282,8 @@ export class ShieldedWallet extends Wallet {
   if(!shieldableWithFee(plan,fee,exempt))throw new Error(`This deposit would keep less than the ${DUST}-sat minimum after its ${owed}-sat deposit fee, so it stays outside the pool.`);
   return owed>0n?{recipient:parseRollupAddress(fee!.address),amount:owed}:undefined;
  }
- router():PaymentRouter{
+ // A review can end during discovery or reservation checks. Guard quote requests only, never an accepted payment.
+ router(assertReviewCurrent?:()=>void):PaymentRouter{
   const feeInfo=walletFeeSource(this),ark=arkRail();
   // Checked at quote, not in `available`: a payment the pool cannot make still routes here, and is refused with the reason.
   const fundedArk={...ark,quote:async(...args:Parameters<typeof ark.quote>)=>{
@@ -293,7 +294,7 @@ export class ShieldedWallet extends Wallet {
   const router=new PaymentRouter({wallet:this,prefs:{priority:SHIELDED_PRIORITY}})
    .use(shieldedRail(this)).use(shieldedWithdrawRail(this))
    .use(fundedArk).use(unshieldedAssetRail(this)).use(poolFundedExit(this,onchainRail({feeInfo}),feeInfo));
-  for(const rail of this.swaps?lightningRails(this,this.swaps,this.lnurlFetch):[])router.use(rail);
+  for(const rail of this.swaps?lightningRails(this,this.swaps,this.lnurlFetch,assertReviewCurrent):[])router.use(rail);
   return router;
  }
  shieldedBalance(asset=BTC_ASSET):bigint{return this.account.balance(asset);}
