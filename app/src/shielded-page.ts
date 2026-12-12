@@ -53,15 +53,35 @@ export const readErrorText=(error:unknown)=>error instanceof Error&&!(error inst
 export const activityReceived=(item:Activity)=>item.amount!==0?item.amount>0:item.txs.at(-1)?.type===TxType.TxReceived;
 export const historyDirection=(item:Activity):'in'|'out'|'own'=>item.intent?.kind==='shield'||item.intent?.kind==='merge'||item.intent?.kind==='self-send'?'own':activityReceived(item)?'in':'out';
 export function pageActivityHistory(history:Activity[],lightning:Activity[]){
- const receipts=lightning.filter(row=>row.intent?.kind==='onchain-swap'||row.intent?.kind==='lightning-send'&&row.intent.outcome==='paid');
- const matches=(row:Activity,receipt:Activity)=>row.intent?.kind==='unshield'&&!activityReceived(row)&&row.amount===receipt.amount&&typeof receipt.intent?.metadata?.fundingTxid==='string'&&row.txs.some(tx=>tx.key.arkTxid===receipt.intent!.metadata!.fundingTxid);
- const rows=history.map(row=>{
-  const candidates=receipts.filter(receipt=>matches(row,receipt));
-  if(candidates.length!==1||history.filter(item=>matches(item,candidates[0]!)).length!==1)return row;
-  const receipt=candidates[0]!,paid=receipt.intent!,{to:_swap,...own}=row.intent!.metadata??{};
+ const fundingKey=(amount:number,txid:unknown)=>typeof txid==='string'&&Number.isFinite(amount)?`${amount}:${txid}`:'';
+ const index=new Map<string,{receipt:Activity|undefined;withdrawals:number}>();
+ for(const receipt of lightning){
+  const intent=receipt.intent;
+  if(intent?.kind!=='onchain-swap'&&!(intent?.kind==='lightning-send'&&intent.outcome==='paid'))continue;
+  const key=fundingKey(receipt.amount,intent.metadata?.fundingTxid);
+  if(!key)continue;
+  const entry=index.get(key);
+  if(entry)entry.receipt=undefined;
+  else index.set(key,{receipt,withdrawals:0});
+ }
+ // Count both sides before merging. Several transactions in one withdrawal may name the same funding.
+ const candidates=history.map(row=>{
+  if(!index.size||row.intent?.kind!=='unshield'||activityReceived(row))return;
+  let candidate,count=0;
+  for(const txid of new Set(row.txs.map(tx=>tx.key.arkTxid))){
+   const entry=index.get(fundingKey(row.amount,txid));
+   if(!entry)continue;
+   entry.withdrawals++;candidate=entry;count++;
+  }
+  return count===1?candidate:undefined;
+ });
+ const rows=history.map((row,i)=>{
+  const entry=candidates[i],receipt=entry?.withdrawals===1?entry.receipt:undefined;
+  if(!receipt)return row;
+  const paid=receipt.intent!,{to:_swap,...own}=row.intent!.metadata??{};
   return {...row,...(paid.kind==='onchain-swap'?{id:receipt.id,settled:receipt.settled}:{}),intent:{...paid,metadata:{...own,...paid.metadata}}};
  });
- const extra=lightning.filter(row=>row.intent?.kind!=='lightning-send'&&(row.intent?.kind!=='onchain-swap'||!history.some(item=>matches(item,row))));
+ const extra=lightning.filter(row=>row.intent?.kind!=='lightning-send'&&(row.intent?.kind!=='onchain-swap'||!index.get(fundingKey(row.amount,row.intent.metadata?.fundingTxid))?.withdrawals));
  return [...rows,...extra].sort((a,b)=>b.createdAt-a.createdAt);
 }
 

@@ -610,6 +610,30 @@ test('the Bitcoin receipt stays pending until the claim confirms, including when
  assert.equal(page.pageActivityNotice([boarding],start.seen,3).notice,undefined);
 });
 
+test('receipts match distinct withdrawals, including repeated transaction keys and ambiguous funding',()=>{
+ const tx=(arkTxid:string)=>({key:{arkTxid,boardingTxid:'',commitmentTxid:''},type:TxType.TxSent,amount:500,settled:true,createdAt:100});
+ const withdrawal:Activity={id:'pool',amount:-500,createdAt:100,settled:true,txs:[tx('a'),tx('a')],intent:{kind:'unshield'}};
+ const bitcoin:Activity={...withdrawal,id:'bitcoin',settled:false,intent:{kind:'onchain-swap',outcome:'pending',metadata:{fundingTxid:'a'}}};
+ const paid:Activity={...withdrawal,id:'paid',intent:{kind:'lightning-send',outcome:'paid',metadata:{fundingTxid:'b'}}};
+ const mixed={...withdrawal,txs:[tx('a'),tx('b')]};
+ assert.deepEqual(page.pageActivityHistory([withdrawal],[bitcoin]),[bitcoin]);
+ assert.deepEqual(page.pageActivityHistory([mixed],[bitcoin,paid]),[mixed]);
+ assert.deepEqual(page.pageActivityHistory([withdrawal,mixed],[bitcoin,paid]),[withdrawal,mixed]);
+ assert.deepEqual(page.pageActivityHistory([withdrawal],[bitcoin,{...bitcoin,id:'second'}]),[withdrawal]);
+ assert.deepEqual(page.pageActivityHistory([withdrawal],[{...bitcoin,amount:-501}]),[withdrawal,{...bitcoin,amount:-501}]);
+});
+
+test('history checks each funding transaction a bounded number of times even for equal amounts',()=>{
+ let reads=0;
+ const history:Activity[]=Array.from({length:128},(_,i)=>({id:String(i),amount:-500,createdAt:i,settled:true,intent:{kind:'unshield'},
+  txs:[{key:{get arkTxid(){reads++;return String(i);},boardingTxid:'',commitmentTxid:''},type:TxType.TxSent,amount:500,settled:true,createdAt:i}]}));
+ const receipts:Activity[]=history.map(row=>({...row,id:'swap-'+row.id,settled:false,intent:{kind:'onchain-swap',outcome:'pending',metadata:{fundingTxid:row.id}}}));
+ const rows=page.pageActivityHistory(history,receipts);
+ assert.equal(rows.length,history.length);
+ assert.ok(rows.every((row,i)=>!row.settled&&row.id==='swap-'+(history.length-1-i)));
+ assert.ok(reads<=history.length*3,`read ${reads} transaction keys for ${history.length} withdrawals`);
+});
+
 test('only pool-funded rails skip the unrelated Arkade balance read before confirmation',()=>{
  for(const id of ['shielded','shielded-withdraw','onchain-swap','lightning','lnurl-shielded','lnurl-lightning','lnurl-arkade'])assert.equal(page.readsArkCoins(id),false);
  for(const id of ['ark','ark-asset','onchain','shielded-exit','future-rail'])assert.equal(page.readsArkCoins(id),true);
