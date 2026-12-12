@@ -427,6 +427,21 @@
  .stock-page .receive-empty{width:min(100%,256px,max(30dvh,176px));min-height:auto;aspect-ratio:1}
  .stock-page .receive-description{max-width:36ch}
 }
+/* Keep the full-size code beside the controls without covering balance notices above the sheet. */
+@media(min-width:480px) and (max-width:760px) and (max-height:440px){
+ @supports(grid-template-columns:subgrid){
+  .stock-page.has-dock .stock-panel.is-receive{gap:6px}
+  .stock-page .receive-portal{grid-template-columns:minmax(176px,2fr) minmax(0,3fr);grid-template-rows:auto auto auto 1fr;column-gap:18px}
+  .stock-page .receive-pill{grid-column:2;grid-row:1;align-self:start}
+  .stock-page .receive-display{grid-column:1/-1;grid-row:1/5;grid-template-columns:subgrid;grid-template-rows:subgrid;gap:inherit}
+  .stock-page .receive-stage{grid-column:1;grid-row:1/-1;align-self:start;min-width:0}
+  .stock-page .receive-description{grid-column:2;grid-row:2;align-self:center;line-height:1.4;text-wrap:pretty}
+  .stock-page .receive-controls{grid-column:2;grid-row:3;align-self:start}
+  .stock-page .receive-portal .receive-controls button{padding-inline:12px}
+  .stock-page .receive-action{grid-column:2;grid-row:4;align-self:center}
+  .stock-page .receive-details{grid-column:1/-1}
+ }
+}
 @media(max-width:600px){.stock-page button.stock-mini{min-height:44px}.stock-page .stock-card button.stock-textlink:not(.stock-max){padding-block:12.5px;margin-block:-12.5px}.stock-page .stock-security-subview button.stock-security-back{min-height:44px;margin-block:-6px}}
 @media(max-width:600px){
  .stock-page .stock-card button.stock-max,

@@ -70,6 +70,19 @@ test('wallet checkboxes stay a 20px box on their label row instead of a full-wid
  assert.match(glass,/\.stock-page \.stock-card input\[type=checkbox\]\{[^}]*width:20px;height:20px;min-height:0;[^}]*accent-color:var\(--navy\)/);
  assert.match(glass,/\.stock-page \.stock-card input\[type=checkbox\]:focus-visible\{outline:2px solid/);
 });
+test('short landscape keeps the full-size QR alongside the receive tabs and actions',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const layout=glass.split('@media(min-width:480px) and (max-width:760px) and (max-height:440px)')[1]?.split('@media')[0]??'';
+ assert.match(layout,/@supports\(grid-template-columns:subgrid\)/);
+ assert.match(layout,/\.receive-pill\{grid-column:2;grid-row:1/);
+ assert.match(layout,/\.receive-display\{grid-column:1\/-1;grid-row:1\/5;grid-template-columns:subgrid;grid-template-rows:subgrid/);
+ assert.match(layout,/\.receive-stage\{grid-column:1;grid-row:1\/-1;align-self:start/);
+ assert.match(layout,/\.receive-controls\{grid-column:2;grid-row:3/);
+ assert.match(layout,/\.receive-action\{grid-column:2;grid-row:4/);
+ assert.doesNotMatch(layout,/\.receive-qr-wrap|\.stock-qr|display:contents/);
+});
+
 test('Receive Copy and Share draw their focus ring inside the clipped pill',async()=>{
  const {readFileSync}=await import('node:fs');
  const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');

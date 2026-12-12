@@ -6,7 +6,7 @@
 .receive-portal .receive-pill button.is-selected{background:transparent;color:var(--receive-ink);box-shadow:none}
 .receive-portal .receive-pill button:active{transform:scale(.96)}
 .receive-portal .receive-pill button:focus-visible{outline-offset:-3px}
-@media(max-width:520px){
+@media(max-width:520px),(max-width:760px) and (max-height:440px){
  .receive-portal .receive-pill:has(button:nth-of-type(4)) button{flex-direction:column;gap:3px;padding:7px 1px;font-size:12px}
  .receive-portal .receive-pill:has(button:nth-of-type(4)){border-radius:24px}
  .receive-portal .receive-pill:has(button:nth-of-type(4)) .wallet-glass-lens{border-radius:20px}
