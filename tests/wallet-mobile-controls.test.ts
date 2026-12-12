@@ -52,6 +52,22 @@ test('QR activation copies the exact encoded payload including its payment schem
  }
 });
 
+test('copy feedback stays with the displayed receive address or exact payment link',async()=>{
+ const {CopyButton}=await import('../app/src/components.tsx');
+ const copyKey=(value:string)=>{
+  let key:string|null|undefined;
+  function Capture(){
+   const view=ReceivePortal({...receive,mode:'shielded',payload:'shielded',value});
+   const copy=find(view,node=>node.type===CopyButton);assert.ok(copy);key=copy.key;return view;
+  }
+  renderToStaticMarkup(createElement(Capture));return key;
+ };
+ const link='bitcoin:?shielded=shrol_example&amount=0.00000500';
+ assert.equal(copyKey(link),copyKey(link));
+ assert.notEqual(copyKey(link),copyKey('bitcoin:?shielded=shrol_example&amount=0.00000625'));
+ assert.notEqual(copyKey('shrol_example'),copyKey('shrol_another'));
+});
+
 test('inactive receive QRs cannot copy and repeated pending clicks do not duplicate writes',async t=>{
  let calls=0,release!:()=>void;const pending=new Promise<void>(resolve=>{release=resolve;});
  clipboard(t,async()=>{calls++;await pending;});
