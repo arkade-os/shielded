@@ -54,6 +54,14 @@ test('an open sheet is a readable surface whose veil and blur are one knob each'
  assert.match(sheet,/background:linear-gradient\(150deg,rgba\(249,253,255,calc\(\.9\*var\(--sheet-veil\)\)\),rgba\(246,249,248,calc\(\.84\*var\(--sheet-veil\)\)\) 65%,rgba\(247,241,230,calc\(\.88\*var\(--sheet-veil\)\)\)\)/);
  assert.doesNotMatch(css,/\.stock-panel\.has-liquid-refraction\{[^}]*blur\(4px\)/,'the refraction path keeps the same blur');
 });
+test('mobile payment sheets conceal home amounts and history even above the sheet or without blur',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const rule=/\.stock-page\.has-dock\.has-sheet:not\(\.has-activity\) :is\(([^)]+)\)\{([^}]*)\}/.exec(css);
+ assert.ok(rule,'only the modal Receive and Send sheets conceal the home view');
+ assert.deepEqual(rule[1]!.split(',').sort(),['.stock-balance','.stock-dock','.stock-history-preview']);
+ assert.match(rule[2]!,/visibility:hidden/,'keep the scroll position and layout without painting private data');
+});
 test('wallet checkboxes stay a 20px box on their label row instead of a full-width field',async()=>{
  const {readFileSync}=await import('node:fs');
  const stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
