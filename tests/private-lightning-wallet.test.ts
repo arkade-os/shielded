@@ -1539,7 +1539,10 @@ test('Bitcoin receive registers one fresh child per request, survives restart an
  const service=await exitService(f,journal);
  try{
   assert.deepEqual(requests,[]);
-  const first=await service.receiveBitcoin!(),other=await service.receiveBitcoin!();
+  const request=new AbortController();
+  const first=await service.receiveBitcoin!(request.signal);
+  request.abort(); // Dismissing Receive must leave the saved deposit recoverable.
+  const other=await service.receiveBitcoin!();
   assert.match(first.address,/^tb1p/);assert.notEqual(first.address,other.address);assert.equal(first.minSats,430);assert.equal(first.maxFee,100);
   const [a,b]=await journal.artifacts(ownerKey,pool);
   assert.equal(a!.boarding!.address,first.address);assert.notEqual(a!.address,b!.address);

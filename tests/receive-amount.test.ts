@@ -56,6 +56,14 @@ test('Bitcoin receive uses a BIP21 path, with no Arkade or shielded identity, an
  assert.equal(bitcoinRequest(watch,1_699_999),undefined);
 });
 
+test('closing Receive releases the Bitcoin request while backgrounding or editing the amount only gates startup',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const available=/const bitcoinAvailable=([^,;]+)/.exec(wallet)?.[1]??'';
+ assert.match(available,/\breceiveOpen\b/);
+ assert.doesNotMatch(available,/pageVisible|hidden|tooSmall/);
+ assert.match(wallet,/useBitcoinReceive\(bitcoinAvailable\?wallet\?\.swaps:undefined,bitcoinAllowed&&receiveMode==='bitcoin'&&pageVisible&&!hidden\)/);
+});
+
 test('Bitcoin receive follows current fees within the accepted cap, including a return to the higher fee',()=>{
  const fixed={fixedSats:200,bps:0};
  assert.deepEqual(bitcoinReceiveTerms(undefined,500n),{minSats:430,tooSmall:false});

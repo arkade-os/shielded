@@ -722,8 +722,9 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const ready=!!secret&&(pool?.phase==='ready'||localReady),connectionProblem=ready?startupError||refreshError:'',unit=assetId?markedUnit(sendMeta):'sats',amountError=!amount||(!assetId&&invoiceCarriesAmount(to))?'':assetId?units===undefined?assetAmountError(decimals,unit):'':sendSats===undefined?SATS_AMOUNT_ERROR:'',lnOutside=requestedAmount!==undefined&&!!lnBounds&&!invoiceInRange(lnBounds,requestedAmount);
  const receiveOpen=tab==='receive'&&(!docked||sheetOpen)&&viewActive&&!suspended;
  const bitcoinTerms=bitcoinReceiveTerms(fee,requestedAmount);
- const bitcoinAvailable=!!bitcoinTerms&&!receiveBlocked&&!feePaused,bitcoinAllowed=bitcoinAvailable&&!bitcoinTerms.tooSmall;
- const bitcoin=useBitcoinReceive(bitcoinAvailable?wallet?.swaps:undefined,bitcoinAllowed&&receiveOpen&&receiveMode==='bitcoin'&&pageVisible&&!hidden);
+ // Closing Receive ends this address request and its poll. A share sheet or an amount edit keeps the same request.
+ const bitcoinAvailable=receiveOpen&&!!bitcoinTerms&&!receiveBlocked&&!feePaused,bitcoinAllowed=bitcoinAvailable&&!bitcoinTerms.tooSmall;
+ const bitcoin=useBitcoinReceive(bitcoinAvailable?wallet?.swaps:undefined,bitcoinAllowed&&receiveMode==='bitcoin'&&pageVisible&&!hidden);
  const walletBusy=busy||handleBusy.current||!!actions.current?.busy;
  // Reconnect shuts the wallet down, so like the old balance-card retry it waits out a payment or exit in flight.
  useEffect(()=>{if(!viewActive)return;onConnection?.({problem:connectionProblem,busy:walletBusy,reconnect:()=>{if(!busyRef.current&&!handleBusy.current&&!actions.current?.busy)reload();}});return()=>onConnection?.(undefined);},[connectionProblem,walletBusy,viewActive,onConnection,reload]);
