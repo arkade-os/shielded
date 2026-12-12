@@ -1,9 +1,18 @@
 import {useEffect,useRef,useState} from 'react';
-import type {BitcoinReceive} from '../../src/shielded/bitcoin-receive.ts';
+import {bitcoinMinimum,type BitcoinReceive} from '../../src/shielded/bitcoin-receive.ts';
+import type {DepositFeeSchedule} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import type {PrivateLightningService} from '../../src/shielded/lightning-wallet.ts';
 
 type Receiver=Pick<PrivateLightningService,'receiveBitcoin'>;
 type State={owner:Receiver;request:AbortController;value?:BitcoinReceive;error?:string;received?:boolean};
+
+// The advertised fee can move within an accepted ceiling while a saved watch stays open.
+export function bitcoinReceiveTerms(fee:DepositFeeSchedule|undefined,amount:bigint|undefined){
+ try{
+  const minSats=bitcoinMinimum(fee);
+  return {minSats,tooSmall:amount!==undefined&&amount<BigInt(minSats)};
+ }catch{return undefined;}
+}
 
 export function bitcoinRequest(value:BitcoinReceive|undefined,now=Date.now()){
  if(!value||value.received.aborted||value.expiresAt!==undefined&&value.expiresAt*1000<=now)return;

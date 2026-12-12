@@ -53,7 +53,7 @@ import {WalletBrand} from './WalletHeaderActions.tsx';
 import WalletSettings from './WalletSettings.tsx';
 import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu,wordBackupOffered,clearNeedsBackup,type WalletSecurityView} from './WalletSecurityMenu.tsx';
 import {isNativeHost,nativeClaimFetch,nativeNetwork,nativeOperationFetch,nativeSessionFetch,nativeSessionGuard,nativeSessionUrl,nativeSwapConfig,nativeWalletProviders} from '../../src/native/index.ts';
-import {useBitcoinReceive} from './bitcoin-receive.ts';
+import {bitcoinReceiveTerms,useBitcoinReceive} from './bitcoin-receive.ts';
 import {bitcoinTarget} from '../../src/shielded/bitcoin-send.ts';
 import {EXECUTOR_BASE} from '../../src/shielded/network-privacy.ts';
 import {loadWalletPoseidon} from './wallet-crypto.ts';
@@ -721,8 +721,9 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const requestedAmount=receiveAmount(amountNow),invoiceAmount=invoiceRequestAmount(amountNow,lnBounds);
  const ready=!!secret&&(pool?.phase==='ready'||localReady),connectionProblem=ready?startupError||refreshError:'',unit=assetId?markedUnit(sendMeta):'sats',amountError=!amount||(!assetId&&invoiceCarriesAmount(to))?'':assetId?units===undefined?assetAmountError(decimals,unit):'':sendSats===undefined?SATS_AMOUNT_ERROR:'',lnOutside=requestedAmount!==undefined&&!!lnBounds&&!invoiceInRange(lnBounds,requestedAmount);
  const receiveOpen=tab==='receive'&&(!docked||sheetOpen)&&viewActive&&!suspended;
- const bitcoin=useBitcoinReceive(receiveBlocked||feePaused?undefined:wallet?.swaps,receiveOpen&&receiveMode==='bitcoin'&&pageVisible&&!hidden);
- const bitcoinTooSmall=bitcoin.value&&requestedAmount!==undefined&&requestedAmount<BigInt(bitcoin.value.minSats);
+ const bitcoinTerms=bitcoinReceiveTerms(fee,requestedAmount);
+ const bitcoinAvailable=!!bitcoinTerms&&!receiveBlocked&&!feePaused,bitcoinAllowed=bitcoinAvailable&&!bitcoinTerms.tooSmall;
+ const bitcoin=useBitcoinReceive(bitcoinAvailable?wallet?.swaps:undefined,bitcoinAllowed&&receiveOpen&&receiveMode==='bitcoin'&&pageVisible&&!hidden);
  const walletBusy=busy||handleBusy.current||!!actions.current?.busy;
  // Reconnect shuts the wallet down, so like the old balance-card retry it waits out a payment or exit in flight.
  useEffect(()=>{if(!viewActive)return;onConnection?.({problem:connectionProblem,busy:walletBusy,reconnect:()=>{if(!busyRef.current&&!handleBusy.current&&!actions.current?.busy)reload();}});return()=>onConnection?.(undefined);},[connectionProblem,walletBusy,viewActive,onConnection,reload]);
@@ -892,20 +893,20 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const shownInvoice=wantsInvoice&&invoice?.amount===requestedAmount?invoice:undefined;
  const liveInvoice=shownInvoice&&(shownInvoice.outcome==='open'||shownInvoice.outcome==='accepted')?shownInvoice:undefined;
  const receivePayload=receiveMode!=='unified'?receiveMode:wantsInvoice?'invoice':'lightning';
- const receiveValue=receiveBlocked?'':receivePayload==='bitcoin'?feePaused||bitcoinTooSmall?'':bitcoin.value?.address??'':receivePayload==='arkade'?funding:receivePayload==='shielded'?address:receivePayload==='invoice'?liveInvoice?.bolt11??'':unifiedAddress;
+ const receiveValue=receiveBlocked?'':receivePayload==='bitcoin'?bitcoinAllowed?bitcoin.value?.address??'':'':receivePayload==='arkade'?funding:receivePayload==='shielded'?address:receivePayload==='invoice'?liveInvoice?.bolt11??'':unifiedAddress;
  const receivePaymentValue=receiveMode!=='unified'&&amountNow?amountQrValue(receiveMode,receiveValue,amountNow,requestMeta&&{assetId:requestAsset,decimals:requestMeta.decimals}):undefined;
  const receiveQr=receivePayload==='invoice'?liveInvoice&&invoiceQr(liveInvoice.bolt11):receivePayload==='lightning'?receiveValue?lightningAddressQr(receiveValue):undefined:receivePaymentValue;
  const receiveDescription=receiveBlocked?'Receive is unavailable while the wallet is being restored.':!showReceiveDescription(receivePayload,shownInvoice?.outcome)?undefined:receivePayload==='arkade'?feePaused?'New deposits are paused until you accept the updated fee.':'Eligible deposits move into your private balance while this wallet is open.'
-  :receivePayload==='bitcoin'?bitcoin.received?'Payment detected. Your private balance updates after confirmation, boarding and shielding.':bitcoin.value&&!feePaused?`Use once on Mutinynet. Minimum ${satsText(bitcoin.value.minSats)}. The executor can charge up to ${satsText(bitcoin.value.maxFee)}.`:'A fresh address for one Bitcoin payment.'
+  :receivePayload==='bitcoin'?bitcoin.received?'Payment detected. Your private balance updates after confirmation, boarding and shielding.':bitcoin.value&&bitcoinAllowed?`Use once on Mutinynet. Minimum ${satsText(bitcoinTerms.minSats)}. The executor can charge up to ${satsText(bitcoin.value.maxFee)}.`:'A fresh address for one Bitcoin payment.'
   :receivePayload==='invoice'?liveInvoice?invoiceLine(liveInvoice,fee):'A Lightning invoice for this exact amount.'
   :receivePayload==='lightning'?'Any Lightning wallet can pay this address.'
   :'Share this for direct private payments inside the pool.';
  const privateReceiveRecovery=!receiveBlocked&&receiveMode==='unified'&&!unifiedAddress&&(unifiedStalled||!!lnError||!!startupError);
- const receiveAction=receivePayload==='bitcoin'&&!receiveBlocked&&!feePaused&&bitcoin.error?<button type="button" className="stock-primary stock-mini" onClick={bitcoin.start}>Try again</button>
-  :receivePayload==='bitcoin'&&!receiveBlocked&&!feePaused&&(bitcoin.received||bitcoin.value)?<button type="button" className="stock-ghost stock-mini" onClick={bitcoin.start}>New Bitcoin address</button>
+ const receiveAction=receivePayload==='bitcoin'&&bitcoinAllowed&&bitcoin.error?<button type="button" className="stock-primary stock-mini" onClick={bitcoin.start}>Try again</button>
+  :receivePayload==='bitcoin'&&bitcoinAllowed&&(bitcoin.received||bitcoin.value)?<button type="button" className="stock-ghost stock-mini" onClick={bitcoin.start}>New Bitcoin address</button>
   :privateReceiveRecovery?<button type="button" className="stock-primary stock-mini" disabled={lnBusy||busy||actions.current.busy||unifiedStage==='Restarting private receive'} onClick={()=>{if(flushSync(retryPrivateReceive))focusReceiveCode();}}>Restart private receive</button>:undefined;
  const receiveLoading=receiveBlocked?'Restoring wallet…':receivePayload==='arkade'?'Preparing your Arkade address…':receivePayload==='shielded'?'Preparing your shielded address…'
-  :receivePayload==='bitcoin'?feePaused?'Accept the new deposit fee to receive Bitcoin.':bitcoin.received?'Payment detected':bitcoin.error??(bitcoinTooSmall?'Increase the amount to show your QR.':!wallet?.swaps?lnError?'Bitcoin receive unavailable. Reconnect to try again.':'Starting Bitcoin receive…':'Registering a fresh address…')
+  :receivePayload==='bitcoin'?feePaused?'Accept the new deposit fee to receive Bitcoin.':bitcoin.received?'Payment detected':!bitcoinTerms?'The pool fee leaves too little to shield this Bitcoin deposit.':bitcoinTerms.tooSmall?`Request at least ${satsText(bitcoinTerms.minSats)}.`:bitcoin.error??(!wallet?.swaps?lnError?'Bitcoin receive unavailable. Reconnect to try again.':'Starting Bitcoin receive…':'Registering a fresh address…')
   :receivePayload==='invoice'?!wallet?.swaps?'Lightning is still starting…':lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…'
   :unifiedStage==='Restarting private receive'?'Restarting private receive…':lnError?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
  const when=createTimeFormatter();

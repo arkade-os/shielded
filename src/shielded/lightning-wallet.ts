@@ -385,6 +385,13 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   if(artifact.kind==='bitcoin')await trackBitcoin(artifact);
   return payout;
  };
+ const currentBitcoin=(row:BitcoinReceive,active:AbortSignal)=>{
+  assertOpen();operations.signal.throwIfAborted();active.throwIfAborted();
+  if(wallet.depositFeePaused)throw new Error('Review the pool fee before receiving Bitcoin.');
+  if(row.received.aborted||row.expiresAt!==undefined&&row.expiresAt<=Date.now()/1000)throw new Error('Request a new Bitcoin address.');
+  const minSats=bitcoinMinimum(wallet.depositFee);
+  return row.minSats===minSats?row:{...row,minSats};
+ };
  const freshBitcoin=async(request?:AbortSignal):Promise<BitcoinReceive>=>{
   const active=request?AbortSignal.any([request,operations.signal]):operations.signal;
   assertOpen();active.throwIfAborted();
@@ -396,15 +403,14 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   await journal.updateArtifact(owner,pool,artifact);
   await registerPayouts([payout],false,active);
   const held=await trackBitcoin(artifact);
-  active.throwIfAborted();
-  if(wallet.depositFeePaused||bitcoinMinimum(wallet.depositFee)!==minSats||held.received.signal.aborted||artifact.expiresAt&&artifact.expiresAt<=Date.now()/1000)throw new Error('Request a new Bitcoin address.');
+  const row=currentBitcoin({address:artifact.boarding.address,maxFee:artifact.boarding.params.maxFee,minSats,expiresAt:artifact.expiresAt,received:held.received.signal},active);
   if(request)void observeBitcoin(companion,artifact.boarding.address,held.received,active).catch(()=>{});
-  return {address:artifact.boarding.address,maxFee:artifact.boarding.params.maxFee,minSats,expiresAt:artifact.expiresAt,received:held.received.signal};
+  return row;
  };
  const requested=new WeakMap<AbortSignal,Promise<BitcoinReceive>>();
  const receiveBitcoin=(request?:AbortSignal)=>{
   if(!request||request.aborted||stopped||operations.signal.aborted)return freshBitcoin(request);
-  const inFlight=requested.get(request);if(inFlight)return inFlight;
+  const inFlight=requested.get(request);if(inFlight)return inFlight.then(row=>currentBitcoin(row,request));
   const next=freshBitcoin(request);requested.set(request,next);
   void next.then(row=>row.received.addEventListener('abort',()=>requested.delete(request),{once:true,signal:request}),()=>requested.delete(request));
   return next;

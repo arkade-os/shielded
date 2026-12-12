@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {Children,createElement,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {registerHooks} from 'node:module';
-import {bitcoinRequest} from '../app/src/bitcoin-receive.ts';
+import {bitcoinRequest,bitcoinReceiveTerms} from '../app/src/bitcoin-receive.ts';
 import {payTarget} from '../app/src/rollup-client.ts';
 import {parseAssetAmount} from '../app/src/wallet-assets.ts';
 
@@ -54,6 +54,17 @@ test('Bitcoin receive uses a BIP21 path, with no Arkade or shielded identity, an
  assert.equal(bitcoinRequest(watch,1_700_000),undefined);
  receipt.abort();
  assert.equal(bitcoinRequest(watch,1_699_999),undefined);
+});
+
+test('Bitcoin receive follows current fees within the accepted cap, including a return to the higher fee',()=>{
+ const fixed={fixedSats:200,bps:0};
+ assert.deepEqual(bitcoinReceiveTerms(undefined,500n),{minSats:430,tooSmall:false});
+ assert.deepEqual(bitcoinReceiveTerms(fixed,500n),{minSats:630,tooSmall:true});
+ assert.deepEqual(bitcoinReceiveTerms(fixed,630n),{minSats:630,tooSmall:false});
+ assert.deepEqual(bitcoinReceiveTerms({fixedSats:0,bps:5000},759n),{minSats:760,tooSmall:true});
+ assert.deepEqual(bitcoinReceiveTerms(fixed,undefined),{minSats:630,tooSmall:false});
+ assert.equal(bitcoinReceiveTerms({fixedSats:0,bps:10_000},undefined),undefined);
+ assert.equal(bitcoinReceiveTerms({fixedSats:Number.MAX_SAFE_INTEGER,bps:0},undefined),undefined);
 });
 
 test('payment URIs encode exact sats as eight decimal BTC amounts',()=>{

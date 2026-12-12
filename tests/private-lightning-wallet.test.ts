@@ -1518,7 +1518,7 @@ async function bitcoinFixture(){
  const manager=await f.base.getContractManager();
  Object.assign(manager,{updateContract:async(script:string,changes:unknown)=>Object.assign(f.contracts.find(c=>c.script===script),changes)});
  Object.assign(f.base,{network,getAddress:()=>f.wallet.getAddress(),getOperatorInfo:async()=>({network:'mutinynet',signerPubkey:operatorPubkey,boardingExitDelay:144n,unilateralExitDelay:144n,vtxoTreeExpiry:604800n})});
- const requests:string[]=[],state={badAddress:false,expired:false,network:'mutinynet'};
+ const requests:string[]=[],state={badAddress:false,expired:false,expiresAt:0,network:'mutinynet'};
  const fetch:typeof globalThis.fetch=async(url,init)=>{
   requests.push(String(url));
   if(String(url)==='https://executor.mutinynet.arkade.sh/v1/info')return Response.json({network:state.network,operatorPubkey,batchCosignerPubkey,version:'test'});
@@ -1528,7 +1528,7 @@ async function bitcoinFixture(){
   const watched=ExecutorContractHandler.createScript(ExecutorContractHandler.serializeParams({template:'boarding',owner:hex.decode(variables.owner),
    exitDelay:num('exit_delay'),boardingExitDelay:num('boarding_exit_delay'),renewalWindow:num('renewal_window'),maxFee:num('max_fee'),operatorPubKey:hex.decode(operatorPubkey),batchCosignerPubKey:hex.decode(batchCosignerPubkey)}));
   const address=state.badAddress?BTC:watched.onchainAddress(network);
-  return Response.json({delegation:{id:1,status:'active',templateId,variables,expiresAt:state.expired?1:0,inputs:[{name:'boarding',address,onchain:true,script:hex.encode(watched.pkScript)}]}});
+  return Response.json({delegation:{id:1,status:'active',templateId,variables,expiresAt:state.expired?1:state.expiresAt,inputs:[{name:'boarding',address,onchain:true,script:hex.encode(watched.pkScript)}]}});
  };
  return {f,requests,state,fetch};
 }
@@ -1598,6 +1598,45 @@ test('Bitcoin receive shares one address per open request and stops its isolated
   request.abort();assert.equal(stopped,2);assert.equal(rotated.received.aborted,false);
   await assert.rejects(service.receiveBitcoin!(request.signal),/abort/i);
  }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('the same open Bitcoin request rechecks fees and expiry without registering another address',async t=>{
+ const {f,fetch,requests,state}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),request=new AbortController();
+ t.mock.method(globalThis,'fetch',fetch);
+ state.expiresAt=Math.floor(Date.now()/1000)+600;
+ const service=await exitService(f,journal);
+ try{
+  const open=()=>service.receiveBitcoin!(request.signal);
+  const original=await open(),calls=requests.length;
+  assert.equal(original.minSats,430);
+  const fee={fixedSats:200,bps:0};
+  Object.assign(f.wallet,{depositFee:fee});
+  const updated=await open();
+  assert.equal(updated.address,original.address);assert.equal(updated.received,original.received);
+  assert.equal(updated.minSats,630);assert.equal(original.minSats,430);
+  Object.assign(f.wallet,{depositFeePaused:fee});
+  await assert.rejects(open(),/deposit fee|pool fee/);
+  Object.assign(f.wallet,{depositFeePaused:undefined,depositFee:{fixedSats:0,bps:10000}});
+  await assert.rejects(open(),/too little/);
+  Object.assign(f.wallet,{depositFee:undefined});
+  assert.equal(await open(),original);
+  t.mock.method(Date,'now',()=>state.expiresAt*1000);
+  await assert.rejects(open(),/new Bitcoin address/);
+  assert.equal(requests.length,calls);
+ }finally{request.abort();await service[Symbol.asyncDispose]();}
+});
+
+test('Bitcoin receive drops a cached result when its service is cancelled before delivery',async t=>{
+ const {f,fetch}=await bitcoinFixture(),request=new AbortController(),lifetime=new AbortController();
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal:new InMemoryLightningRepository(),repositoryFor:f.repositoryFor,
+  clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,signal:lifetime.signal});
+ try{
+  await service.receiveBitcoin!(request.signal);
+  const cached=service.receiveBitcoin!(request.signal);
+  lifetime.abort();
+  await assert.rejects(cached,/abort/i);
+ }finally{request.abort();await service[Symbol.asyncDispose]();}
 });
 
 test('Bitcoin receive checks an uncertain forwarding spend against its own script before retrying',async t=>{
