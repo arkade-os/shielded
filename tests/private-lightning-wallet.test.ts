@@ -721,12 +721,34 @@ for(const state of ['prepared','included'] as const)test(`reload reuses the orig
  try{await flushTasks();assert.equal(calls,1);assert.equal(posts,0);assert.equal((await journal.list(owner,pool)).length,1);}finally{await restored[Symbol.asyncDispose]();}
 });
 
-test('startup ensures every artifact contract before one combined payout scan and reconstructs a missing payout journal',async()=>{
+test('startup rebuilds missing contracts and watches each payout once with or without a saved payout journal',async t=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),artifactOwner=hex.encode(await root.xOnlyPublicKey());
  for(let i=0;i<3;i++){const artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(artifactOwner,pool,'receive'));await journal.updateArtifact(artifactOwner,pool,artifact);}
+ const watched:string[]=[];
+ t.mock.method(await f.base.getContractManager(),'setContractWatchState',async(script:string)=>{watched.push(script);});
  let scans=0;f.base.getVtxos=async()=>{scans++;assert.equal(f.contracts.length,3);return [];};
- const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
- try{assert.equal(scans,1);assert.equal((await journal.payouts(artifactOwner,pool)).length,3);}finally{await service[Symbol.asyncDispose]();}
+ for(const saved of [false,true]){
+  f.contracts.length=0;watched.length=0;scans=0;
+  assert.equal((await journal.payouts(artifactOwner,pool)).length,saved?3:0);
+  const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+  try{
+   assert.equal(scans,1);
+   const payouts=await journal.payouts(artifactOwner,pool);assert.equal(payouts.length,3);
+   assert.deepEqual(watched.sort(),payouts.map(p=>p.script).sort());
+  }finally{await service[Symbol.asyncDispose]();}
+ }
+});
+
+test('a saved payout with a conflicting artifact script still fails restart validation',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),key=await lightningOwner(f.base);
+ const make=async()=>{
+  const artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(key,pool,'receive'));
+  await journal.updateArtifact(key,pool,artifact);return artifact;
+ };
+ const first=await make(),other=await make();
+ await journal.savePayouts(key,pool,[{id:first.id,descriptor:other.descriptor!,script:other.script!,address:other.address!}]);
+ await assert.rejects(createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false}),/Lightning payout changed/);
+ assert.equal(f.live.size,0);
 });
 
 test('startup refuses an artifact with a descriptor but incomplete payout settings',async()=>{

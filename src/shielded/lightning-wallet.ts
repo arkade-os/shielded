@@ -578,7 +578,13 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    const artifacts=await waitForStartup(journal.artifacts(owner,pool)),restoredPayouts=await waitForStartup(journal.payouts(owner,pool));
    // Before the retire() below, which is the only one until the first tick.
    for(const artifact of artifacts)await waitForStartup(endStale(artifact));
-   for(const artifact of artifacts)if(artifact.descriptor){restoredPayouts.push(await watchArtifact(artifact,signal));if(artifact.kind==='exit')exitScripts.add(artifact.script!);}
+   // Rebuild every contract, including Bitcoin watches. Only exact duplicates can skip a second validation and watch update.
+   const savedById=new Map(restoredPayouts.map(payout=>[payout.id,payout]));
+   for(const artifact of artifacts)if(artifact.descriptor){
+    const payout=await watchArtifact(artifact,signal),saved=savedById.get(payout.id);
+    if(!saved||saved.script!==payout.script||saved.address!==payout.address||saved.descriptor!==payout.descriptor)restoredPayouts.push(payout);
+    if(artifact.kind==='exit')exitScripts.add(artifact.script!);
+   }
    await waitForStartup(registerPayouts(restoredPayouts,true,signal));void retire();
    taking=takeOver(true);await waitForStartup(taking);
   for(const artifact of artifacts){
