@@ -551,6 +551,32 @@ function shieldingRecord(id:string,coin:{txid:string;vout:number;value:number;sc
   body:{...record.body,publics:['0',record.nullifiers[0]!,'0',String(coin.value),'0','0','0'],coin:{txid:coin.txid,vout:coin.vout,tapTree:'00',leaf:'00'}}};
 }
 
+test('activity reads one validated recovery snapshot per refresh and keeps outputs of one payment distinct',async t=>{
+ const f=serviceFixture(),journal=new IndexedDbLightningRepository('history-recovery-'+crypto.randomUUID()),ownerKey=await lightningOwner(f.base);
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
+ try{
+  await service.receive({via:'lightning',amount:1000n});
+  const contract=f.contracts[0]!,coin=payoutCoin(contract.script),outpoint=coin.txid+':1';
+  contract.vtxos=Array.from({length:64},(_,vout)=>({...coin,vout}));
+  const save=(state:string)=>journal.saveReceiveState(ownerKey,'onchain-recovery','active-exit',{[outpoint]:{v:1,pool,outpoint,createdAt:1,state,quote:{vtxos:[{value:coin.value}]}}});
+  await save('preparing');
+  const read=t.mock.method(journal,'getReceiveState');
+  const history=async()=>{
+   const before=read.mock.callCount(),rows=await service.getActivityHistory();
+   assert.equal(read.mock.callCount()-before,1);
+   assert.equal(rows.length,64);
+   assert.equal(rows.filter(row=>row.intent?.outcome==='received').length,63);
+   return rows.find(row=>row.intent?.metadata?.outpoint===outpoint)?.intent?.outcome;
+  };
+  assert.equal(await history(),'onchain-recovery');
+  await save('shielded');
+  assert.equal(await history(),'shielded');
+  await save('invalid');
+  await assert.rejects(service.getActivityHistory(),/Unreadable onchain recovery/);
+  assert.deepEqual(f.shielded,[]);
+ }finally{await service[Symbol.asyncDispose]();await journal[Symbol.asyncDispose]();}
+});
+
 test('an actual Lightning receipt survives failed shielding, retry, spent inclusion and reload exactly once',async()=>{
  const f=serviceFixture(),name=`ln-history-${crypto.randomUUID()}`,errors:Error[]=[];
  let journal=new IndexedDbLightningRepository(name);

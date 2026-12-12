@@ -178,7 +178,8 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  const assertOpen=()=>{if(stopped)throw new Error('Private Lightning service is closed');};
  const getActivityHistory=async():Promise<Activity[]>=>{
   assertOpen();
-  const manager=await companion.getContractManager(),[contracts,spends,artifacts]=await Promise.all([manager.getContractsWithVtxos(undefined,undefined,{unspentOnly:false}),journal.list(String(wallet.self.owner),pool),journal.artifacts(owner,pool)]);
+  const manager=await companion.getContractManager(),[contracts,spends,artifacts,recoveries]=await Promise.all([manager.getContractsWithVtxos(undefined,undefined,{unspentOnly:false}),journal.list(String(wallet.self.owner),pool),journal.artifacts(owner,pool),recovery.list()]);
+  const byOutpoint=new Map(recoveries.map(record=>[record.outpoint,record]));
   const rows=new Map<string,Activity>();
   for(const record of receipts.values()){
    const amount=Number(record.give.amount),createdAt=record.createdAt*1000,txid=record.fundingTxid!,delivered=Number(record.take?.amount),invoice=record.route?.take.instrument,description=invoice?.kind==='invoice'?invoiceDescription(invoice.bolt11):undefined,to=artifacts.find(a=>a.quoteId===record.id)?.lightning;
@@ -207,7 +208,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    for(const coin of vtxos){
     if(coin.script!==contract.script)continue;
     const outpoint=`${coin.txid}:${coin.vout}`,attempts=spends.filter(record=>record.kind==='shield'&&record.reference===outpoint);
-    const recoveryState=await recovery.get(outpoint),source=artifacts.find(a=>a.script===contract.script);
+    const recoveryState=byOutpoint.get(outpoint),source=artifacts.find(a=>a.script===contract.script);
     // A completed exit spent its payout on-chain and left no shield attempt behind; the SDK's own history carries that spend.
     if(source?.kind==='exit'&&isVtxoSpent(coin)&&!attempts.length&&!recoveryState)continue;
     const now=Date.now(),aged=isVtxoSpent(coin)?undefined:coin.isSwept?'swept':coin.expiresAt instanceof Date&&coin.expiresAt.getTime()<=now?'expired':tooLate(coin,now)?'expiring':undefined;
@@ -217,7 +218,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
      txs:[{key:{boardingTxid:'',commitmentTxid:'',arkTxid:coin.txid},type:TxType.TxReceived,amount:coin.value,createdAt,settled}]});
    }
   }
-  for(const saved of await recovery.list()){
+  for(const saved of recoveries){
    const id=`shielded-lightning:receive:${saved.outpoint}`;if(rows.has(id))continue;
    const amount=saved.quote.vtxos[0]!.value!,createdAt=saved.createdAt,txid=saved.outpoint.split(':')[0]!,outcome=saved.state==='complete'?'onchain-recovered':saved.state==='shielded'?'shielded':'onchain-recovery';
    rows.set(id,{id,amount,createdAt,settled:false,intent:{kind:'lightning-receive',label:'Lightning payout recovery',outcome,metadata:{outpoint:saved.outpoint}},txs:[{key:{boardingTxid:'',commitmentTxid:'',arkTxid:txid},type:TxType.TxReceived,amount,createdAt,settled:false}]});
