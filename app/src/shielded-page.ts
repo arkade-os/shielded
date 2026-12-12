@@ -521,7 +521,10 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
  let expiry:ReturnType<typeof setTimeout>|undefined;const clear=()=>{generation++;selected=undefined;clearTimeout(expiry);};
  return {
   clear,
-  invalidate(context:QuoteContext){if(selected&&!matches(selected.context,context))clear();},
+  // Dismissing the sheet stops pending lookups. A reviewed quote may already be awaiting a final balance check.
+  invalidate(context:QuoteContext,reviewOpen=true){
+   if(selected&&(!matches(selected.context,context)||(!reviewOpen&&selected.pending)))clear();
+  },
   read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean;expired?:RouteQuote}{return selected&&matches(selected.context,context)?selected:{};},
   confirmable(context:QuoteContext){return !!selected?.quote&&matches(selected.context,context)&&now()-selected.at!>=QUOTE_SETTLE_MS;},
   load(context:QuoteContext,route:(assertCurrent:()=>void)=>Promise<RouteQuote>){

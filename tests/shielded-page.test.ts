@@ -741,6 +741,31 @@ test('a cancelled review never starts routing in the queued microtask',async()=>
  assert.equal(routes,0);assert.deepEqual(quotes.read(context),{});
 });
 
+test('closing Send cancels the pending review before a delayed lookup can disclose the amount',async()=>{
+ const context={wallet:{},revision:1,key:'alice:500'},quotes=pageQuotes(()=>{}),lookup=deferred();
+ let callbacks=0;
+ quotes.load(context,async assertCurrent=>{
+  await lookup.promise;assertCurrent();callbacks++;
+  return quoteOf('lnurl-shielded');
+ });
+ await flush();
+ quotes.invalidate(context,true);assert.equal(quotes.read(context).pending,true);
+ quotes.invalidate(context,false);assert.deepEqual(quotes.read(context),{});
+ const replacement=quoteOf('lightning');
+ quotes.load(context,async()=>replacement);
+ lookup.resolve();await flush();
+ assert.equal(callbacks,0);assert.equal(quotes.read(context).quote,replacement);
+});
+
+test('closing Send keeps a reviewed quote valid through a confirmation balance read',async()=>{
+ const context={wallet:{},revision:1,key:'recipient:500'},quotes=pageQuotes(()=>{}),balance=deferred();
+ let sends=0;const reviewed=quoteOf('ark',async()=>{sends++;return 'paid';});
+ quotes.load(context,async()=>reviewed);await flush();
+ const sending=balance.promise.then(()=>quotes.send(context,reviewed));
+ quotes.invalidate(context,false);assert.equal(quotes.read(context).quote,reviewed);
+ balance.resolve();assert.equal(await sending,'paid');assert.equal(sends,1);
+});
+
 test('only the current payment retries when a slow Lightning startup finishes',async()=>{
  const start=deferred(),quotes=pageQuotes(()=>{}),context={wallet:{},revision:1,key:'alice:500'},edited={...context,key:'bob:500'};
  const calls:string[]=[];let ready=false;

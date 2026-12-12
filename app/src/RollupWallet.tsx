@@ -696,12 +696,13 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const amountScale=useRef<[string,number]>(['',0]);
  useEffect(()=>{const [id,was]=amountScale.current;amountScale.current=[assetId,decimals];if(id===assetId&&was!==decimals)setAmount('');},[assetId,decimals]);
  const arkAssetRecipient=!!assetId&&isValidArkAddress(arkTarget(to.trim())??''),carrier=arkAssetRecipient?withSats.trim():'',carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:'';
+ const sendVisible=tab==='send'&&(!docked||sheetOpen);
  const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);
  const quoteContext={wallet:wallet??quotes,revision:wallet&&fundsRef.current?.wallet===wallet?fundsRef.current.watch.revision:0,key:requestKey};
  const {quote,error:quoteError,pending:quoting,expired:expiredQuote}=quotes.read(quoteContext);
  useLayoutEffect(()=>{
-  quotes.invalidate(quoteContext);
- },[wallet,requestKey,quoteContext.revision]);
+  quotes.invalidate(quoteContext,sendVisible);
+ },[wallet,requestKey,quoteContext.revision,sendVisible]);
  const getQuote=()=>{
   if(!wallet||tab!=='send'||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError||busyRef.current||restoring.current||quoting)return;
   const funds=fundsRef.current;if(funds?.wallet!==wallet)return;
@@ -819,7 +820,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const shownQuote=quote??expiredQuote,review=shownQuote&&paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),asset:assetId?assetText(units!,assetId,sendMeta):undefined}),maxText=sendMax({synced,maxSend,asset:sendAsset,decimals,to});
  const editPayment=()=>{flushSync(()=>{quotes.clear();setQuoteRevision(v=>v+1);});amountNode.current?.focus();};
  // sendShown is written during render, not in an effect: a payment's callbacks run later, outside React, and must see whether Send was on screen in the latest render even before its effects flush.
- const sendVisible=tab==='send'&&(!docked||sheetOpen),shownReview=review??(busy?sent?.review:undefined),linkAmount=!to.trim()&&sendAsset?.shielded!==0n?assetId?units!==undefined?assetText(units,assetId,sendMeta):undefined:sendSats!==undefined?`${sats(sendSats)} sats`:undefined:undefined,linkNow=linkAmount===undefined?undefined:{amount:linkAmount,key:assetId?`${assetId}:${units}`:`btc:${sendSats}`},shownLink=keptLinkReview(linkReview,linkNow);sendShown.current=sendVisible;draft.current={to,amount,assetId,withSats};useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);useEffect(()=>{setLinkReview(undefined);},[wallet]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);useEffect(()=>{if(linkReview&&!keptLinkReview(linkReview,linkNow))setLinkReview(undefined);},[linkReview,linkNow?.key,linkNow?.amount]);
+ const shownReview=review??(busy?sent?.review:undefined),linkAmount=!to.trim()&&sendAsset?.shielded!==0n?assetId?units!==undefined?assetText(units,assetId,sendMeta):undefined:sendSats!==undefined?`${sats(sendSats)} sats`:undefined:undefined,linkNow=linkAmount===undefined?undefined:{amount:linkAmount,key:assetId?`${assetId}:${units}`:`btc:${sendSats}`},shownLink=keptLinkReview(linkReview,linkNow);sendShown.current=sendVisible;draft.current={to,amount,assetId,withSats};useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);useEffect(()=>{setLinkReview(undefined);},[wallet]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);useEffect(()=>{if(linkReview&&!keptLinkReview(linkReview,linkNow))setLinkReview(undefined);},[linkReview,linkNow?.key,linkNow?.amount]);
 
  const fill=(code:string,replace=false)=>{
   payment.current=undefined;setSent(undefined);setLinkReview(undefined);
