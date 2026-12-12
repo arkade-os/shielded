@@ -531,6 +531,43 @@ const routerWith=(wallet:ShieldedWallet,rails:PaymentRail[])=>{
  return router;
 };
 
+test('one review shares the Lightning address lookup across all rails but each quote gets a new callback',async()=>{
+ const service=lnurlService([SHIELDED_OPTION,ARKADE_OPTION,LIGHTNING_OPTION]),wallet=fake();
+ const router=routerWith(wallet,lightningRails(wallet,lnurlSwaps(),service.fetchImpl as typeof fetch));
+ const payment=req(' '+ALICE+' ',1000);
+ const [first,second]=await Promise.all([router.options(payment),router.options(payment)]);
+ for(const rails of [first,second])assert.deepEqual(rails.map(o=>o.railId),['lnurl-shielded','lnurl-arkade','lnurl-lightning']);
+ assert.equal(service.urls.length,2,'two independent reviews, even with the same router and request');
+ for(const option of [first[0]!,first[0]!,second[0]!])assert.equal((await option.quote()).railId,'lnurl-shielded');
+ assert.deepEqual(callbacks(service).map(url=>url.searchParams.get('paymentOption')),Array(3).fill('registered:shielded'));
+ assert.equal(service.urls.length,5,'two lookups and three callbacks');
+});
+
+test('a failed Lightning address lookup stays within one review and the next review can retry',async()=>{
+ const service=lnurlService([SHIELDED_OPTION,ARKADE_OPTION,LIGHTNING_OPTION]),wallet=fake();
+ let reads=0;
+ const fetcher=async(input:string|URL)=>{
+  if(++reads===1)throw new TypeError('network down');
+  return service.fetchImpl(input);
+ };
+ const router=routerWith(wallet,lightningRails(wallet,lnurlSwaps(),fetcher as typeof fetch)),payment=req(ALICE,1000);
+ assert.deepEqual(await router.options(payment),[]);
+ assert.equal(reads,1);assert.deepEqual(service.urls,[]);
+ assert.equal((await router.route(payment)).railId,'lnurl-shielded');
+ assert.equal(reads,3);assert.equal(callbacks(service).length,1);
+});
+
+test('an old Lightning address selection refreshes the advertised methods before quoting',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_000_000});
+ const service=lnurlService([SHIELDED_OPTION]),wallet=fake();
+ const router=routerWith(wallet,lightningRails(wallet,lnurlSwaps(),service.fetchImpl as typeof fetch));
+ const [option]=await router.options(req(ALICE,1000));
+ assert.equal(option?.railId,'lnurl-shielded');
+ service.options=[];t.mock.timers.tick(30_000);
+ await assert.rejects(option!.quote(),/advertises no shielded method/);
+ assert.equal(service.urls.length,2);assert.deepEqual(callbacks(service),[]);
+});
+
 test('no Lightning-address rail claims a payment link, so none is resolved at a label\'s own domain',async t=>{
  const service=lnurlService([SHIELDED_OPTION,ARKADE_OPTION,LIGHTNING_OPTION]);
  t.mock.method(globalThis,'fetch',service.fetchImpl);
