@@ -590,6 +590,22 @@ test('Bitcoin funding releases only the form while the swap is still confirming'
  }
 });
 
+test('only mounted activity lists format rows, leaving the full history available',()=>{
+ const rows=Array.from({length:1000},(_,i):Activity=>({id:String(i),amount:i+1,createdAt:1000-i,settled:true,txs:[]}));
+ const preview=rows.slice(0,3);
+ for(const docked of [true,false]){
+  assert.deepEqual(page.activityRowsForView(rows,'home',docked),preview);
+  for(const tab of ['receive','send'] as const){
+   assert.deepEqual(page.activityRowsForView(rows,tab,docked),docked?preview:[]);
+  }
+  assert.equal(page.activityRowsForView(rows,'activity',docked),rows);
+  assert.equal(rows.length,1000);
+  assert.equal(rows.at(-1)?.id,'999');
+ }
+ assert.deepEqual(page.activityRowsForView(rows.slice(0,1),'home',false),[rows[0]]);
+ assert.deepEqual(page.activityRowsForView([],'home',true),[]);
+});
+
 test('the Bitcoin receipt stays pending until the claim confirms, including when history arrives later',()=>{
  const tx={key:{arkTxid:'funding',boardingTxid:'',commitmentTxid:''},type:TxType.TxSent,amount:1100,settled:true,createdAt:100};
  const withdrawal:Activity={id:'pool',amount:-1100,createdAt:100,settled:true,txs:[tx],intent:{kind:'unshield',metadata:{batch:2}}};

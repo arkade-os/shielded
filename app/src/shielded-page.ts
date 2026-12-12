@@ -52,6 +52,13 @@ export const OFFLINE_TEXT='Can’t reach the wallet’s servers. Check your conn
 export const readErrorText=(error:unknown)=>error instanceof Error&&!(error instanceof FetchError)&&(error as {status?:unknown}).status===undefined&&/^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/.test(error.message)?OFFLINE_TEXT:errorText(error);
 export const activityReceived=(item:Activity)=>item.amount!==0?item.amount>0:item.txs.at(-1)?.type===TxType.TxReceived;
 export const historyDirection=(item:Activity):'in'|'out'|'own'=>item.intent?.kind==='shield'||item.intent?.kind==='merge'||item.intent?.kind==='self-send'?'own':activityReceived(item)?'in':'out';
+export type WalletTab='home'|'activity'|'receive'|'send';
+// Only Activity mounts the full list. Its sheet stays mounted through dismissal.
+// The dock keeps a three-row Home preview behind the payment sheets.
+export function activityRowsForView(rows:readonly Activity[],tab:WalletTab,docked:boolean){
+ if(tab==='activity')return rows;
+ return docked||tab==='home'?rows.slice(0,3):[];
+}
 export function pageActivityHistory(history:Activity[],lightning:Activity[]){
  const fundingKey=(amount:number,txid:unknown)=>typeof txid==='string'&&Number.isFinite(amount)?`${amount}:${txid}`:'';
  const index=new Map<string,{receipt:Activity|undefined;withdrawals:number}>();
