@@ -22,7 +22,7 @@ import {RECOVERY_LINE} from '../../src/shielded/epoch-recovery.ts';
 import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {SHIELD_FLOOR_MS,ShieldedWallet,shieldedKeysOf} from '../../src/shielded/wallet.ts';
 import {DUST,bornAtFor,depositFeeFor,poolApiOf,rollupApi,type ArkCoin,type RollupPoolStatus} from '../../src/shielded/pool.ts';
-import {ACCEPT_FEE,COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_LINE,PAUSED_TITLE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,payTarget,releaseLine,routeCopy,satsText,sendLimitLine,shieldFeeOfTx,shortValue,type InvoiceBounds} from './rollup-client.ts';
+import {ACCEPT_FEE,COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_LINE,PAUSED_TITLE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,historyFeeLookup,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,payTarget,releaseLine,routeCopy,satsText,sendLimitLine,shortValue,type InvoiceBounds} from './rollup-client.ts';
 import {ASSET_DETAILS_PENDING,KIND_TEXT,UNVERIFIED,assetAmountError,assetLinkFill,assetMetadata,assetRecipientError,assetText,assetTitle,formatAssetAmount,heldAssets,holdingKind,markedUnit,parseAssetAmount,requestAssets,sendTarget,unshieldedLimitLine} from './wallet-assets.ts';
 import type {IncomingPayment} from './native-deeplink.ts';
 import type {NativeResumeSnapshot} from './native-resume-presentation.ts';
@@ -909,13 +909,14 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   :receivePayload==='invoice'?!wallet?.swaps?'Lightning is still starting…':lnBoundsError?'No invoice to show.':!lnBounds?'Checking invoice limits…':lnOutside?invoiceLimitsLine(lnBounds):shownInvoice&&shownInvoice.outcome!=='lapsed'?invoiceLine(shownInvoice,fee):invoiceError?'No invoice to show.':'Creating a Lightning invoice…'
   :unifiedStage==='Restarting private receive'?'Restarting private receive…':lnError?'Unified address unavailable':`${privateReceiveStageLabel(unifiedStage)}…`;
  const when=createTimeFormatter();
+ const fees=wallet&&historyFeeLookup(()=>wallet.shieldedHistory(),tab==='activity');
  const historyItems=activityRowsForView(rows,tab,docked).map(item=>{
   const kind=item.intent?.kind,received=activityReceived(item),direction=historyDirection(item),newest=item.txs[item.txs.length-1]!;
   const label=item.intent?.label??(received?'Arkade funding':'Arkade payment');
   const status=kind==='onchain-swap'?item.intent?.outcome==='claimed'?'Confirmed':item.intent?.outcome==='refunded'?'Refunded':'Awaiting confirmation':kind==='lightning-receive'?LIGHTNING_STATUS[item.intent?.outcome??'received']:kind==='lightning-send'&&item.intent?.outcome==='paid'?'Paid':item.settled?'Settled':'Preconfirmed';
   const tx=txOf(newest.key),asset=newest.assets?.[0];
   const sentTo=item.intent?.metadata?.to,name=typeof sentTo==='string'?contactNameOf(names,sentTo):undefined;
-  const feePaid=wallet&&kind==='shield'?shieldFeeOfTx(wallet.shieldedHistory(),item.intent?.metadata?.txid):wallet&&kind==='lightning-receive'?lightningShieldFeeOf(wallet.shieldedHistory(),item.intent?.metadata?.shieldTxid,item.amount):undefined;
+  const feePaid=kind==='shield'?fees?.shield(item.intent?.metadata?.txid):kind==='lightning-receive'?fees?.lightning(item.intent?.metadata?.shieldTxid,item.amount):undefined;
   const amount=`${direction==='in'?'+':direction==='out'?'−':''}${asset?assetText(asset.amount<0n?-asset.amount:asset.amount,asset.assetId,metadata?.get(asset.assetId)):`${sats(Math.abs(item.amount))} sats`}`;
   const open=(view:Pick<TxView,'kind'|'value'|'explorer'>)=>setTxView({...view,title:label,facts:[['Amount',amount],...(asset?[['Asset',asset.assetId] as const]:[]),['Status',status],['Time',when(item.createdAt)]]});
   const txLink=(kind:TxKind,txid:string)=>{const explorer=PRIVATE?undefined:explorerUrl(kind,txid);return <ActivityLink value={txid} copy={explorer??txid} onOpen={()=>open({kind,value:txid,explorer})}/>;};

@@ -7,7 +7,7 @@ import {marketOf,resolveRoute} from '@arkade-os/swap/advanced';
 import {base64,hex} from '@scure/base';
 import {rollupWitness} from '../src/rollup/covenant.ts';
 import {batchWitnessOutput,witnessOutput} from './fixtures/batch-witness.ts';
-import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue} from '../app/src/rollup-client.ts';
+import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,historyFeeLookup,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue} from '../app/src/rollup-client.ts';
 import {batchStatements,bornAtFor,checkSigningRequest,depositFeeFor,pickNote,planFeeOf,poolApiOf,rollupApi,shieldableWithFee,shieldPlan,waitForSpend,type ArkCoin,type ShieldPlan,type SpendStatus} from '../src/shielded/pool.ts';
 import type {OwnedNote} from '../packages/protocol/src/rollup/account.ts';
 import type {EpochHistoryEntry,EpochOwnedNote} from '../packages/protocol/src/rollup/epoch-account.ts';
@@ -617,6 +617,31 @@ test('a Lightning payout\'s fee is that of the one deposit in its batch transact
  assert.equal(lightningShieldFeeOf([entry('send',a,10_000n,9_000n),entry('receive',a,10_000n,9_000n)],a,10_000),undefined);
  assert.equal(lightningShieldFeeOf([entry('shield',a,10_000n,10_000n),beside],a,10_000),0n,'an exempt payout paid nothing: a fee of zero, which the page leaves unshown');
  for(const txid of [undefined,7,null])assert.equal(lightningShieldFeeOf([entry('shield',undefined,10_000n,9_900n),payout],txid,10_000),undefined,'a row without a transaction id matches no entry');
+});
+
+test('Activity reads deposit history once per render and still refuses ambiguous payout fees',()=>{
+ const txid='aa'.repeat(32),other='bb'.repeat(32);
+ const entry=(id:string|undefined,amount:bigint,fee:bigint):EpochHistoryEntry=>({kind:'shield',txid:id,batch:1,epoch:0,amounts:[{asset:0n,amount}],spent:[],created:[{amount:amount-fee,asset:0n,rho:1n,epoch:0,index:0,nullifier:1n}],slots:[0]});
+ const entries:EpochHistoryEntry[]=[entry(txid,1000n,0n),entry(txid,500n,10n),entry(other,500n,35n),entry(undefined,500n,30n),{...entry(txid,500n,150n),kind:'receive'}];
+ let reads=0;
+ const read=()=>{reads++;return entries;};
+ const fees=historyFeeLookup(read,true);
+ assert.equal(fees.shield(undefined),undefined);assert.equal(reads,0);
+ for(let i=0;i<1000;i++){
+  assert.equal(fees.shield(txid),10n);
+  assert.equal(fees.lightning(txid,1000),0n);
+  assert.equal(fees.lightning(txid,500),10n);
+  assert.equal(fees.lightning(other,500),35n);
+ }
+ assert.equal(reads,1);
+ entries.push(entry(txid,500n,5n),entry(txid,500n,7n));
+ for(const full of [true,false]){
+  const refreshed=historyFeeLookup(read,full);
+  assert.equal(refreshed.shield(txid),22n);
+  assert.equal(refreshed.lightning(txid,500),undefined);
+  assert.equal(refreshed.lightning(txid,1000),0n);
+  assert.equal(refreshed.shield('missing'),undefined);
+ }
 });
 
 test('a long value shows its start and end, and a short one shows whole',()=>{

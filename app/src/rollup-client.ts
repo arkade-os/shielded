@@ -110,6 +110,27 @@ export const lightningShieldFeeOf=(entries:readonly EpochHistoryEntry[],txid:unk
  const found=typeof txid==='string'?entries.filter(entry=>entry.kind==='shield'&&entry.txid===txid&&Number(btcOf(entry.amounts))===sats):[];
  return found.length===1?shieldFeeOf(found[0]!):undefined;
 };
+// The wallet appends to history in place. Index only for this Activity render, and only if a row needs a fee.
+export function historyFeeLookup(read:()=>readonly EpochHistoryEntry[],full:boolean){
+ let batches:Map<string,EpochHistoryEntry[]>|undefined;
+ const deposits=(txid:unknown)=>{
+  if(typeof txid!=='string')return [];
+  if(!full)return read();
+  if(!batches){
+   batches=new Map();
+   for(const entry of read()){
+    if(entry.kind!=='shield'||typeof entry.txid!=='string')continue;
+    const batch=batches.get(entry.txid);
+    if(batch)batch.push(entry);else batches.set(entry.txid,[entry]);
+   }
+  }
+  return batches.get(txid)??[];
+ };
+ return {
+  shield:(txid:unknown)=>shieldFeeOfTx(deposits(txid),txid),
+  lightning:(txid:unknown,sats:number)=>lightningShieldFeeOf(deposits(txid),txid,sats),
+ };
+}
 /** Plain coins only the fee keeps out: asked without it, the planner would deposit them. */
 export function depositFeeOutsideLine(coins:readonly ArkCoin[],fee:DepositFeeSchedule|undefined,now:number,floorMs:number){
  const plan=shieldPlan(coins,new Set(),now,floorMs);
