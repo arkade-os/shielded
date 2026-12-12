@@ -734,6 +734,38 @@ test('editing a payment invalidates a pending quote without requesting another o
  assert.equal(routes,1);assert.equal(quotes.read(context).quote,undefined);assert.equal(quotes.read(edited).quote,undefined);
 });
 
+test('a cancelled review never starts routing in the queued microtask',async()=>{
+ const quotes=pageQuotes(()=>{}),context={wallet:{},revision:1,key:'alice:500'};let routes=0;
+ const stop=quotes.load(context,async()=>{routes++;return quoteOf('lightning');});
+ stop();await flush();
+ assert.equal(routes,0);assert.deepEqual(quotes.read(context),{});
+});
+
+test('only the current payment retries when a slow Lightning startup finishes',async()=>{
+ const start=deferred(),quotes=pageQuotes(()=>{}),context={wallet:{},revision:1,key:'alice:500'},edited={...context,key:'bob:500'};
+ const calls:string[]=[];let ready=false;
+ const review=(request:typeof context)=>quotes.load(request,assertCurrent=>pageQuoteRoute(async()=>{
+  calls.push(request.key);if(!ready)throw new Error('Waiting for Lightning');
+  return quoteOf('lightning');
+ },()=>start.promise,assertCurrent));
+ review(context);await flush();quotes.invalidate(edited);
+ review(edited);await flush();assert.equal(quotes.read(edited).pending,true);
+ ready=true;start.resolve();await flush();
+ assert.deepEqual(calls,['alice:500','bob:500','bob:500']);
+ assert.equal(quotes.read(edited).quote?.railId,'lightning');assert.deepEqual(quotes.read(context),{});
+});
+
+test('a funds change during Bitcoin rail selection stops the swap quote before dispatch',async()=>{
+ const quotes=pageQuotes(()=>{}),ready=deferred<boolean>(),router=new PaymentRouter({wallet:{} as Wallet,prefs:{priority:['onchain-swap']}});
+ const raw='tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd',context={wallet:{},revision:1,key:raw};
+ let checks=0,requests=0;
+ router.use({id:'onchain-swap',match:()=>true,available:()=>{checks++;return ready.promise;},quote:async()=>{requests++;return quoteOf('onchain-swap');}});
+ quotes.load(context,assertCurrent=>page.pagePaymentRoute(router,{raw,amount:500},assertCurrent));
+ await flush();assert.equal(checks,1);
+ quotes.invalidate({...context,revision:2});ready.resolve(true);await flush();
+ assert.equal(requests,0);assert.deepEqual(quotes.read(context),{});
+});
+
 test('a pending quote cannot publish after the request, funds or wallet changes',async()=>{
  const quotes=pageQuotes(()=>{}),wallet={},context={wallet,revision:1,key:'alice:500'},first=deferred<RouteQuote>();
  const stop=quotes.load(context,()=>first.promise);

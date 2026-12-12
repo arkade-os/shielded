@@ -699,15 +699,15 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);
  const quoteContext={wallet:wallet??quotes,revision:wallet&&fundsRef.current?.wallet===wallet?fundsRef.current.watch.revision:0,key:requestKey};
  const {quote,error:quoteError,pending:quoting,expired:expiredQuote}=quotes.read(quoteContext);
- useEffect(()=>{
+ useLayoutEffect(()=>{
   quotes.invalidate(quoteContext);
  },[wallet,requestKey,quoteContext.revision]);
  const getQuote=()=>{
   if(!wallet||tab!=='send'||!to.trim()||(!amount&&!isInvoice(to))||sendBlocked||!!recipientError||!!carrierError||busyRef.current||restoring.current||quoting)return;
   const funds=fundsRef.current;if(funds?.wallet!==wallet)return;
-  quotes.load({...quoteContext,revision:funds.watch.update()},()=>{
+  quotes.load({...quoteContext,revision:funds.watch.update()},assertCurrent=>{
    const request:PaymentRequest={raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}:sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{})};
-   return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(),request),()=>startingRef.current);
+   return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(),request,assertCurrent),()=>startingRef.current,assertCurrent);
   });
  };
  const paidOut=coins.filter(c=>wallet?.isPoolPayout(c)&&!c.assets?.length),paidOutSats=paidOut.reduce((sum,c)=>sum+c.value,0);

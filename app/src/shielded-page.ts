@@ -524,9 +524,11 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
   invalidate(context:QuoteContext){if(selected&&!matches(selected.context,context))clear();},
   read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean;expired?:RouteQuote}{return selected&&matches(selected.context,context)?selected:{};},
   confirmable(context:QuoteContext){return !!selected?.quote&&matches(selected.context,context)&&now()-selected.at!>=QUOTE_SETTLE_MS;},
-  load(context:QuoteContext,route:()=>Promise<RouteQuote>){
+  load(context:QuoteContext,route:(assertCurrent:()=>void)=>Promise<RouteQuote>){
    const mine=++generation;clearTimeout(expiry);selected={context,pending:true};render();
-   void Promise.resolve().then(route).then(quote=>{if(mine===generation){selected={context,quote,at:now()};render();
+   // Don't request a quote for a discarded payment, even if startup or rail selection finishes later.
+   const assertCurrent=()=>{if(mine!==generation)throw new Error('Payment review cancelled.');};
+   void Promise.resolve().then(()=>{assertCurrent();return route(assertCurrent);}).then(quote=>{if(mine===generation){selected={context,quote,at:now()};render();
     const expires=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,wait=expires===undefined?NaN:expires*1000-Date.now();
     if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'The fee and total have expired. Review again for current ones.',expired:quote};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
    return()=>{if(mine===generation)clear();};
@@ -539,16 +541,22 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
   },
  };
 }
-export async function pagePaymentRoute(router:PaymentRouter,request:PaymentRequest){
+export async function pagePaymentRoute(router:PaymentRouter,request:PaymentRequest,assertCurrent?:()=>void){
  if(!bitcoinTarget(request.raw))return router.route(request);
  const [best]=await router.options(request,{disabled:['onchain']});
+ assertCurrent?.();
  if(!best)throw new Error('Bitcoin swaps are unavailable. Reconnect and review again.');
  return best.quote();
 }
-export async function pageQuoteRoute<T>(route:()=>Promise<T>,pending:()=>Promise<unknown>|undefined){
+export async function pageQuoteRoute<T>(route:()=>Promise<T>,pending:()=>Promise<unknown>|undefined,assertCurrent?:()=>void){
  // Any error, not only "no rail": a Bitcoin address fails differently before Lightning attaches, and route() only reads.
  try{return await route();}
- catch(error){const start=pending();if(!start)throw error;await start.catch(()=>{});return route();}
+ catch(error){
+  assertCurrent?.();
+  const start=pending();if(!start)throw error;
+  await start.catch(()=>{});
+  assertCurrent?.();return route();
+ }
 }
 
 /** "Try again" after a failed pull redoes that pull's private sync; the error it returns is what the notice keeps. */
