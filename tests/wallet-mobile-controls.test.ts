@@ -129,7 +129,7 @@ test('Tor panel dismissal handles portaled content, outside pointers, Escape and
  dispose();dispatch('pointerdown',{});dispatch('keydown',panel,'Escape');assert.equal(closed,2);assert.equal(focused,1);
 });
 
-test('Paste uses the native clipboard adapter, and Send keeps its sheet and spinner until the payment starts',async()=>{
+test('Paste uses the native clipboard adapter and Bitcoin swaps keep the phone sheet open for the funding result',async()=>{
  const {readFileSync}=await import('node:fs');
  const source=(path:string)=>readFileSync(new URL(path,import.meta.url),'utf8');
  const wallet=source('../app/src/RollupWallet.tsx');
@@ -140,7 +140,7 @@ test('Paste uses the native clipboard adapter, and Send keeps its sheet and spin
  assert.match(source('../src-tauri/plugins/shielded-platform/android/src/main/java/io/arkade/shielded/platform/ShieldedPlatformPlugin.kt'),/fun clipboardText\(invoke: Invoke\)/);
  const submit=/const submit=\(\)=>\{if\(quote\)\{([\s\S]*?)\},routeCopy/.exec(wallet)?.[1]??'';
  assert.doesNotMatch(submit.split('const handle=await quotes.send(')[0]!,/setSheetOpen\(false\)/,'the sheet does not close before the payment is prepared');
- assert.match(submit,/const handle=await quotes\.send\([^;]*\);started=true;if\(mounted\.current\)setSheetOpen\(false\);setSent\(s=>s&&\{\.\.\.s,started:true\}\);return handle;/,'and closes it once the payment exists, not when preparing it fails');
+ assert.match(submit,/if\(mounted\.current&&quote\.railId!=='onchain-swap'\)setSheetOpen\(false\)/,'only other routes close the sheet when the payment starts');
  assert.match(wallet,/aria-busy=\{busy\|\|quoting\}>\{busy\|\|quoting\?<><span className="stock-spinner" aria-hidden="true"\/>/);
 });
 
