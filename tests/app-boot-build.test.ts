@@ -54,9 +54,17 @@ function listed(b:Awaited<ReturnType<typeof built>>,appGraph:string[]){
  const file=JSON.parse(text(b.routePreloads!.source)) as Record<string,string[]>,headCss=b.entry.viteMetadata!.importedCss;
  assert.deepEqual(Object.keys(file).sort(),['disclose','wallet']);
  for(const [screen,source] of [['wallet','/app/src/RollupWallet.tsx'],['disclose','/app/src/Disclose.tsx']] as const){
-  const chunk=b.facade(source)!,graph=b.graph(chunk),scripts=graph.filter(name=>name!==b.entry.fileName&&!appGraph.includes(name));
+  const graph=b.graph(b.facade(source)!);
+  const expected=new Set(graph);
+  if(screen==='wallet'){
+   const crypto=b.facade('/app/src/circom-browser.ts');
+   assert.ok(crypto,'the browser primitives have a separate chunk');
+   assert.ok(!graph.includes(crypto.fileName)&&!appGraph.includes(crypto.fileName),'preloading keeps Poseidon evaluation lazy');
+   for(const file of b.graph(crypto))expected.add(file);
+  }
+  const scripts=[...expected].filter(name=>name!==b.entry.fileName&&!appGraph.includes(name));
   const styles=[...new Set(scripts.flatMap(name=>[...b.chunks.find(found=>found.fileName===name)!.viteMetadata!.importedCss]))].filter(css=>!headCss.has(css));
-  assert.deepEqual([...file[screen]!].sort(),[...scripts,...styles].sort(),`${screen}: its chunk and static graph, less the entry and the HTML preloads, and the stylesheets the head lacks`);
+  assert.deepEqual([...file[screen]!].sort(),[...scripts,...styles].sort(),`${screen} preloads only the expected modules and styles missing from the head`);
   for(const name of file[screen]!)assert.ok(name!==b.entry.fileName&&!b.preloads.includes(name)&&name!==b.install?.fileName,`${screen}: ${name}`);
   for(const name of file[screen]!.filter(b.carries))assert.ok(graph.includes(name),`${screen} lists the transport chunk only because it imports it (privateTransport())`);
  }

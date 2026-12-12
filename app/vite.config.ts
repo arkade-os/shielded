@@ -40,8 +40,16 @@ const routePreloads = (): Plugin => ({
   name: 'route-preloads', apply: 'build',
   generateBundle(_options, bundle) {
     const chunks = chunksOf(bundle), entry = chunks.find(chunk => chunk.isEntry)!, preloaded = graphOf(chunks, chunkFrom(chunks, 'app.tsx', 'route-preloads')), head = entry.viteMetadata?.importedCss ?? new Set<string>();
-    const list = (source: string) => { const scripts = [...graphOf(chunks, chunkFrom(chunks, source, 'route-preloads'))].filter(file => file !== entry.fileName && !preloaded.has(file)); return [...scripts, ...[...new Set(scripts.flatMap(file => [...chunks.find(chunk => chunk.fileName === file)?.viteMetadata?.importedCss ?? []]))].filter(css => !head.has(css))]; };
-    this.emitFile({ type: 'asset', fileName: 'route-preloads.json', source: JSON.stringify({ wallet: list('RollupWallet.tsx'), disclose: list('Disclose.tsx') }) });
+    const list = (...sources: string[]) => {
+      const files = new Set(sources.flatMap(source => [...graphOf(chunks, chunkFrom(chunks, source, 'route-preloads'))]));
+      const scripts = [...files].filter(file => file !== entry.fileName && !preloaded.has(file));
+      const styles = new Set(scripts.flatMap(file => [...chunks.find(chunk => chunk.fileName === file)?.viteMetadata?.importedCss ?? []]));
+      return [...scripts, ...[...styles].filter(css => !head.has(css))];
+    };
+    // Both onboarding and returning wallets need Poseidon. Fetch its code alongside
+    // the screen while leaving evaluation behind the existing dynamic import.
+    const wallet = list('RollupWallet.tsx', 'circom-browser.ts');
+    this.emitFile({ type: 'asset', fileName: 'route-preloads.json', source: JSON.stringify({ wallet, disclose: list('Disclose.tsx') }) });
   },
 });
 
