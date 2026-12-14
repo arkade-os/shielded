@@ -4,10 +4,11 @@ import fs,{cpSync,existsSync,mkdirSync,readFileSync,rmSync,writeFileSync} from '
 import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {after,test,type TestContext} from 'node:test';
-import {CSVMultisigTapscript,MultisigTapscript,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
+import {asset,CSVMultisigTapscript,MultisigTapscript,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
 import {x25519} from '@noble/curves/ed25519.js';
 import {base64,hex} from '@scure/base';
 import {randomField} from '../packages/protocol/src/rollup/account.ts';
+import {inputNullifierOf} from '../packages/protocol/src/rollup/client.ts';
 import {BATCH_SLOTS,CHECKPOINT_EVERY,ROLLUP_DOMAIN} from '../packages/protocol/src/rollup/constants.ts';
 import {parseDepositFee} from '../packages/protocol/src/rollup/deposit-fee.ts';
 import {viewKeyOf} from '../packages/protocol/src/rollup/disclosure.ts';
@@ -16,7 +17,7 @@ import {chainOnly} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {epochPaddingTransfer,epochTransfer} from '../packages/protocol/src/rollup/epoch-circuit.ts';
 import type {RollupEpochRecord} from '../packages/protocol/src/rollup/epoch-record.ts';
 import {decodeEpochScan,rotatesAt} from '../packages/protocol/src/rollup/epoch-scan.ts';
-import {statementOf} from '../packages/protocol/src/rollup/notes.ts';
+import {assetFieldOfId,groupIdOf,statementOf} from '../packages/protocol/src/rollup/notes.ts';
 import {nullifierHint} from '../packages/protocol/src/rollup/scan.ts';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupWitness,type SnarkProof} from '../src/rollup/covenant.ts';
@@ -941,4 +942,188 @@ test("a stripped sign request is accepted, keeps only the depositor's signature,
  assert.deepEqual(depositors.map((_,i)=>stockCustomerSigned(request,serverKey,first+i)),depositors.map(()=>true));
  verifyStockCustomerSignatures(request,serverKey);
  assert.equal(stockSignedWeights(request,true).ark,stockSignedWeights({arkTx:base64.encode(fromFull.toPSBT()),checkpoints:signed},true).ark);
+});
+
+/** The depositor's own signatures on a batch another prover builds, as the pool's own sign session collects them. */
+const signAsDepositor=async(request:StockWireRequest,spends:{id:string}[])=>{
+ const ark=Transaction.fromPSBT(base64.decode(request.arkTx)),first=ark.inputsLength-spends.length;
+ const signed=await depositor.sign(ark,spends.map((_,i)=>first+i));
+ const checkpoints=await Promise.all(request.checkpoints.map(async(encoded,vin)=>vin<first?encoded:base64.encode((await depositor.sign(Transaction.fromPSBT(base64.decode(encoded)),[0])).toPSBT())));
+ return {arkTx:base64.encode(signed.toPSBT()),checkpoints};
+};
+/** A batch from another prover on this pool's head. */
+async function foreignBatch(net:ReturnType<typeof offline>,directory:string,extra?:Parameters<ReturnType<typeof offline>['open']>[3],listing?:{assetId:string;amount:bigint}){
+ const keys=keySet('epoch');
+ const first=await ready(net,directory,keys,'64',extra);
+ const sourceTx=async(txid:string)=>Transaction.fromPSBT(base64.decode((await net.indexer.getVirtualTxs([txid])).txs[0]!)).toBytes(true,true);
+ let reserves={};
+ if(listing){
+  const coin=net.fund(hex.decode(first.status().pool!.script),1000,[listing]);
+  await until('the listed asset becomes a reserve',()=>!!first.status().pool!.reserves[listing.assetId],net);
+  reserves={[listing.assetId]:{...coin,value:1000,sourceTxHex:hex.encode(await sourceTx(coin.txid)),amount:String(listing.amount)}};
+ }
+ first.close();
+ const saved=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8')) as {txid:string;serverKey:string;emulatorKey:string;archive:Record<string,unknown>};
+ const leaves=await loadRollupEpochLeaves(DEFAULT_VM_BINARY,join(directory,'spec.json')),stub={prove:async()=>proof};
+ const other=await openRollupEpochOperator({directory:scratch('rollup-epoch-foreign-'),epochLen:64,genesis:{...saved.archive,reserves} as never,leaves,token,serverKey:hex.decode(saved.serverKey),emulatorKey:hex.decode(saved.emulatorKey),exitDelay,checkpoint,hash,
+  pin:rollupEpochPin({leaves,manifest:readFileSync(join(directory,'keys','manifest.json')),checkpoint:checkpoint.script,genesisTxid:saved.txid,serverKey:saved.serverKey,emulatorKey:saved.emulatorKey}),
+  clientKey:{spend:{},join:{},recover:{}},prover:{spend:stub,join:stub,recover:stub},transport:net.transport,signDeposits:signAsDepositor,verify:async()=>true,batchWaitMs:0});
+ after(()=>other.close());
+ if(listing){
+  const dummies=[dummyInput(),dummyInput()],group={groupId:groupIdOf(hash,dummies.map(d=>inputNullifierOf(hash,ROLLUP_DOMAIN,d))),groupSize:2};
+  const carrier=net.fund(userTree.pkScript,330);
+  const coin={txid:carrier.txid,vout:0,value:330,sourceTx:await sourceTx(carrier.txid),tapTree:userTree.encode(),leaf:userTree.findLeaf(hex.encode(collab)),assetAmount:listing.amount};
+  await other.submit({...epochSpend(deposit(other.state,listing.amount,{asset:assetFieldOfId(listing.assetId),inputs:[dummies[0]!],...group})) as object,asset:listing.assetId,coin} as never);
+  await other.submit(epochSpend(deposit(other.state,330n,{inputs:[dummies[1]!],...group})));
+  other.addPadding(Array.from({length:BATCH_SLOTS-2},()=>({...epochSpend(deposit(other.state,0n)) as object,receivedAt:Infinity}) as never));
+ }else{
+  await other.submit(epochSpend(deposit(other.state,0n)));
+  other.addPadding(Array.from({length:BATCH_SLOTS-1},()=>({...epochSpend(deposit(other.state,0n)) as object,receivedAt:Infinity}) as never));
+ }
+ assert.ok('txid' in (await other.tick())!);
+ return {txid:net.landed.at(-1)!.id,service:await ready(net,directory,keys,undefined,extra)};
+}
+/** Hides a chosen transaction's own outputs from the indexer, so a test can decide when they exist. */
+function withheldOutputs(net:ReturnType<typeof offline>,order:string[],state:{txid:string;held:boolean}){
+ return {
+  getVirtualTxs:net.indexer.getVirtualTxs,
+  getVtxos:async(q:{outpoints?:{txid:string;vout:number}[];scripts?:string[];spendableOnly?:boolean})=>{
+   const answer=await net.indexer.getVtxos(q);
+   if(!state.txid||!q.outpoints?.some(p=>p.txid===state.txid))return answer;
+   order.push('outputs');
+   return state.held?{vtxos:answer.vtxos.filter(v=>v.txid!==state.txid)}:answer;
+  },
+ };
+}
+
+test('a foreign batch Arkade holds is finished before it is followed, and a failed finish follows nothing',async()=>{
+ const net=offline({finish:true}),{txid,service}=await foreignBatch(net,scratch('rollup-epoch-foreign-finish-'),{singleKey:true});
+ try{
+  net.failFinish(new Error('Arkade could not finalize'));
+  await assert.rejects(service.external(txid),/Arkade could not finalize/);
+  assert.equal(service.status().pool!.batches,0,'nothing is followed over a transaction whose outputs may not exist');
+  net.failFinish();net.finished.length=0;
+  assert.deepEqual(await service.external(txid),{batch:0,txid});
+  assert.equal(net.finished.length,1,'finished once');
+  const request=net.finished[0]!,tx=Transaction.fromPSBT(base64.decode(request.arkTx));
+  assert.equal(tx.id,txid,'the transaction the caller named');
+  assert.deepEqual(request.checkpoints.map(c=>Transaction.fromPSBT(base64.decode(c)).id),Array.from({length:tx.inputsLength},(_,vin)=>hex.encode(tx.getInput(vin).txid!)),
+   'with the indexer\'s own copy of every checkpoint');
+  net.finished.length=0;
+  await assert.rejects(service.external('cc'.repeat(32)),/does not know that transaction/);
+  await assert.rejects(service.external(txid),/has not spent this pool's head/,'the head has moved on');
+  const slots=batchesOf(service,0,1)[0]!.slots as never;
+  const outcome=await service.external(txid,slots).then(()=>'enriched',()=>'refused');
+  assert.deepEqual(net.finished,[],`nothing that does not spend the head is ever finalized (${outcome})`);
+ }finally{service.close();}
+});
+
+test('a finish that brings no signed copies back, and outputs still missing after one, follow nothing',async()=>{
+ const net=offline({finish:true}),order:string[]=[],state={txid:'',held:true};
+ const transport={...net.transport,finish:async()=>{order.push('finish');return undefined;}};
+ const silent=await foreignBatch(net,scratch('rollup-epoch-no-copies-'),{singleKey:true,providers:{...net.providers,transport:transport as never}});
+ try{
+  await assert.rejects(silent.service.external(silent.txid),/does not hold complete signed copies/);
+  assert.equal(silent.service.status().pool!.batches,0);
+  assert.deepEqual(order,['finish']);
+ }finally{silent.service.close();}
+ const blind=await foreignBatch(net,scratch('rollup-epoch-no-outputs-'),{singleKey:true,providers:{...net.providers,indexer:withheldOutputs(net,order,state) as never}});
+ try{
+  state.txid=blind.txid;
+  await assert.rejects(blind.service.external(blind.txid),/does not list that transaction's outputs/);
+  assert.equal(order.filter(o=>o==='outputs').length,21,'one read, then twenty more, and no further');
+  assert.equal(blind.service.status().pool!.batches,0,'a landing time and a reserve amount are never recorded unread');
+ }finally{blind.service.close();}
+});
+
+test('the finish runs before the outputs are read, which on this route do not exist until it has',async()=>{
+ const net=offline({finish:true}),order:string[]=[],state={txid:'',held:true};
+ const indexer=withheldOutputs(net,order,state);
+ const transport={...net.transport,finish:async(request:Parameters<NonNullable<typeof net.transport.finish>>[0])=>{order.push('finish');state.held=false;return net.transport.finish!(request);}};
+ const {txid,service}=await foreignBatch(net,scratch('rollup-epoch-finish-order-'),{singleKey:true,providers:{...net.providers,indexer:indexer as never,transport:transport as never}});
+ try{
+  state.txid=txid;
+  assert.deepEqual(await service.external(txid),{batch:0,txid});
+  assert.deepEqual(order.slice(0,2),['finish','outputs'],'the outputs are read only once this route has created them');
+ }finally{service.close();}
+});
+
+test('a two-key pool follows a foreign batch with no call it did not make before',async()=>{
+ const net=offline(),{txid,service}=await foreignBatch(net,scratch('rollup-epoch-foreign-two-key-'));
+ try{
+  assert.equal(net.transport.finish,undefined,'a two-key transport has no finish');
+  assert.deepEqual(await service.external(txid),{batch:0,txid});
+  assert.deepEqual(net.finished,[]);
+ }finally{service.close();}
+});
+
+test('a pool created as single-key asks no emulator, while one created without that option stays two-key',async()=>{
+ const net=offline(),directory=scratch('rollup-epoch-single-key-'),keys=keySet('epoch');
+ const service=await ready(net,directory,keys,'64',{singleKey:true});
+ try{
+  assert.deepEqual(net.asked,['http://ark.test/v1/info'],'only the operator is read, though an emulator URL was configured');
+  const saved=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8')) as {serverKey:string;emulatorKey:string};
+  assert.equal(saved.emulatorKey,saved.serverKey,'the genesis records the operator key twice');
+  const {network}=service.status() as unknown as {network:Record<string,unknown>};
+  assert.equal(network.emulatorKey,network.serverKey);
+  assert.deepEqual([Object.hasOwn(network,'emulatorUrl'),Object.hasOwn(network,'emulatorVersion')],[false,false]);
+ }finally{service.close();}
+
+ const second=offline(),twoKey=scratch('rollup-epoch-two-key-');
+ const live=await ready(second,twoKey,keySet('epoch'),'64');
+ try{
+  assert.deepEqual(second.asked.sort(),['http://ark.test/v1/info','http://emulator.test/v1/info'],'without the option a new pool reads both, as it did');
+  const saved=JSON.parse(readFileSync(join(twoKey,'genesis.json'),'utf8')) as {serverKey:string;emulatorKey:string};
+  assert.deepEqual([saved.serverKey,saved.emulatorKey],[serverKey,emulatorKey]);
+  const {network}=live.status() as unknown as {network:Record<string,unknown>};
+  assert.deepEqual([network.emulatorUrl,network.emulatorVersion,network.emulatorKey],['http://emulator.test','test',emulatorKey]);
+ }finally{live.close();}
+});
+
+test('a followed batch that moves a reserve is refused while the indexer does not list the reserve output, and records its amount once it does',async()=>{
+ const net=offline({finish:true}),listing={assetId:asset.AssetId.create('dd'.repeat(32),0).toString(),amount:5000n};
+ const state={txid:'',held:true};
+ const indexer={
+  getVirtualTxs:net.indexer.getVirtualTxs,
+  getVtxos:async(q:{outpoints?:{txid:string;vout:number}[];scripts?:string[];spendableOnly?:boolean})=>{
+   const answer=await net.indexer.getVtxos(q);
+   if(!state.txid||!state.held||!q.outpoints?.some(p=>p.txid===state.txid))return answer;
+   return {vtxos:answer.vtxos.filter(v=>!(v.txid===state.txid&&v.vout===1))};
+  },
+ };
+ const {txid,service}=await foreignBatch(net,scratch('rollup-epoch-reserve-'),{singleKey:true,providers:{...net.providers,indexer:indexer as never}},listing);
+ try{
+  state.txid=txid;
+  await assert.rejects(service.external(txid),/does not list that transaction's outputs/);
+  assert.deepEqual([service.status().pool!.batches,service.status().pool!.reserves[listing.assetId]],[0,String(listing.amount)],'nothing followed, the reserve still the listed one');
+  state.held=false;
+  assert.deepEqual(await service.external(txid),{batch:0,txid});
+  const moved=(await net.indexer.getVtxos({outpoints:[{txid,vout:1}]})).vtxos.find(v=>v.vout===1);
+  assert.deepEqual([service.status().pool!.reserves[listing.assetId],String(moved!.assets!.find(a=>a.assetId===listing.assetId)!.amount)],[String(2n*listing.amount),String(2n*listing.amount)],'the listed reserve plus the deposit the batch carried, which is what the indexer shows');
+ }finally{service.close();}
+});
+
+test('a followed batch whose outputs the indexer lists a moment after the finish is followed by the first call',async()=>{
+ const net=offline({finish:true}),listing={assetId:asset.AssetId.create('ee'.repeat(32),0).toString(),amount:4000n};
+ const dated=Date.now()-60_000,state={txid:'',reads:0,times:[] as number[]};
+ const indexer={
+  getVirtualTxs:net.indexer.getVirtualTxs,
+  getVtxos:async(q:{outpoints?:{txid:string;vout:number}[];scripts?:string[];spendableOnly?:boolean})=>{
+   const answer=await net.indexer.getVtxos(q);
+   if(!state.txid||!q.outpoints?.some(p=>p.txid===state.txid))return answer;
+   state.times.push(performance.now());
+   return ++state.reads>2?{vtxos:answer.vtxos.map(v=>v.txid===state.txid&&v.vout===0?{...v,createdAt:new Date(dated)}:v)}:{vtxos:answer.vtxos.filter(v=>v.txid!==state.txid)};
+  },
+ };
+ const {txid,service}=await foreignBatch(net,scratch('rollup-epoch-outputs-late-'),{singleKey:true,providers:{...net.providers,indexer:indexer as never}},listing);
+ try{
+  state.txid=txid;
+  assert.deepEqual(await service.external(txid),{batch:0,txid},'the first call follows it');
+  assert.equal(state.reads,3,'the outputs are read again until the indexer lists them');
+  const spaced=state.times[2]!-state.times[0]!;
+  assert.ok(spaced>=400,`the reads are spaced, so the wait covers the indexer's lag (${Math.round(spaced)} ms)`);
+  const moved=(await net.indexer.getVtxos({outpoints:[{txid,vout:1}]})).vtxos.find(v=>v.vout===1);
+  assert.deepEqual([service.status().pool!.batches,service.status().pool!.reserves[listing.assetId],String(moved!.assets!.find(a=>a.assetId===listing.assetId)!.amount)],[1,String(2n*listing.amount),String(2n*listing.amount)],'followed once, with the listed reserve plus the deposit the batch carried, which is what the indexer shows');
+  assert.equal(batchesOf(service,0,1)[0]!.at,dated,'the landing time comes from the read that listed the outputs');
+ }finally{service.close();}
 });

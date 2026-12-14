@@ -93,3 +93,13 @@ test('an accepted all-digit id from an older journal still replays, while a new 
   await assert.rejects(journal.submit('8',plan),/Invalid stock request identity/);
  }finally{journal.close();await rm(dir,{recursive:true,force:true});}
 });
+test('a single-key pin opens, and a malformed key is still refused',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'stock-journal-'));
+ try{
+  const single={...pin,emulatorKey:pin.serverKey};
+  const journal=await openStockJournal(dir,single,archive,hooks());
+  try{assert.deepEqual(journal.status().pin,single);}finally{journal.close();}
+  for(const broken of [{serverKey:'zz'.repeat(32)},{emulatorKey:''},{serverKey:'55'.repeat(31)},{emulatorKey:'66'.repeat(33)}])
+   await assert.rejects(openStockJournal(dir,{...single,...broken},archive,hooks()),/Invalid stock release/);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
