@@ -57,7 +57,7 @@ import NativeAbout from './NativeAbout.tsx';
 import {WalletBrand} from './WalletHeaderActions.tsx';
 import WalletSettings from './WalletSettings.tsx';
 import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu,wordBackupOffered,clearNeedsBackup,type WalletSecurityView} from './WalletSecurityMenu.tsx';
-import {isNativeHost,nativeClaimFetch,nativeNetwork,nativeOperationFetch,nativeSessionFetch,nativeSessionGuard,nativeSessionUrl,nativeSwapConfig,nativeWalletProviders} from '../../src/native/index.ts';
+import {bundledProvingFetch,isNativeHost,nativeClaimFetch,nativeNetwork,nativeOperationFetch,nativeSessionFetch,nativeSessionGuard,nativeSessionUrl,nativeSwapConfig,nativeWalletProviders} from '../../src/native/index.ts';
 import {bitcoinReceiveTerms,useBitcoinReceive} from './bitcoin-receive.ts';
 import {bitcoinTarget} from '../../src/shielded/rails.ts';
 import {EXECUTOR_BASE} from '../../src/shielded/network-privacy.ts';
@@ -123,6 +123,7 @@ const PEEK={activity:Array<string>(9).fill('row'),receive:['pill','qr','line','l
 export type WalletConnection={problem:string;busy:boolean;reconnect:()=>void};
 export default function RollupWallet({storage=globalThis.localStorage,reload=()=>location.reload(),onConnection,onShutdown,onReady,previewOnOpen=false,onStartupFailure,onStartupStage,onClearWallet,nativeHost=INJECTED_NATIVE,paymentRequest,onPaymentRequestHandled,onResumeSnapshot,onScannerIntentChange,resumeScanner,onResumeScannerHandled,animateEntrance=true,suspended=false,viewActive=true,hidden=false,headerControls,setupPhrase}:{storage?:Storage;reload?:()=>void;onConnection?:(connection:WalletConnection|undefined)=>void;onShutdown?:(shutdown:(()=>Promise<void>)|undefined)=>void;onReady?:()=>void;previewOnOpen?:boolean;onStartupFailure?:(message:string)=>void;onStartupStage?:(message:string)=>void;onClearWallet?:()=>Promise<void>;nativeHost?:boolean;paymentRequest?:IncomingPayment;onPaymentRequestHandled?:(id:number)=>void;onResumeSnapshot?:(snapshot:NativeResumeSnapshot)=>void;onScannerIntentChange?:(requested:boolean)=>void;resumeScanner?:number;onResumeScannerHandled?:(token:number)=>void;animateEntrance?:boolean;suspended?:boolean;viewActive?:boolean;hidden?:boolean;headerControls?:ReactNode;setupPhrase?:string}={}){
  const [sessionFetch]=useState(()=>nativeHost?nativeSessionFetch():undefined);
+ const [provingFetch]=useState(()=>sessionFetch&&bundledProvingFetch(sessionFetch));
  const [sessionGuard]=useState(()=>nativeHost?nativeSessionGuard():undefined);
  const [pool,setPool]=useState<RollupPoolStatus>(),[poolError,setPoolError]=useState(''),[journalError,setJournalError]=useState('');
  const [nativePending,setNativePending]=useState(false),[confirmRelease,setConfirmRelease]=useState(false),[releaseNote,setReleaseNote]=useState(''),[releaseError,setReleaseError]=useState(''),[releasable,setReleasable]=useState(0);
@@ -468,7 +469,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
      ...providers,
      storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository()},
      settlementConfig:false,walletMode:'static',
-     pool:{origin:POOL_ORIGIN,status},secret,hash,prover:browserProver(()=>poolRef.current??status,privateFetch??PRIVATE?.fetch),
+     pool:{origin:POOL_ORIGIN,status},secret,hash,prover:browserProver(()=>poolRef.current??status,privateFetch?bundledProvingFetch(privateFetch):PRIVATE?.fetch),
      onSyncProgress:progress=>openingProgress.update(progress),
      ...(nativeHost?{networkPrivacy:true,fetcher:privateFetch,lnurlFetch,claimFetch,pendingNullifiers:()=>new Set(pendingPoolNullifiers(POOL_ORIGIN)),pendingOutpoints:()=>new Set(pendingPoolOutpoints(POOL_ORIGIN))}
       :PRIVATE?{networkPrivacy:true,fetcher:PRIVATE.fetch,claimFetch:PRIVATE.fetch,poolPage:PRIVATE.pageSize,batchSwaps:false,maxShieldCoins:PRIVATE_SHIELD_COINS,pendingNullifiers:()=>new Set(PRIVATE.journal.pendingPoolNullifiers(PRIVATE.poolOrigin)),pendingOutpoints:()=>new Set(PRIVATE.journal.pendingPoolOutpoints(PRIVATE.poolOrigin))}:{}),
@@ -669,8 +670,8 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  useEffect(()=>{
   if(!pool)return;
   if(PRIVATE){prefetchProvingKeys(pool,'spend','',sessionFetch);if(pool.proving?.join)prefetchProvingKeys(pool,'join','',sessionFetch);return;}
-  if(tab==='send')prefetchProvingKeys(pool,'spend','',sessionFetch);
- },[tab,pool,sessionFetch]);
+  if(tab==='send')prefetchProvingKeys(pool,'spend','',provingFetch);
+ },[tab,pool,sessionFetch,provingFetch]);
  const docked=narrow&&(pool?.phase==='ready'||localReady);
  useEffect(()=>{
   if(!nativeHost)return;

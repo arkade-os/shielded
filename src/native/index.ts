@@ -13,6 +13,7 @@ import {NativeBridge,bindNativeProvider,type NativeEvent,type NativeStatus,type 
 import {NativeEventSource,NativeWebSocket} from './streams.ts';
 
 export type {NativeStatus,NativeMode} from './transport.ts';
+export {BUNDLED_PROVING_DIGESTS,bundledProvingFetch} from './proving-files.ts';
 declare global {var __SHIELDED_NATIVE__:{version:1;poolOrigin:string}|undefined;}
 let bridge:NativeBridge|undefined,installed=false;
 const indexers=new Set<IsolatedIndexerProvider>(),pools=new Set<SimplePool>();
