@@ -8,8 +8,8 @@ export function inPage() {
   const off = el => el.disabled || el.getAttribute('aria-disabled') === 'true';
   const PRESSABLE = 'button,[role=button],[role=tab],[role=switch],[role=radio],[role=option],[role=menuitem],summary,label,a';
 
-  // Twelve or more plain short words in a row are a recovery phrase as far as the lab is concerned.
-  const phrase = /(?:(?:\d{1,2}[.)]?\s+)?\b[a-z]{3,8}\b[\s,]*){12,}/g;
+  // Twelve or more plain short words in a row are a recovery phrase as far as the lab is concerned. The small words of a sentence are in no phrase, so they end a row.
+  const phrase = /(?:(?:\d{1,2}[.)]?\s+)?\b(?!(?:the|and|for|with|from|its|are|not|has|your)\b)[a-z]{3,8}\b[\s,]*){12,}/g;
   const mask = text => text.replace(phrase, '[words hidden] ')
     .replace(/\b[0-9a-f]{24,}\b/gi, '[hex]')
     .replace(/\b(shrol\d?|tark|ark|tb|bc|ln[a-z]+|nsec|npub|lnurl|[xt]prv|[xt]pub)1?[0-9a-z]{12,}(…[0-9a-z]+)?/gi, '$1…')
@@ -29,9 +29,12 @@ export function inPage() {
     }
     return '';
   };
+  const sheet = el => el.closest('dialog,[role=dialog]:not(.stock-page)');
+  const said = list => mask([...new Set(list.map(el => clean(el.textContent)).filter(Boolean))].join(' | ')).slice(0, 600);
   const facts = () => {
     const dial = all('button[aria-label]').find(el => /^(wallet connection|connection):/i.test(el.getAttribute('aria-label')));
-    const live = all('[role=status],[role=alert]').filter(el => shown(el) && !dial?.contains(el)).map(el => clean(el.textContent)).filter(Boolean);
+    // A closed sheet stays in the page, out of reach. What it says is not on the screen.
+    const live = all('[role=status],[role=alert]').filter(el => shown(el) && !dial?.contains(el) && !sheet(el)?.closest('[inert]'));
     const create = all('button').find(el => /^create (a )?(new )?wallet$/i.test(clean(el.textContent)));
     const pull = document.querySelector('.wallet-pull-refresh');
     const texts = all('code,output,span,p,b,strong,div').filter(el => el.childElementCount < 4 && el.textContent.length < 400);
@@ -43,14 +46,16 @@ export function inPage() {
       create: create ? off(create) ? 'waiting' : 'ready' : '',
       choice: all('[role=radio],[role=option],label,button').filter(el => !dial?.contains(el) && /^(Private|Tor|Direct)\b/.test(clean(el.textContent)) && inView(el)).length > 1,
       pull: document.querySelector('.is-pull-refreshing') || /^syncing/i.test(pull && shown(pull) ? clean(pull.textContent) : '') ? 'syncing' : '',
-      lightning: texts.some(el => /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(clean(el.textContent)) && shown(el)),
-      shielded: texts.some(el => /^shrol\d?1[0-9a-z]+/.test(clean(el.textContent)) && shown(el)),
-      live: mask([...new Set(live)].join(' | ')).slice(0, 600),
+      lightning: texts.some(el => /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(clean(el.textContent)) && inView(el)),
+      shielded: texts.some(el => /^shrol\d?1[0-9a-z]+/.test(clean(el.textContent)) && inView(el)),
+      live: said(live.filter(el => !sheet(el))),
+      sheet: said(live.filter(sheet)),
+      dragged,
     };
   };
 
   const log = [];
-  let last = '', count = 0, ran = -1e9, timer = 0, click, probe;
+  let last = '', count = 0, ran = -1e9, timer = 0, dragged = 0, click, probe;
   const read = () => {
     timer = 0; ran = performance.now();
     const next = facts(), text = JSON.stringify(next);
@@ -59,7 +64,8 @@ export function inPage() {
     if (log.length > 600) log.splice(0, 300);
   };
   const changed = () => { if (performance.now() - ran > 50) { clearTimeout(timer); read(); } else timer ||= setTimeout(read, 50); };
-  new MutationObserver(changed).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'aria-label', 'aria-disabled', 'disabled', 'class', 'role'] });
+  new MutationObserver(changed).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'inert', 'open', 'aria-hidden', 'aria-label', 'aria-disabled', 'disabled', 'class', 'role'] });
+  addEventListener('dragstart', () => { dragged++; changed(); }, true);
   if (document.documentElement) read();
 
   window.__lab = {

@@ -64,15 +64,26 @@ export function phone(kept, note) {
       await raw(['forward', 'tcp:9222', `localabstract:webview_devtools_remote_${pid}`]);
       return 9222;
     },
-    clear,
-    async tap(page, spot) { if (!corner) await calibrate(page); await clear(); await shell(`input tap ${place(spot)}`); },
-    async pull(page, spot) { if (!corner) await calibrate(page); await clear(); await shell(`input swipe ${place(spot)} ${place({ x: spot.x, y: spot.y + PULL })} 500`); },
+    /** Nothing lies over the app, and the lab knows where the page sits. Comes before a spot is looked up, because the page can move meanwhile. */
+    async ready(page) { if (!corner) await calibrate(page); await clear(); },
+    tap: (page, spot) => shell(`input tap ${place(spot)}`),
+    pull: (page, spot) => shell(`input swipe ${place(spot)} ${place({ x: spot.x, y: spot.y + PULL })} 1000`),
     away: () => shell('input keyevent KEYCODE_HOME'),
     back() { return this.launch(); },
     picture: () => raw(['exec-out', 'screencap', '-p'], { encoding: 'buffer' }),
     network: on => shell(`svc wifi ${on ? 'enable' : 'disable'}; svc data ${on ? 'enable' : 'disable'}`),
     wifi: on => shell(`svc wifi ${on ? 'enable' : 'disable'}`),
     online: async () => /\d/.test((await shell('dumpsys connectivity | grep -m1 "Active default network"')).split(':')[1] ?? ''),
+    networks: async () => (await shell('dumpsys connectivity | grep "NetworkAgentInfo{" || true')).split('\n').map(line => `${line.match(/Transports: ([\w|]+)/)?.[1] ?? line.slice(0, 200)}${/VALIDATED/.test(line) ? ' that reaches the internet' : ''}`),
+    /** Mobile data beside Wi-Fi, as on a phone in the street. The emulator's modem does not always come up by itself; answers what it took. */
+    async mobile() {
+      for (const help of ['', 'svc data disable; sleep 2; svc data enable', 'cmd connectivity airplane-mode enable; sleep 5; cmd connectivity airplane-mode disable']) {
+        if (help) await shell(help);
+        for (let i = 0; i < 15; i++) { if ((await this.networks()).some(line => /CELLULAR.* reaches/.test(line))) return help || 'nothing'; await sleep(1000); }
+      }
+      return undefined;
+    },
+    frozen: async pid => (await shell(`cat /sys/fs/cgroup/uid_*/pid_${pid}/cgroup.freeze`).catch(() => '')) === '1',
     /** Every packet the phone sends leaves `extra` ms later, on Wi-Fi and on mobile data, so every round trip takes that much longer. */
     delay: extra => shell(['eth0', 'wlan0'].map(line => extra ? `tc qdisc replace dev ${line} root netem delay ${extra}ms limit 10000` : `tc qdisc del dev ${line} root`).join('; ')),
     // Not on the page: the round trip the system measures on every open connection of the phone, and the time Tor allows a circuit, as it saved it.
@@ -126,7 +137,7 @@ export function pc(kept, note) {
     alive: async () => running() ? String(child.pid) : '',
     there: async () => true,
     async port() { if (!running()) throw new Error('the app is not running'); return 9333; },
-    clear: async () => {},
+    ready: async () => {},
     async tap(page, { x, y }) {
       for (const [type, buttons] of [['mouseMoved', 0], ['mousePressed', 1], ['mouseReleased', 0]]) await page.call('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1 });
     },
@@ -141,6 +152,7 @@ export function pc(kept, note) {
     picture: async page => Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' }, 30_000)).data, 'base64'),
     network: on => firewall(on),
     online: async () => true,
+    frozen: async () => false,
     learned: () => readFile(join(process.env.APPDATA, 'io.arkade.shielded', 'tor', 'state', 'state', 'circuit_timeouts.json'), 'utf8').catch(() => ''),
     crashes: async () => '',
     async why() {

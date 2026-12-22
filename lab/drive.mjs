@@ -2,6 +2,7 @@
 //   node lab/drive.mjs <android|windows> <tor|direct> <repeat> <version> <folder with the app> <folder for the results> [steps]
 import { resolve4 } from 'node:dns/promises';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { loadavg } from 'node:os';
 import { join } from 'node:path';
 import { pc, phone } from './devices.mjs';
 import { inPage } from './page.mjs';
@@ -102,7 +103,7 @@ async function shot(name) {
 
 function record(step, item, { from, to, limit = LIMIT, outcome, ...more }) {
   const end = to ?? now(), during = events.slice(first).filter(event => event.t >= from && event.t <= end);
-  const said = during.map(event => [seconds(event.t - from), [event.connection, event.title, event.balance, event.live].filter(Boolean).join(' · ')]).filter(([, text], index, list) => text !== list[index - 1]?.[1]);
+  const said = during.map(event => [seconds(event.t - from), [event.connection, event.title, event.balance, event.live, event.sheet && `in the sheet: ${event.sheet}`].filter(Boolean).join(' · ')]).filter(([, text], index, list) => text !== list[index - 1]?.[1]);
   const stall = Math.max(0, ...stalls.filter(item => item.t >= from && item.t <= end).map(item => item.ms));
   const row = { step, item, start: new Date(from).toISOString(), end: new Date(end).toISOString(), seconds: to === undefined ? null : seconds(to - from), outcome: outcome ?? (to === undefined ? `not within ${limit} s` : 'ok'), ...more, ...(stall && { silent: seconds(stall) }), said: said.slice(-25) };
   rows.push(row); save();
@@ -118,9 +119,11 @@ async function reach(step, item, test, from, { limit = LIMIT, each } = {}) {
 const find = (pattern, root = '') => page.run(`window.__lab?.find(${JSON.stringify(pattern.source)}, ${JSON.stringify(pattern.flags)}, ${JSON.stringify(root)})`).catch(() => undefined);
 /** Presses the control a person would press and returns the moment the page felt it. */
 async function press(pattern, { limit = 20, root } = {}) {
+  const there = async () => root && await find(pattern, root) || await find(pattern);
   let missed = 0, covered;
   for (const until = now() + limit * 1000; now() < until && missed < 3;) {
-    const spot = root && await find(pattern, root) || await find(pattern);
+    let spot = await there();
+    if (spot) { await device.ready(page); spot = await there(); }
     covered = spot?.covered;
     if (spot && !covered) {
       const before = await page.run('performance.timeOrigin').catch(() => 0);
@@ -173,25 +176,36 @@ async function settle(step) {
   if (!await waitFor(event => upToDate(event) && connected(event), await again(), LIMIT)) note(`${step}: still not up to date after ${LIMIT} s`);
 }
 
-/** Pulls the page down until a refresh ends without a complaint, as a person would. */
+/** Pulls the page down until a refresh ends without a complaint, as a person would. A pull the page does not take is repeated and counted. */
 async function refresh(step, item, from, { limit = LIMIT, fromRelease = false } = {}) {
-  let pulls = 0, done;
+  let pulls = 0, taken = 0, done;
   for (const until = from + limit * 1000; now() < until && !done;) {
     if (!await waitFor(isHome, now(), (until - now()) / 1000)) break;
-    const spot = await page.run('window.__lab.spot()').catch(() => undefined), mark = now();
-    if (!spot) { await sleep(1000); continue; }
+    await device.ready(page);
+    const spot = await page.run('window.__lab.spot()').catch(() => undefined), mark = now(), dragged = state().dragged;
+    if (!spot) {
+      if (await find(/^Close$/i, '[role=dialog]')) { note(`${step}: a sheet was open and is closed first`); await press(/^Close$/i, { root: '[role=dialog]' }).catch(() => {}); }
+      await sleep(1000);
+      continue;
+    }
     await device.pull(page, spot);
     pulls++;
     const began = await waitFor(event => event.pull, mark, (now() - mark) / 1000 + 2);
-    if (!began) { await sleep(1000); continue; }
-    if (fromRelease && pulls === 1) from = began.t;
+    if (!began) {
+      if (state().dragged > dragged) note(`${step}: pull ${pulls} dragged the selected words and did not refresh`);
+      // With a mouse, one click takes a selection away.
+      if (platform === 'windows') await device.tap(page, spot);
+      await sleep(1000);
+      continue;
+    }
+    if (!taken) { taken = pulls; if (fromRelease) from = began.t; }
     const ended = await waitFor(event => !event.pull, began.t, (until - began.t) / 1000);
     if (!ended) break;
     done = await waitFor(event => !event.pull && isHome(event) && !PROBLEM.test(event.live), ended.t, 8);
     if (!done) await sleep(1000);
   }
-  record(step, item, { from, to: done?.t, limit, pulls, ...(!done && { words: (await look()).text }), picture: await shot(`${step} ${item}`) });
-  return done;
+  record(step, item, { from, to: done?.t, limit, pulls, taken, ...(!done && { words: (await look()).text }), picture: await shot(`${step} ${item}`) });
+  return taken;
 }
 
 async function choose() {
@@ -202,12 +216,13 @@ async function choose() {
 }
 async function receive(step, from, both) {
   await press(/^Receive$/i, { root: 'nav[aria-label="Wallet navigation"]' });
+  if (!await find(/^(Shielded|Private)\b/i, '[role=tablist]')) await press(/^Other ways to receive/i, { limit: 5 }).catch(() => {});
   if (both) {
-    if (!await find(/^(Shielded|Private)\b/i, '[role=tablist]')) await press(/^Other ways to receive/i, { limit: 5 }).catch(() => {});
     await press(/^(Shielded|Private)\b/i, { root: '[role=tablist]' });
     await reach(step, 'shielded address shows', event => event.shielded, from);
-    await press(/^(Unified|Lightning)\b/i, { root: '[role=tablist]' });
   }
+  // Soon after a start the sheet opens on another address and stays there, so the tab is pressed.
+  await press(/^(Unified|Lightning)\b/i, { root: '[role=tablist]' });
   await reach(step, 'Lightning address shows', event => event.lightning, from);
   await shot(`${step} receive`);
   await press(/^Close$/i);
@@ -238,10 +253,13 @@ async function newWallet(step) {
   await shot(`${step} home`);
 }
 
+// What the page itself offers once it has stopped trying.
+const OFFER = /^(Unlock and reconnect|Reconnect|Reload wallet|Reload)$/i;
+const offered = async () => (await look()).buttons.find(button => !button.off && !button.panel && OFFER.test(button.name))?.name;
 async function reconnect(step) {
   try {
-    await press(DIAL);
-    const { t } = await press(/^Reconnect\b/i, { root: '[role=region],[role=dialog]' });
+    if (!await offered()) await press(DIAL);
+    const { t } = await press(/^(Unlock and reconnect|Reconnect|Reload)\b/i, { root: '[role=region]' });
     await reach(step, 'up to date after Reconnect', upToDate, t, { limit: 120 });
     return true;
   } catch (error) { note(`${step}: ${error.message}`); return false; }
@@ -250,12 +268,12 @@ async function coldRestarts(step) {
   for (let turn = 1; turn <= 5; turn++) {
     const from = await again(), pressed = [];
     let offer, since = now(), looked = 0;
-    // Only what the page itself offers once it has stopped trying, and only after it stood there for ten seconds.
+    // Pressed only after it stood there for ten seconds.
     const each = async () => {
       if (now() - looked < 2000) return;
       looked = now();
-      const name = (await look()).buttons.find(button => !button.off && !button.panel && /^(Unlock and reconnect|Reconnect|Reload wallet|Reload)$/i.test(button.name))?.name;
-      if (name !== offer) { offer = name; since = now(); } else if (name && now() - since > 10_000 && pressed.length < 3) { await press(/^(Unlock and reconnect|Reconnect|Reload wallet|Reload)$/i); pressed.push(name); since = now(); }
+      const name = await offered();
+      if (name !== offer) { offer = name; since = now(); } else if (name && now() - since > 10_000 && pressed.length < 3) { await press(OFFER); pressed.push(name); since = now(); }
     };
     await paints(step, from);
     if (await reach(step, 'balance shows', isHome, from, { each })) await receive(step, from, false);
@@ -269,8 +287,8 @@ async function coldRestarts(step) {
 async function pulls(step) {
   await settle(step);
   for (let turn = 1; turn <= 3; turn++) {
-    const from = now();
-    await refresh(step, 'done', from, { fromRelease: true });
+    const from = now(), taken = await refresh(step, 'done', from, { fromRelease: true });
+    record(step, 'the first pull is taken', { from, outcome: taken === 1 ? 'ok' : taken ? `pull ${taken} was` : 'none was' });
     if (turn < 3) await watch(from + 30_000);
   }
 }
@@ -282,6 +300,7 @@ async function away(step) {
     await device.away();
     await sleep(time * 1000);
     if (before !== await device.alive()) note(`${step} ${name}: the system ended the app meanwhile`);
+    else note(`${step} ${name}: at the end the system had ${await device.frozen(before) ? 'frozen the app' : 'the app still running'}`);
     const from = now();
     if (before !== await device.alive()) { page.drop(); first = events.length; doc = seen = 0; }
     await device.back();
@@ -311,6 +330,9 @@ async function networkGone(step) {
 }
 
 async function networkChange(step) {
+  const help = await device.mobile();
+  note(`${step}: ${help ? `for mobile data it took ${help}` : 'no mobile data'}; the phone has ${(await device.networks()).join(', ')}`);
+  if (!help) return void record(step, 'a refresh completes', { from: now(), outcome: 'not started, this phone has no mobile data' });
   await settle(step);
   const from = now();
   await device.wifi(false);
@@ -330,6 +352,7 @@ async function pasted() {
 
 /** A later version can copy what its connections did. The text stays with the results. */
 async function diagnostics(step) {
+  if (!await find(DIAL)) await settle(step);
   await press(DIAL);
   await sleep(500);
   if (!await find(/^Copy diagnostics\b/i)) {
@@ -347,21 +370,29 @@ async function diagnostics(step) {
   record(step, 'the text is there', { from: t, to: text.trim() ? now() : undefined, picture: await shot(step) });
 }
 
-/** How long it takes to connect and get one answer: two round trips. */
+const ASKED = 'connectivitycheck.gstatic.com';
+/** What the phone's line costs: a new connection with its first answer, then each further answer on the same connection. */
 async function answerTime(name) {
-  const [address] = await resolve4('connectivitycheck.gstatic.com'), took = [];
-  for (let i = 0; i < 5; i++) {
-    const asked = now(), said = await device.shell(`printf 'HEAD /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | nc -w 9 ${address} 80 | head -1`).catch(error => error.message);
+  const [address] = await resolve4(ASKED), took = [];
+  for (let i = 0; i < 4; i++) {
+    const asked = now(), said = await device.shell(`printf 'HEAD /generate_204 HTTP/1.0\\r\\nHost: ${ASKED}\\r\\n\\r\\n' | nc -w 9 ${address} 80 | head -1`).catch(error => error.message);
     took.push(/204/.test(said) ? now() - asked : `none after ${now() - asked}`);
   }
+  const times = (await device.shell(`cd /data/local/tmp; rm -f asked; { for i in 1 2 3 4 5 6; do date +%s%N >> asked; printf 'HEAD /generate_204 HTTP/1.1\\r\\nHost: ${ASKED}\\r\\n\\r\\n'; sleep 1.2; done; } | nc -w 9 ${address} 80 | while read -r line; do case "$line" in HTTP*) date +%s%N;; esac; done; echo; cat asked`).catch(() => '\n\n')).split(/\n\s*\n/).map(part => part.split('\n').filter(Boolean).map(Number));
   const near = (await device.shell('ping -c 6 -i 0.3 10.0.2.2 | tail -1').catch(() => '')).replace(/^.*= /, '');
-  note(`${name}: connected and answered after ${took.join(', ')} ms; ping to the router ${near || 'none'}`);
+  note(`${name}: a new connection with its answer ${took.join(', ')} ms; answers on one that stands ${(times[0] ?? []).map((told, i) => Math.round((told - times[1]?.[i]) / 1e6)).join(', ')} ms; ping to the router ${near || 'none'}`);
+}
+
+/** Not on the page: how long Tor allows a circuit, as it saved it, and the round trips of the phone's open connections. */
+async function torTime(name) {
+  const saved = JSON.parse(await device.learned() || '{}'), count = (saved.histogram ?? []).reduce((sum, [, n]) => sum + n, 0);
+  note(`${name}: Tor allows a circuit ${saved.current_timeout ?? 'an unknown number of'} ms after ${count} of them; round trips ${(await device.trips()).join(', ')} ms`);
 }
 
 /** The start on a line on which every round trip takes 600 ms longer. */
 async function slowLine(step) {
   await settle(step);
-  note(`${step}: Tor saved ${(await device.learned()).replace(/\s+/g, '').slice(0, 300)}; round trips now ${(await device.trips()).join(', ')} ms`);
+  await torTime(`${step}, before`);
   await answerTime(`${step}, before`);
   await device.delay(600);
   await answerTime(`${step}, with the delay`);
@@ -370,31 +401,21 @@ async function slowLine(step) {
   await reach(step, 'says connected', connected, from, { limit: SLOW_LIMIT });
   await reach(step, 'balance shows', isHome, from, { limit: SLOW_LIMIT });
   const fresh = await reach(step, 'up to date', upToDate, from, { limit: SLOW_LIMIT });
-  note(`${step}: round trips ${(await device.trips()).join(', ')} ms; Tor saved ${(await device.learned()).replace(/\s+/g, '').slice(0, 300)}`);
+  await torTime(`${step}, after`);
   await shot(`${step} end`);
   if (!fresh) await reconnect(step);
   await device.delay(0);
 }
 
-/** Which kinds of delay this phone obeys, and how fast its two networks are without one. */
+/** How fast the phone's two networks are. */
 async function lineCheck(step) {
   if (platform !== 'android') return;
-  const say = async command => note(`${command}\n${(await device.shell(command).catch(error => `failed: ${error.output ?? error.message}`)).slice(0, 1500)}`);
+  note(`the phone has ${(await device.networks()).join(', ')}`);
   await answerTime('Wi-Fi');
-  for (const command of ['cmd wifi force-low-latency-mode enabled', 'cmd wifi force-hi-perf-mode enabled', 'iw dev wlan0 get power_save; iw dev wlan0 set power_save off; iw dev wlan0 get power_save']) { await say(command); await answerTime('Wi-Fi after it'); }
-  await say('cmd wifi force-low-latency-mode disabled; cmd wifi force-hi-perf-mode disabled');
-  await answerTime('Wi-Fi with both off again');
-  await device.emulator('network', 'delay', '600');
-  await answerTime('Wi-Fi, the emulator told to wait 600 ms');
+  note(`for mobile data it took ${await device.mobile() ?? 'more than the lab can do'}; the phone has ${(await device.networks()).join(', ')}`);
   await device.wifi(false); await sleep(8000);
-  await answerTime('mobile data, the emulator told to wait 600 ms');
-  await device.emulator('network', 'delay', 'none');
   await answerTime('mobile data');
-  await device.delay(600);
-  await answerTime('mobile data, tc 600 ms');
   await device.wifi(true); await sleep(12_000);
-  await answerTime('Wi-Fi, tc 600 ms');
-  await device.delay(0);
   await answerTime('Wi-Fi again');
 }
 
@@ -416,6 +437,7 @@ await device.prepare();
 let home = false;
 for (const [id, step, run] of plan) {
   console.log(`== ${step}`);
+  if (loadavg()[0]) note(`${step}: load of the machine ${loadavg().map(value => value.toFixed(1)).join(', ')}`);
   if (/restart|pull|away|network|slow|diagnostics/.test(id) && !home) { record(step, 'the step', { from: now(), outcome: 'not started, there is no wallet' }); continue; }
   try { await run(step); } catch (error) {
     record(step, 'the lab', { from: now(), outcome: `stopped: ${error.message}`, words: (await look()).text, picture: await shot(`${step} stopped`) });
@@ -424,6 +446,7 @@ for (const [id, step, run] of plan) {
 }
 const crashes = await device.crashes();
 if (crashes) writeFileSync(join(out, 'crashes.txt'), crashes);
+note(`the page stood still for more than a second ${stalls.length} times, ${seconds(stalls.reduce((sum, item) => sum + item.ms, 0))} s in all`);
 save(new Date().toISOString());
 page.drop();
 process.exit(rows.some(row => row.seconds !== null) ? 0 : 1);
