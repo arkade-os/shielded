@@ -26,7 +26,7 @@ export function bitcoinSendRail(wallet:ShieldedWallet,swaps:SwapRailClient,asser
   id,match:req=>!!bitcoinTarget(req.raw),
   available:req=>!req.assets?.length&&req.selectedVtxos===undefined,
   quote:async req=>{
-   assertNoAssets(id,req);assertNoSelection(id,req);
+   assertNoAssets(id,req);assertNoSelection(id,req);wallet.assertChecked();
    const raw=req.raw.trim(),to=bitcoinTarget(raw),amount=resolveSendAmount(id,raw,req.amount),requested=tryResolveSendAmount(raw);
    if(!to||!Number.isSafeInteger(amount)||amount<DUST||requested!==undefined&&requested!==amount)throw new Error(`Check the Bitcoin address and amount. A swap needs at least ${DUST} sats.`);
    const check=async(total:number)=>{
