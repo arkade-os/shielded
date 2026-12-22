@@ -4,7 +4,7 @@ import type {DepositFeeSchedule} from '../../packages/protocol/src/rollup/deposi
 import type {PrivateLightningService} from '../../src/shielded/lightning-wallet.ts';
 
 type Receiver=Pick<PrivateLightningService,'receiveBitcoin'>;
-type State={owner:Receiver;request:AbortController;value?:BitcoinReceive;error?:string;received?:boolean};
+type State={owner:Receiver;request:AbortController;value?:BitcoinReceive;error?:string;cause?:string;received?:boolean};
 
 // The advertised fee can move within an accepted ceiling while a saved watch stays open.
 export function bitcoinReceiveTerms(fee:DepositFeeSchedule|undefined,amount:bigint|undefined){
@@ -47,11 +47,11 @@ export function useBitcoinReceive(owner:Receiver|undefined,open:boolean){
    if(value.received.aborted){received();return;}
    value.received.addEventListener('abort',received,{signal,once:true});
    publish({value});expire();
-  }).catch(()=>publish({error:'Couldn’t confirm a new address with the executor.'}));
+  }).catch(error=>publish({error:'Couldn’t confirm a new address with the executor.',cause:error instanceof Error?error.message:String(error)}));
  };
  useEffect(()=>()=>{
   active.current?.request.abort();active.current=undefined;
  },[owner]);
  useEffect(()=>{if(open&&owner&&!active.current)start();},[open,owner]);
- return {value:bitcoinRequest(current?.value),error:current?.error,received:current?.received,start};
+ return {value:bitcoinRequest(current?.value),error:current?.error,cause:current?.cause,received:current?.received,start};
 }

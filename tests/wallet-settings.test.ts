@@ -90,7 +90,7 @@ test('the sheet reuses the transaction sheet layer and the readable sheet materi
 
 test('the backup card on Home never shows the words; Back up now opens Settings at the phrase',()=>{
  const html=renderToStaticMarkup(createElement(WalletBackupCard,{words:12,onBackup:()=>{}}));
- assert.ok(html.includes('These 12 words restore your wallet. Anyone with them can spend your money.')&&html.includes('Keep the wallet’s data on this device until Lightning payments in progress have finished. The phrase alone can’t finish them.'));
+ assert.ok(html.includes('These 12 words restore your wallet. Anyone with them can spend your money.')&&html.includes('Keep the wallet’s data on this device until Lightning or Bitcoin payments in progress have finished. The phrase alone can’t finish them.'));
  assert.match(html,/<button>Back up now<\/button>/);
  assert.doesNotMatch(html,/<ol|<li/);
  const wallet=page();
@@ -223,7 +223,7 @@ test('no stylesheet keeps rules for stock-advanced, which no markup uses since i
 test('the phrase panel says what the words restore without naming a browser, since the apps render it too',async()=>{
  const {WalletPhrasePanel}=await import('../app/src/WalletSecurityMenu.tsx');
  const html=renderToStaticMarkup(createElement(WalletPhrasePanel,{words:12,secret:true,reveal:false,phrase:'',error:'',created:0,onReveal:()=>{},onHide:()=>{}}));
- assert.ok(html.startsWith('<p class="stock-muted">These 12 words restore your wallet. Anyone with them can spend your money. If a Lightning payment is in progress, keep the wallet’s data on this device too: the phrase alone can’t finish it.</p>'));
+ assert.ok(html.startsWith('<p class="stock-muted">These 12 words restore your wallet. Anyone with them can spend your money. If a Lightning or Bitcoin payment is in progress, keep the wallet’s data on this device too: the phrase alone can’t finish it.</p>'));
 });
 
 test('a claim link that could not be read says so, offers Try again in its own row, and keeps the raw text under Details',()=>{
