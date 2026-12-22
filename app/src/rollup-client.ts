@@ -1,7 +1,10 @@
-import {DUST,planFeeOf,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type RollupPoolStatus,type ShieldPlan} from '../../src/shielded/pool.ts';
+import {DUST,HELD_NOTES,UNCHECKED_NOTES,noteCapped,planFeeOf,privateLimitLine,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type RollupPoolStatus,type ShieldPlan} from '../../src/shielded/pool.ts';
+import {bitcoinTarget,shieldedTargetOf} from '../../src/shielded/rails.ts';
+import type {NoteView} from '../../src/shielded/wallet.ts';
 import {decodeClaimToken} from '../../packages/protocol/src/rollup/bearer.ts';
 import {CARRIER_FREE_SATS,acceptsDepositFee,type DepositFeeSchedule} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import type {EpochHistoryEntry} from '../../packages/protocol/src/rollup/epoch-account.ts';
+import {arkTarget,btcTarget,invoiceTarget} from '@arkade-os/sdk';
 import type {Market} from '@arkade-os/swap';
 import {UNVERIFIED,formatAssetAmount} from './wallet-assets.ts';
 
@@ -27,6 +30,8 @@ export function arkAssetHoldings(coins:readonly ArkCoin[],payout:(coin:ArkCoin)=
  }
  return [...rows.values()];
 }
+
+export const shieldCoinKey=(coins:readonly Pick<ArkCoin,'txid'|'vout'>[])=>coins.map(({txid,vout})=>`${txid}:${vout}`).sort().join(',');
 
 export const isInvoice=(raw:string)=>/^(lightning:)?ln(bc|tb|bcrt)/i.test(raw.trim());
 /** An invoice that pins its amount refuses a second one, even an equal one; the amount sits before bech32's last `1`. */
@@ -78,10 +83,30 @@ export const routeCopy=(railId:string)=>railId==='shielded'?{title:'Private paym
 
 const grouped=(n:number|bigint)=>n.toLocaleString('en-US');
 export const satsText=(n:number|bigint)=>`${grouped(n)} ${Number(n)===1?'sat':'sats'}`;
-/** `notes` counts the spendable ones. topThree caps a payment at three; notes in flight or awaiting recovery are another gap, which the line does not explain and merging does not close. */
-export const noteCapped=(max:bigint,balance:bigint,notes:number)=>max>0n&&max<balance&&notes>3;
-export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>capped?`You can send up to ${formatAssetAmount(max,decimals)} ${unit} privately in one payment.`:`Up to ${formatAssetAmount(max,decimals)} ${unit} available privately.`;
-export const COMBINE_LINE='Your balance is held in separate notes, and one private payment can use three of them. To send more at once, merge the smallest notes, two at a time.';
+export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>privateLimitLine(`${formatAssetAmount(max,decimals)} ${unit}`,capped);
+export const COMBINE_LINE='One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.';
+export type SendKind='private'|'invoice'|'swap'|'bitcoin'|'arkade'|'other';
+/** In the router's order: a shielded leg pays privately before an Arkade leg, an invoice or a Bitcoin address, and a swap pays a Taproot one. */
+export const sendKind=(raw:string,asset=false):SendKind=>{
+ const to=raw.trim();
+ return !to||shieldedTargetOf(to)!==undefined?'private':arkTarget(to)?'arkade':asset?'other':invoiceTarget(to)?'invoice':bitcoinTarget(to)?'swap':btcTarget(to)?'bitcoin':'other';
+};
+const BITCOIN_NOTE='A Bitcoin payment leaves the pool from one note, fee included.';
+const ONE_NOTE={invoice:'Lightning pays from one note, fee included.',swap:BITCOIN_NOTE,bitcoin:BITCOIN_NOTE,arkade:'An Arkade payment leaves the pool from one note.'};
+/** The Send form's limit line for one destination class, whether Review may ask for a quote, and whether Merge would make room. */
+export function sendLimitFor({kind,amount,free,all,unchecked,privateBrowser,lightning,unit,decimals=0}:{kind:SendKind;amount?:bigint;free:NoteView;all:NoteView;unchecked:boolean;privateBrowser:boolean;lightning:boolean;unit:string;decimals?:number}){
+ if(privateBrowser&&(kind==='bitcoin'||kind==='swap'&&!lightning))return {line:lightning?'Private networking carries Bitcoin payments only to Taproot addresses, which start with tb1p.':'Private networking does not carry Bitcoin payments yet.',reviewable:false,combine:false};
+ if(kind==='invoice'&&!lightning)return {line:'This server does not carry Lightning payments over private networking yet.',reviewable:false,combine:false};
+ // Every Lightning rail and every swap is pool-funded; only these two can fall back to unshielded coins.
+ const coins=kind==='bitcoin'||kind==='arkade';
+ if(unchecked)return {line:UNCHECKED_NOTES,reviewable:coins,combine:false};
+ const one=kind==='private'||kind==='other'?undefined:kind,capped=noteCapped(free.topThree,free.total,free.count);
+ const line=one?`${ONE_NOTE[one]} Your largest note holds ${formatAssetAmount(free.largest,decimals)} ${one==='arkade'?unit:'sats'}.`:sendLimitLine(free.topThree,unit,capped,decimals);
+ if(amount===undefined)return {line,reviewable:true,combine:!one&&capped};
+ if(kind==='other'||amount<=(one?free.largest:free.topThree))return {line,reviewable:true,combine:false};
+ if(amount<=(one?all.largest:all.topThree))return {line:HELD_NOTES,reviewable:coins,combine:false};
+ return {line,reviewable:coins,combine:amount<=free.total};
+}
 const charges=(fee:DepositFeeSchedule|undefined):fee is DepositFeeSchedule=>!!(fee&&(fee.fixedSats||fee.bps));
 const feeTerms=({fixedSats,bps}:DepositFeeSchedule)=>{
  const fixed=satsText(fixedSats),share=`${bps/100}% of each deposit`;
@@ -89,6 +114,8 @@ const feeTerms=({fixedSats,bps}:DepositFeeSchedule)=>{
 };
 const feeCharged=(fee:DepositFeeSchedule)=>fee.bps?`a deposit fee of ${feeTerms(fee)}`:`a ${grouped(fee.fixedSats)}-sat deposit fee`;
 export const depositFeeLine=(fee:DepositFeeSchedule|undefined)=>charges(fee)?`This pool charges ${feeCharged(fee)}.`:'';
+export const depositFeeAcceptedLine=(shown:DepositFeeSchedule,paused:DepositFeeSchedule)=>
+ `You accepted ${feeCharged(shown)}. The pool has since ${acceptsDepositFee(shown,paused)?'raised':'changed'} it.`;
 export const depositFeeAmountLine=(feeSats:bigint,sats:number)=>feeSats?`Your next deposit of ${grouped(sats)} sats pays a ${grouped(feeSats)}-sat fee, so ${grouped(BigInt(sats)-feeSats)} sats reach the pool.`:'';
 export const depositFeeBanner=(advertised:DepositFeeSchedule,accepted:DepositFeeSchedule|undefined)=>!charges(advertised)?'':
  `${charges(accepted)?`This pool ${acceptsDepositFee(accepted,advertised)?'raised':'changed'} its deposit fee to ${feeTerms(advertised)}`:`This pool now charges ${feeCharged(advertised)}`}. Nothing new moves into the pool until you accept it.`;

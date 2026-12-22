@@ -23,6 +23,10 @@ export function recentPoolStatus(status:RollupPoolStatus,origin:string,networkPr
  const age=Date.now()-read.at;
  return age>=0&&age<15_000;
 }
+export const HELD_NOTES='Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.';
+export const UNCHECKED_NOTES='Payments from the pool wait until it has checked this wallet\'s notes.';
+export const noteCapped=(max:bigint,balance:bigint,notes:number)=>max>0n&&max<balance&&notes>3;
+export const privateLimitLine=(limit:string,capped:boolean)=>capped?`You can send up to ${limit} privately in one payment.`:`Up to ${limit} available privately.`;
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const READ_TIMEOUT_MS=60_000,WRITE_BODY_TIMEOUT_MS=15_000;
 /** A write's answer body, read within 15 s of its headers. A body still arriving then is cancelled through its own reader (json() would lock the stream against cancel) and throws, as an unreadable body does. */
@@ -161,8 +165,9 @@ export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Pr
  }
 }
 
-export interface ArkCoin {txid:string;vout:number;value:number;expiresAt?:number;assets?:{assetId:string;amount:bigint}[]}
+export interface ArkCoin {txid:string;vout:number;value:number;expiresAt?:number;swept?:boolean;assets?:{assetId:string;amount:bigint}[]}
 export type ShieldPlan={kind:'btc';coins:ArkCoin[];amount:number}|{kind:'asset';coin:ArkCoin;assetId:string;units:bigint};
+export type ShieldPlanSkipReason='near-expiry'|'below-minimum'|'unlisted-asset'|'mixed-assets';
 export const depositFeeFor=(status:RollupPoolStatus|undefined)=>parseDepositFee(status?.pool?.depositFee);
 /** Exact only for a plan shieldPlan returned: several payouts unreduced read 0, though the coin merging them would pay. */
 export const planFeeOf=(plan:ShieldPlan,fee:DepositFeeSchedule|undefined,exempt?:(coin:ArkCoin)=>boolean)=>{
@@ -176,7 +181,7 @@ export const shieldableWithFee=(plan:ShieldPlan,fee:DepositFeeSchedule|undefined
  return carrier<=free||carrier-owed>=free;
 };
 /** What auto-shield moves next: every plain coin as one deposit, else one coin of a listed asset. The pool refuses coins near expiry, and a deposit the fee would eat is left out. While a fee charges, pool payouts (`exempt`) go one at a time: a merged coin is a plain send and would pay. Past `maxCoins` plain coins, the soonest to expire go first, or the largest when only they cover the fee. When no merged group nets past the fee, the largest payout goes alone. */
-export function shieldPlan(coins:readonly ArkCoin[],listed:ReadonlySet<string>,now:number,floorMs:number,fee:{schedule?:DepositFeeSchedule;exempt?:(coin:ArkCoin)=>boolean}={},maxCoins=Infinity):ShieldPlan|undefined {
+export function shieldPlan(coins:readonly ArkCoin[],listed:ReadonlySet<string>,now:number,floorMs:number,fee:{schedule?:DepositFeeSchedule;exempt?:(coin:ArkCoin)=>boolean}={},maxCoins=Infinity,skipped?:(reason:ShieldPlanSkipReason)=>void):ShieldPlan|undefined {
  const {schedule,exempt}=fee,usable=coins.filter(c=>c.expiresAt===undefined||c.expiresAt-now>floorMs),plain=usable.filter(c=>!c.assets?.length);
  const expiry=(c:ArkCoin)=>c.expiresAt??Number.MAX_SAFE_INTEGER,largest=(group:ArkCoin[])=>group.reduce((a,b)=>b.value>a.value?b:a),payouts=exempt?plain.filter(exempt):[];
  const groups=[...(plain.length>maxCoins?[[...plain].sort((a,b)=>expiry(a)-expiry(b)),[...plain].sort((a,b)=>b.value-a.value)].map(group=>group.slice(0,maxCoins)):[plain]),...(payouts.length?[[largest(payouts)]]:[])];
@@ -185,5 +190,13 @@ export function shieldPlan(coins:readonly ArkCoin[],listed:ReadonlySet<string>,n
   const btc:ShieldPlan={kind:'btc',coins:picked,amount:picked.reduce((sum,c)=>sum+c.value,0)};
   if(shieldableWithFee(btc,schedule,exempt))return btc;
  }
- return usable.filter(c=>c.assets?.length===1&&listed.has(c.assets[0]!.assetId)).map((coin):ShieldPlan=>({kind:'asset',coin,assetId:coin.assets![0]!.assetId,units:coin.assets![0]!.amount})).find(plan=>shieldableWithFee(plan,schedule,exempt));
+ const singleAssets=usable.filter(c=>c.assets?.length===1),listedAssets=singleAssets.filter(c=>listed.has(c.assets![0]!.assetId));
+ const plan=listedAssets.map((coin):ShieldPlan=>({kind:'asset',coin,assetId:coin.assets![0]!.assetId,units:coin.assets![0]!.amount})).find(plan=>shieldableWithFee(plan,schedule,exempt));
+ if(!plan&&skipped){
+  if(!usable.length&&coins.length)skipped('near-expiry');
+  else if(plain.length||listedAssets.length)skipped('below-minimum');
+  else if(singleAssets.length)skipped('unlisted-asset');
+  else if(usable.length)skipped('mixed-assets');
+ }
+ return plan;
 }

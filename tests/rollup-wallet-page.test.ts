@@ -4,19 +4,23 @@ import {test} from 'node:test';
 import {Transaction} from '@arkade-os/sdk';
 import {AmbiguousDestination,UnsupportedRoute,btcOn,type Market} from '@arkade-os/swap';
 import {marketOf,resolveRoute} from '@arkade-os/swap/advanced';
-import {base64,hex} from '@scure/base';
+import {base64,bech32,hex} from '@scure/base';
 import {rollupWitness} from '../src/rollup/covenant.ts';
 import {batchWitnessOutput,witnessOutput} from './fixtures/batch-witness.ts';
-import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,historyFeeLookup,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue} from '../app/src/rollup-client.ts';
-import {batchStatements,bornAtFor,checkSigningRequest,depositFeeFor,pickNote,planFeeOf,poolApiOf,rollupApi,shieldableWithFee,shieldPlan,waitForSpend,type ArkCoin,type ShieldPlan,type SpendStatus} from '../src/shielded/pool.ts';
+import {deferred} from './fixtures/deferred.ts';
+import {COMBINE_LINE,INVOICES_OFF,NO_SWAP_LINE,PAUSED_ERROR,PAUSED_LINE,arkAssetHoldings,claimTokenError,claimUrl,depositFeeAmountLine,depositFeeBanner,depositFeeLine,depositFeeOutsideLine,historyFeeLookup,holdingsText,invoiceBounds,invoiceCarriesAmount,invoiceFeeClause,invoiceInRange,invoiceLimitsLine,invoiceQr,isInvoice,lightningAddressQr,lightningMinimumLine,lightningShieldFeeOf,listedAssetLine,listingBlocked,noSwapErrorText,noteCapped,openPaymentRequest,pausedErrorText,payTarget,routeCopy,satsText,sendLimitFor,sendLimitLine,sheetLine,shieldFeeOf,shieldFeeOfTx,shortValue,type SendKind} from '../app/src/rollup-client.ts';
+import {HELD_NOTES,UNCHECKED_NOTES,batchStatements,bornAtFor,checkSigningRequest,depositFeeFor,pickNote,planFeeOf,poolApiOf,rollupApi,shieldableWithFee,shieldPlan,waitForSpend,type ArkCoin,type ShieldPlan,type SpendStatus} from '../src/shielded/pool.ts';
 import type {OwnedNote} from '../packages/protocol/src/rollup/account.ts';
 import type {EpochHistoryEntry,EpochOwnedNote} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {Soundbar,soundbarItem} from '../app/src/wallet-soundbar.tsx';
+import {WalletExpiryNotice,WalletExpiryReceive} from '../app/src/wallet-expiry.tsx';
+import {SendLimit,invoiceSats} from '../app/src/SendLimit.tsx';
+import {readPrivateReceiveNotice,updateReceiveError,visibleReceiveError,type ReceiveError} from '../app/src/receive-diagnostics.ts';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {SHIELD_FLOOR_MS,shieldTitle} from '../src/shielded/wallet.ts';
+import {SHIELD_FLOOR_MS,ShieldedWallet,coinExpiry,shieldTitle} from '../src/shielded/wallet.ts';
 
 const note=(amount:bigint,nullifier:bigint):OwnedNote=>({amount,asset:0n,rho:1n,index:0,nullifier});
 const tx=(inputs:{txid:string;index:number;script:Uint8Array}[])=>{
@@ -186,6 +190,13 @@ test('an invoice takes a typed amount only when it pins none, and Lightning addr
  assert.deepEqual(['alice@pay.example','LNURL1DP68GURN8GHJ7',open].map(isInvoice),[false,false,true]);
 });
 
+test('the send limit checks an invoice at its own amount, an amountless one at the typed amount, and an undecodable one at none',()=>{
+ const hash=bech32.toWords(new Uint8Array(32).fill(1)),words=[...Array(7).fill(0),1,hash.length>>5,hash.length&31,...hash,...Array(104).fill(0)];
+ const pinned=bech32.encode('lntbs21u',words,false),open=bech32.encode('lntbs',words,false),broken=pinned.slice(0,-1)+(pinned.endsWith('q')?'p':'q');
+ assert.deepEqual([pinned,`lightning:${pinned}`,`bitcoin:?lightning=${pinned}`,pinned.toUpperCase(),`LIGHTNING:${pinned.toUpperCase()}`].map(raw=>invoiceSats(raw,5n)),[2100n,2100n,2100n,2100n,2100n],'a scanned code is often upper case');
+ assert.deepEqual([invoiceSats(open,5n),invoiceSats(open),invoiceSats(broken,5n)],[5n,undefined,undefined]);
+});
+
 test('the status sheet names the step in progress, then the outcome',()=>{
  const a={steps:['Pick notes','Prove the payment on this device','Submit to the pool'],current:1};
  assert.equal(sheetLine(a),'Step 2 of 3: Prove the payment on this device');
@@ -208,26 +219,273 @@ test('the send limit formats asset decimals',()=>{
  assert.equal(sendLimitLine(1_250_000n,'units',false),'Up to 1,250,000 units available privately.');
 });
 
-test('only a capped limit explains the notes and offers Merge two notes, in its own row, which merges the selected asset\'s two smallest notes through the progress sheet',()=>{
+test('the send limit names the route\'s own limit, blocks Review where only pool notes can pay, and offers Merge only where merging two notes makes room',()=>{
+ const free={count:4,largest:400n,topThree:900n,total:1000n},held={count:5,largest:500n,topThree:1200n,total:1500n},few={count:2,largest:300n,topThree:500n,total:500n};
+ const limit=(kind:SendKind,amount?:bigint,o:Partial<Parameters<typeof sendLimitFor>[0]>={})=>{const {line,reviewable,combine}=sendLimitFor({kind,amount,free,all:free,unchecked:false,privateBrowser:false,lightning:true,unit:'sats',...o});return [line,reviewable,combine];};
+ const capped='You can send up to 900 sats privately in one payment.',lightning='Lightning pays from one note, fee included. Your largest note holds 400 sats.',upTo='Up to 500 sats available privately.',off='This server does not carry Lightning payments over private networking yet.';
+ assert.deepEqual([undefined,900n,901n,1000n,1001n].map(amount=>limit('private',amount)),[[capped,true,true],[capped,true,false],[capped,false,true],[capped,false,true],[capped,false,false]]);
+ assert.deepEqual([901n,1200n,1201n].map(amount=>limit('private',amount,{all:held})),[[HELD_NOTES,false,false],[HELD_NOTES,false,false],[capped,false,false]]);
+ assert.deepEqual([undefined,501n].map(amount=>limit('private',amount,{free:few,all:few})),[[upTo,true,false],[upTo,false,false]]);
+ assert.deepEqual([undefined,400n,401n,1000n,1001n].map(amount=>limit('invoice',amount)),[[lightning,true,false],[lightning,true,false],[lightning,false,true],[lightning,false,true],[lightning,false,false]]);
+ assert.deepEqual([401n,500n,501n].map(amount=>limit('invoice',amount,{all:held})),[[HELD_NOTES,false,false],[HELD_NOTES,false,false],[lightning,false,true]]);
+ assert.deepEqual(limit('invoice',400n,{free:few,all:few}),['Lightning pays from one note, fee included. Your largest note holds 300 sats.',false,true],'two free notes are enough to merge');
+ assert.deepEqual((['bitcoin','arkade'] as const).map(kind=>limit(kind,401n)),[['A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 400 sats.',true,true],['An Arkade payment leaves the pool from one note. Your largest note holds 400 sats.',true,true]]);
+ const taprootOnly='Private networking carries Bitcoin payments only to Taproot addresses, which start with tb1p.',noBitcoin='Private networking does not carry Bitcoin payments yet.';
+ assert.deepEqual([limit('bitcoin',401n,{privateBrowser:true}),limit('bitcoin',401n,{privateBrowser:true,unchecked:true}),limit('bitcoin',401n,{privateBrowser:true,lightning:false}),limit('swap',400n,{privateBrowser:true,lightning:false})],[[taprootOnly,false,false],[taprootOnly,false,false],[noBitcoin,false,false],[noBitcoin,false,false]]);
+ const swap='A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 400 sats.';
+ for(const privateBrowser of [false,true])assert.deepEqual([undefined,400n,401n,1001n].map(amount=>limit('swap',amount,{privateBrowser})),[[swap,true,false],[swap,true,false],[swap,false,true],[swap,false,false]],'only a pool note pays a swap');
+ assert.deepEqual(limit('swap',401n,{all:held}),[HELD_NOTES,false,false]);
+ assert.deepEqual(limit('arkade',undefined,{unit:'USDT',decimals:2}),['An Arkade payment leaves the pool from one note. Your largest note holds 4 USDT.',true,false]);
+ assert.deepEqual([undefined,5000n].map(amount=>limit('other',amount)),[[capped,true,true],[capped,true,false]],'a Lightning address keeps today\'s line');
+ assert.deepEqual((['private','invoice','swap','other','bitcoin','arkade'] as const).map(kind=>limit(kind,100n,{unchecked:true})),[[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,true,false],[UNCHECKED_NOTES,true,false]]);
+ assert.deepEqual([limit('invoice',100n,{lightning:false}),limit('invoice',100n,{lightning:false,unchecked:true}),limit('other',5000n,{lightning:false})],[[off,false,false],[off,false,false],[capped,true,false]]);
+});
+
+test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Merge keeps the amount',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.match(wallet,/const sendCapped=noteCapped\(maxSend,assetId\?assetUnits\(assetId\):balance,/);
- assert.ok(wallet.includes("<p className=\"stock-muted\">{synced?sendAsset?.shielded===0n?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):sendLimitLine(maxSend,unit,sendCapped,decimals):'Syncing your wallet…'}</p>{synced&&sendCapped&&<><p className=\"stock-muted\">{COMBINE_LINE}</p><p><button type=\"button\" className=\"stock-ghost stock-mini\" disabled={walletBusy} onClick={()=>void run(()=>wallet!.merge(sendField,3),'Merging two notes')}>Merge two notes</button></p></>}"),'the button sits in its own row, not inside the sentence');
- assert.equal(COMBINE_LINE,'Your balance is held in separate notes, and one private payment can use three of them. To send more at once, merge the smallest notes, two at a time.');
- assert.equal(wallet.match(/Merge two notes/g)?.length,1,'no other path shows the button');
+ assert.ok(wallet.includes('sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;'));
+ assert.ok(wallet.includes('const sendTo=sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),sendClass=sendKind(sendTo,!!assetId);'));
+ assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass===\'invoice\'?invoiceSats(sendTo,sendSats):sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
+ assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, as the limit does');
+ assert.ok(wallet.includes('<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()} combineReason='));
+ assert.match(wallet,/run\(\(\)=>wallet!\.mergeLargest\(sendField,[^\n]+,'Merging two notes',undefined,\(\)=>false\)/);
+ assert.match(wallet,/<button className="stock-primary" disabled=\{reviewDisabled\|\|sendLimit\?\.reviewable===false\}/,'Review');
+ assert.match(wallet,/<button type="button" className="stock-ghost" disabled=\{[^}]*\|\|sendLimit\?\.reviewable===false\|\|[^}]*\}[^\n]*>Send as a link/,'Send as a link');
+ assert.doesNotMatch(wallet,/\.merge\(|sendCapped/);
+ assert.equal(COMBINE_LINE,'One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.');
+ assert.equal(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine:true},onCombine:()=>{}})),`<p class="stock-muted">Up to 5 sats available privately.</p><p class="stock-muted">${COMBINE_LINE}</p><p><button type="button" class="stock-ghost stock-mini">Merge two notes</button></p>`);
+ assert.match(renderToStaticMarkup(createElement(SendLimit,{limit:{line:'x',combine:true},busy:true,onCombine:()=>{}})),/<button type="button" class="stock-ghost stock-mini" disabled="">Merge two notes<\/button>/);
+});
+
+test('the Merge answer appears after its button and disappears when the limit hides the button',()=>{
+ const render=(combine:boolean)=>renderToStaticMarkup(createElement(SendLimit,{limit:{line:'Up to 5 sats available privately.',combine},onCombine:()=>{},combineReason:'too-few-notes'}));
+ assert.match(render(true),/>Merge two notes<\/button><\/p><p class="stock-blocked" role="status">There aren&#x27;t two free notes to merge right now\.<\/p>/);
+ assert.doesNotMatch(render(false),/Merge two notes|free notes to merge/);
+ const wallet=walletPage();
+ assert.match(wallet,/<SendLimit [^\n]*combineReason=\{combineNote\?\.asset===sendField\?combineNote\.reason:undefined\}/);
+ assert.doesNotMatch(wallet,/<WalletActionAnswer action="combine"/);
+});
+
+test('Merge clears its answer on another press or when the button disappears',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/const combineVisible=sendVisible&&sendLimit\?\.combine===true&&!shownReview&&!shownLink&&!sent\?\.result;/);
+ assert.match(wallet,/useEffect\(\(\)=>\{if\(!combineVisible&&combineNote\)setCombineNote\(undefined\);\},\[combineVisible,combineNote\]\);/);
+ assert.match(wallet,/const combineNotes=\(\)=>\{\s*setCombineNote\(undefined\);[\s\S]*?wallet!\.mergeLargest\(sendField,reason=>\{if\(current\(\)\)setCombineNote\(\{asset:sendField,reason\}\);\}\)/);
+});
+
+test('every wallet change updates the page\'s quote funds, so the unchecked-to-checked flip reaches the quote fingerprint',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('unwatch.push(created.onShieldedChange(()=>{if(current()){funds.update();setTick(t=>t+1);}}));'));
 });
 
 test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.equal(wallet.match(/renewPageCoins\(/g)?.length,1,'one renewal call site');
- assert.match(wallet,/renewPageCoins\((\w+)=>wallet\.renew\(\1\),sheetOwner\)/,'the callback renewPageCoins gives is the one wallet.renew receives');
+ assert.match(wallet,/renewPageCoins\((\w+)=>wallet\.renew\(\1,[^\n]+\),sheetOwner\)/,'the callback renewPageCoins gives is the one wallet.renew receives');
+});
+
+test('Renew uses the engine reason and shows it beside the action in the view that started it',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/const renew=async\(place:'home'\|'receive'\)/);
+ assert.match(wallet,/quotes\.clear\(\);setRenewNote\(undefined\);/);
+ assert.match(wallet,/wallet\.renew\(started,reason=>\{if\(current\(\)\)setRenewNote\(\{place,reason\}\);\}\)/);
+ for(const place of ['home','receive'])assert.match(wallet,new RegExp(`renewNote\\?\\.place==='${place}'&&<WalletActionAnswer action="renew" reason=\\{renewNote\\.reason\\}`));
+});
+
+test('Shield again clears its answer on the next press before saving the pressed coins',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/setShieldNote\(undefined\);const current=sheetOwner\.session\(\),key=shieldCoinKey\(coins\);\s+void run\(\(\)=>wallet!\.shield\(coins,reason=>\{if\(current\(\)\)setShieldNote\(\{key,place,reason\}\);\}\)/);
+ for(const [coins,place] of [['paidOut',"'btc'"],['a.coins','a.assetId']])assert.ok(wallet.includes(`shieldAgain(${coins},${place})`));
 });
 
 const walletPage=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
 
+test('a Shield again answer matches the same outpoints in any order and leaves a changed row',async()=>{
+ const {shieldCoinKey}=await import('../app/src/rollup-client.ts');
+ const a={txid:'a1'.repeat(32),vout:1},b={txid:'b2'.repeat(32),vout:0};
+ const key=shieldCoinKey([a,b]);
+ assert.equal(key,shieldCoinKey([{...b},{...a}]));
+ assert.notEqual(key,shieldCoinKey([a]));
+ assert.notEqual(key,shieldCoinKey([a,{...b,vout:1}]));
+ const wallet=walletPage();
+ for(const [coins,place] of [['paidOut',"'btc'"],['a.coins','a.assetId']])assert.ok(wallet.includes(`shieldNote?.place===${place}&&shieldNote.key===shieldCoinKey(${coins})&&<WalletActionAnswer action="shield"`));
+});
+
 test('ReceivePortal gets the description decided by the wallet invoice description rule',()=>{
  const wallet=walletPage();
- assert.ok(/const receiveDescription=[^\r\n]*:!showReceiveDescription\(receivePayload,shownInvoice\?\.outcome\)\?undefined:/.test(wallet),'the helper controls receiveDescription');
+ assert.ok(/const receiveDescription=[^\r\n]*:!receiveStatus\.showDescription\|\|!showReceiveDescription\(receivePayload,shownInvoice\?\.outcome\)\?undefined:/.test(wallet),'both the code status and invoice outcome control receiveDescription');
  assert.ok(/<ReceivePortal\b[^\r\n]*\bdescription=\{receiveDescription\}/.test(wallet),'ReceivePortal receives the computed description');
+});
+
+for(const [writer,line] of [
+ ['receiver failure', "if(methodsFailure(error))setTick(t=>t+1);else setReceiveError(source,noSwapErrorText(error)??errorText(error));"],
+ ['hidden watchdog', 'if(document.hidden){setReceiverError(`${message} Return to Shielded and restart private receive.`);return;}'],
+ ['manual watchdog restart', 'if(!storage||!claimPrivateReceiveRestart(storage)){setReceiverError(`${message} Use Restart private receive.`);return;}'],
+ ['automatic watchdog restart', 'setReceiverError(`${message} Restarting private receive automatically once.`);'],
+ ['deferred watchdog restart', "setUnifiedStage('Private receive stalled');\n      setReceiverError(`${message} Use Restart private receive.`);"],
+ ['activation retry', 'setReceiverError(`${errorText(error)} Retrying privately…`);'],
+] as const){
+ test(`the ${writer} writes the receiver error`,()=>{
+  assert.ok(walletPage().includes(line),line);
+ });
+}
+
+for(const [clear,pattern] of [
+ ['manual retry', /lnBusyRef\.current=true;setLnBusy\(true\);setReceiverError\(''\);/],
+ ['stalled restart', /if\(unifiedStalledRef\.current\)\{[^\r\n]*setReceiverError\(''\);setUnifiedStage\('Restarting private receive'\);reload\(\);/],
+] as const){
+ test(`the ${clear} clears the receiver error`,()=>{
+  assert.ok(pattern.test(walletPage()),String(pattern));
+ });
+}
+
+test('Lightning startup failure disarms both watchdogs and the queued restart',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/const reportLightningStartError=\(error:unknown\)=>\{\s*if\(session\.active\(\)&&!restoring\.current&&mounted\.current\)\{\s*lightningStartupFailed=true;stopReceiveRestarts\(\);setLightningStartError\(errorText\(error\)\);/,'an active terminal failure stops the restart machinery before recording the error');
+ assert.match(wallet,/const stopReceiveRestarts=\(\)=>\{\s*stopReceiveWatchdogs\(\);if\(autoRestartTimer!==undefined\)clearTimeout\(autoRestartTimer\);autoRestartTimer=undefined;/,'stopping restarts also cancels the queued reload');
+ assert.ok(wallet.includes('stopReceiveWatchdogs=()=>{startupWatchdog.stop();activationWatchdog.stop();};'),'both watchdogs disarm');
+ assert.ok(/handOver:[^\r\n]*,report:reportLightningStartError,/.test(wallet),'Lightning startup receives the startup callback');
+});
+
+test('Lightning startup failure removes only a contention notice',()=>{
+ assert.match(walletPage(),/setLightningStartError\(errorText\(error\)\);\s*setLightningNotice\(current=>current\?\.busy\?undefined:current\);/,'an ordinary notice survives terminal startup failure');
+});
+
+test('a terminal startup failure supersedes the queued restart label',()=>{
+ assert.match(walletPage(),/:unifiedStage==='Restarting private receive'&&!receiveStatus\.showStartupFailure\?'Restarting private receive…':receiveStatus\.addressUnavailable\?'Unified address unavailable':/);
+});
+
+test('Lightning runtime reports write only the notice and retain whether the session is busy',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/const reportLightningNotice=\(error:unknown\)=>\{\s*if\(session\.active\(\)&&!restoring\.current&&mounted\.current\)\{\s*const notice=\{message:errorText\(error\),busy:error instanceof LightningSessionBusy\};\s*if\(notice\.busy&&lightningStartupFailed\)return;\s*setLightningNotice\(current=>notice\.busy&&current&&!current\.busy\?current:notice\);/,'contention retains an ordinary notice and is dropped after terminal startup failure');
+ assert.ok(/createPrivateLightning\(\{[^\r\n]*,onError:reportLightningNotice,/.test(wallet),'the Lightning service receives the runtime callback');
+});
+
+test('publishing a receiver leaves maintenance and state-read errors intact',()=>{
+ const wallet=walletPage(),showReceiver=wallet.split('\n').find(line=>line.includes('const showReceiver='))??'';
+ assert.match(wallet,/const setReceiverError=\(message:string\)=>setReceiveError\('receiver',message\);/);
+ assert.match(showReceiver,/setUnifiedStage\('Unified address ready'\);setReceiverError\(''\);/);
+ assert.doesNotMatch(showReceiver,/setLightning(?:StartError|Notice)\(/);
+});
+
+test('a private receive state read reports its own error and clears it on success',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/readPrivateReceiveNotice\(service,\(\)=>!stop&&receiveCurrent\(service\),setPrivateNotice,message=>setReceiveError\('state',message\)\)/);
+});
+
+test('receiver maintenance reports and clears the operation that finished',()=>{
+ const wallet=walletPage();
+ assert.match(wallet,/service\.start\(\(error,source\)=>\{\s*if\(current\(\)&&receiveCurrent\(service\)\)/);
+ assert.match(wallet,/source=>\{if\(current\(\)&&receiveCurrent\(service\)\)setReceiveError\(source,''\);\}\);/);
+});
+
+test('a maintenance methods failure clears that operation before refreshing the private notice',()=>{
+ assert.match(walletPage(),/service\.start\(\(error,source\)=>\{\s*if\(current\(\)&&receiveCurrent\(service\)\)\{\s*if\(methodsFailure\(error\)\)setReceiveError\(source,''\);\s*lnFail\(error,source\);/);
+});
+
+test('the receiver alert uses the shared error selector',()=>{
+ assert.match(walletPage(),/const receiverError=visibleReceiveError\(receiveErrors\);/);
+});
+
+test('publication, listener registration, and private receive state settle independently',async()=>{
+ let errors:ReceiveError[]=[],notice='';
+ const report=(source:ReceiveError['source'],message:string)=>{errors=updateReceiveError(errors,source,message);};
+ const saved=deferred<string>(),registered=deferred<void>();
+ const state={on:false,pending:false,refused:true,withdrawing:false,listed:null};
+ const firstRead=deferred<typeof state>(),nextRead=deferred<typeof state>();
+ const read=(promise:Promise<typeof state>)=>readPrivateReceiveNotice({privateReceiveState:()=>promise},()=>true,message=>{notice=message;},message=>report('state',message));
+ const publication=saved.promise.then(()=>report('receiver',''));
+ const registration=registered.promise.then(()=>report('listener',''));
+ const first=read(firstRead.promise);
+ report('receiver','Waiting for the saved address');
+ report('listener','Listener could not start');
+ firstRead.reject(new Error('Private receive state is unavailable'));await first;
+ const recovery=read(nextRead.promise);
+ assert.equal(visibleReceiveError(errors),'Private receive state is unavailable');
+ saved.resolve('saved@example.com');await publication;
+ assert.deepEqual(errors.map(error=>error.source),['listener','state']);
+ nextRead.resolve(state);await recovery;
+ assert.match(notice,/did not keep the private receive address/);
+ assert.equal(visibleReceiveError(errors),'Listener could not start');
+ report('poll','Listener could not start');
+ registered.resolve();await registration;
+ assert.deepEqual(errors,[{source:'poll',message:'Listener could not start'}]);
+ report('poll','');
+ assert.equal(visibleReceiveError(errors),'');
+});
+
+for(const outcome of ['resolved','rejected'] as const){
+ test(`an obsolete ${outcome} private receive read leaves the current notice and error intact`,async()=>{
+  const state={on:false,pending:false,refused:true,withdrawing:false,listed:null};
+  const result=deferred<typeof state>(),notices:string[]=[],reports:string[]=[];
+  const reading=readPrivateReceiveNotice({privateReceiveState:()=>result.promise},()=>false,message=>notices.push(message),message=>reports.push(message));
+  if(outcome==='resolved')result.resolve(state);else result.reject(new Error('Private receive state is unavailable'));
+  await reading;
+  assert.deepEqual(notices,[]);
+  assert.deepEqual(reports,[]);
+ });
+}
+
+test('clearing an absent receive error preserves the current array',()=>{
+ const errors:ReceiveError[]=[{source:'listener',message:'Listener could not start'}];
+ assert.strictEqual(updateReceiveError(errors,'poll',''),errors);
+});
+
+test('starting a wallet session clears all three Lightning states',()=>{
+ const reset=walletPage().split('\n').find(line=>line.includes("unifiedAddressRef.current='';payoutWatchRevision.current=0;"))??'';
+ assert.ok(/setUnifiedAddress\(''\);setReceiveErrors\(\[\]\);setLightningStartError\(''\);setLightningNotice\(undefined\);/.test(reset),'the address and all three Lightning states reset together');
+});
+
+test('Receive gets the helper decisions for both code areas and all error controls',()=>{
+ const wallet=walletPage(),portal=/<ReceivePortal\b[\s\S]*?<\/ReceivePortal>/.exec(wallet)?.[0]??'';
+ assert.ok(wallet.includes('const receiveStatus=showReceiveStatus(receivePayload,{receiverError:!!receiverError,lightningStartError:!!lightningStartError,unifiedStalled,unifiedAddress:!!unifiedAddress,swaps:!!wallet?.swaps,startupError:!!startupError});'),'the helper receives the active payload, Receive errors, and wallet readiness');
+ assert.match(wallet,/const receiveAction=receiveBlocked\?undefined:receivePayload==='bitcoin'[^\n]+\n  :receivePayload==='bitcoin'[^\n]+\n  :receiveStatus\.showRestart\?/,'the helper controls the Restart action');
+ assert.ok(/:receivePayload==='invoice'\?receiveStatus\.invoiceStartupStatus\?\?/.test(wallet),'the helper controls the invoice startup line');
+ assert.ok(/:receiveStatus\.addressUnavailable\?'Unified address unavailable':/.test(wallet),'the helper controls the unavailable address line');
+ assert.ok(/\bloading=\{receiveLoading\}[^\r\n]*\baction=\{receiveAction\}/.test(portal),'ReceivePortal receives the computed loading line and action');
+ assert.ok(/\{receiveStatus\.showStartupFailure&&<section className="stock-warning" role="alert">/.test(portal),'the helper controls the startup failure alert');
+ assert.ok(portal.includes('{receiveStatus.showReceiverError&&<p className="stock-blocked" role="alert">{receiverError}</p>}'),'the helper controls the receiver alert');
+ assert.doesNotMatch(portal,/\blightningNotice\b/);
+});
+
+test('invoice updates replace the prior failure with the latest snapshot failure',()=>{
+ const update=walletPage().split('\n').find(line=>line.includes('parts.swaps.onUpdate'))??'';
+ assert.ok(update.includes('if(current()&&lnurlRef.current===parts.lnurl)setInvoice(i=>i?.id===swap.id?{...i,outcome,failure:swap.failure}:i);'),'a matching snapshot replaces failure even when it is absent');
+});
+
+test('Lightning runtime reports appear as a status on Home',()=>{
+ assert.ok(walletPage().includes("{(docked?!sheetOpen:tab==='home')&&lightningNotice&&<section className=\"stock-warning\" role=\"status\">"),'the notice is visible only on Home');
+});
+
+test('only an ordinary Lightning notice offers Reload',()=>{
+ assert.match(walletPage(),/\{!lightningNotice\.busy&&<button type="button" className="stock-ghost stock-mini" disabled=\{lightningReloadDisabled\(\)\} onClick=\{reloadLightning\}>Reload<\/button>\}/);
+});
+
+test('Lightning recovery actions share the reload guard on click and while displayed',()=>{
+ const wallet=walletPage();
+ assert.ok(wallet.includes('const lightningReloadDisabled=(target=wallet)=>busyRef.current||handleBusy.current||actions.current!.busy||invoiceBusyRef.current||lnBusyRef.current||target?.swaps?.recoveryRunning()===true;'),'reload reads live wallet, invoice, receiver and recovery work');
+ assert.match(wallet,/invoiceBusyRef\.current=true;setInvoiceBusy\(true\);[\s\S]*?finally\{if\(mounted\.current\)\{invoiceBusyRef\.current=false;setInvoiceBusy\(false\);\}\}/);
+ assert.match(wallet,/lnBusyRef\.current=true;setLnBusy\(true\);[\s\S]*?finally\{if\(mounted\.current&&lnurlRef\.current===service\)\{lnBusyRef\.current=false;setLnBusy\(false\);\}\}/);
+ assert.ok(wallet.includes('const reloadLightning=()=>{if(!lightningReloadDisabled())reload();};'),'a press rechecks the guard before reloading');
+ for(const button of ['Reload','Try again']){
+  assert.ok(wallet.includes(`disabled={lightningReloadDisabled()} onClick={reloadLightning}>${button}</button>`),`${button} uses the guarded reload and disables while busy`);
+ }
+});
+
+test('Restart private receive disables while a stalled restart would interrupt wallet work',()=>{
+ const action=walletPage().split('\n').find(line=>line.includes('receiveStatus.showRestart?'))??'';
+ assert.match(action,/disabled=\{[^}]*\|\|\(unifiedStalled&&lightningReloadDisabled\(\)\)\}/);
+});
+
+test('Restart private receive disables during a handle, including the in-place retry',()=>{
+ const wallet=walletPage(),action=wallet.split('\n').find(line=>line.includes('receiveStatus.showRestart?'))??'';
+ assert.match(action,/disabled=\{lnBusy\|\|walletBusy\|\|/);
+ assert.match(wallet,/const walletBusy=busy\|\|handleBusy\.current\|\|!!actions\.current\?\.busy;/);
+ assert.match(wallet,/const retryPrivateReceive=\(\):boolean=>\{\s*if\(busyRef\.current\|\|handleBusy\.current\|\|actions\.current!\.busy\)return false;/);
+});
+
+test('the queued receiver restart rechecks the stall and falls back while Lightning work is busy',()=>{
+ assert.match(walletPage(),/autoRestartTimer=setTimeout\(\(\)=>\{\s*autoRestartTimer=undefined;\s*if\(!stillCurrent\(\)\|\|!unifiedStalledRef\.current\)return;\s*if\(lightningReloadDisabled\(created\)\)\{deferRestart\(\);return;\}\s*restartWhenVisible\(\(\)=>document\.hidden,reload,deferRestart\);/,'the timer cannot reload an advanced or busy wallet');
 });
 
 test('claim retry focuses the claim card after showing progress',()=>{
@@ -257,10 +515,10 @@ test('private receive restart focuses the Receive code area on the in-place path
  assert.match(action,/onClick=\{\(\)=>\{if\(flushSync\(retryPrivateReceive\)\)focusReceiveCode\(\);\}\}>Restart private receive/);
  const retry=/const retryPrivateReceive=\(\):boolean=>\{([\s\S]*?)\n \};/.exec(page)?.[1];
  assert.equal(retry,`
-  if(actions.current!.busy)return false;
-  if(unifiedStalledRef.current){void retryUnified();return false;}
+  if(busyRef.current||handleBusy.current||actions.current!.busy)return false;
+  if(unifiedStalledRef.current){if(!lightningReloadDisabled())void retryUnified();return false;}
   if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
-  if((startupError||lnError)&&!busy&&!handleBusy.current)reload();
+  if(startupError||receiverError)reloadLightning();
   return false;`);
 });
 
@@ -268,12 +526,13 @@ for(const [notice,handler] of [
  ['release note',/event=>dismissSection\(event\.currentTarget,\(\)=>setReleaseNote\(''\)\)/],
  ['release error',/event=>dismissSection\(event\.currentTarget,\(\)=>setReleaseError\(''\)\)/],
  ['empty passkey note',/event=>dismissSection\(event\.currentTarget,\(\)=>\{try\{storage\.setItem\(EMPTY_RESTORE_DISMISSED,'1'\);\}catch\{\}setEmptyDismissed\(true\);\}\)/],
- ['renew note',/event=>dismissSection\(event\.currentTarget,\(\)=>setRenewNote\(false\)\)/],
+ ['renew note',/event=>dismissSection\(event\.currentTarget,\(\)=>setRenewNote\(undefined\)\)/],
+ ['Lightning notice',/event=>dismissSection\(event\.currentTarget,\(\)=>setLightningNotice\(undefined\)\)/],
  ['claim card',/event=>dismissSection\(event\.currentTarget,leaveClaim\)/],
 ] as const){
  test(`dismissing the ${notice} moves focus past the dismissed section`,()=>{
   const page=walletPage();
-  assert.match(page,new RegExp(`onClick=\\{${handler.source}\\}>Dismiss`));
+  assert.match(page,new RegExp(notice==='renew note'?`onDismiss=\\{${handler.source}\\}/>`:`onClick=\\{${handler.source}\\}>Dismiss`));
   assert.match(page,/const dismissSection=[\s\S]*?const next=[\s\S]*?DOCUMENT_POSITION_FOLLOWING[\s\S]*?!section\.contains\(target\)[\s\S]*?!target\.matches\(':disabled,\[tabindex\^="-"\],\[aria-disabled="true"\]'\)[\s\S]*?flushSync\(dismiss\);\s*if\(next\?\.isConnected\)\{next\.focus\(\);return;\}\s*const main=page\?\.querySelector\('main'\);\s*if\(main\)\{main\.tabIndex=-1;main\.focus\(\);\}/);
  });
 }
@@ -383,8 +642,10 @@ test('details arriving clear the typed digits before a waiting link replays, so 
 test('while a payment link waits, neither a quote nor a claim link can start',()=>{
  const wallet=walletPage(),form=/<form className="stock-send"[\s\S]*?<\/form>/.exec(wallet)?.[0]??'';
  assert.ok(wallet.includes('sendBlocked=!!pendingLink||(!!assetId&&(!sendAsset||units===undefined))'));
- assert.match(wallet,/if\(!wallet\|\|tab!=='send'[^\n]*\|\|sendBlocked\|\|!!recipientError\|\|/);
- assert.match(form,/<button className="stock-primary" disabled=\{[^}]*\|\|sendBlocked\|\|!!recipientError\|\|!!carrierError\}/);
+ assert.match(wallet,/const quoteBlocked=\(working:boolean\)=>!wallet\|\|tab!=='send'[^\n]*\|\|sendBlocked\|\|!!recipientError\|\|!!carrierError\|\|/);
+ assert.match(wallet,/if\(!wallet\|\|quoteBlocked\(busyRef\.current\)\|\|funds\?\.wallet!==wallet\)return;/);
+ assert.match(wallet,/const reviewDisabled=quoteBlocked\(/);
+ assert.match(form,/<button className="stock-primary" disabled=\{reviewDisabled\|\|sendLimit\?\.reviewable===false\}/);
  assert.match(form,/<button type="button" className="stock-ghost" disabled=\{[^}]*\|\|!amount\|\|sendBlocked\} onClick=\{\(\)=>setLinkReview\(linkNow&&\{\.\.\.linkNow,at:performance\.now\(\)\}\)\}>Send as a link/);
 });
 
@@ -460,9 +721,9 @@ test('amber mirrors the failed bar\'s rules, each right after its sibling',()=>{
 });
 
 test('the run hands the bar failedSend\'s own verdict',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('}catch(error){owner.fail(error,outcomeUnknown(error,!!handle));failed?.(error);return false;}'));
- assert.ok(wallet.includes('let owner=sheetOwner.begin(title),handle:PaymentHandle|undefined;'),'the handle outlives the try, so the catch knows whether the payment exists');
+ const page=readFileSync(new URL('../app/src/shielded-page.ts',import.meta.url),'utf8');
+ assert.match(page,/catch\(error\)\{\s+if\(live\(\)\)\{\s+\(owner\?\?sheet\.begin\(title\)\)\.fail\(error,outcomeUnknown\(error,!!handle\)\);\s+options\.failed\?\.\(error\);/);
+ assert.match(page,/let handle:PaymentHandle\|undefined[^;]*;\s+try\{\s+handle=await start\(\);/,'the catch knows whether the payment exists');
 });
 
 test('a scanned or pasted payment code becomes a destination, and a payment link\'s amount comes with it',()=>{
@@ -864,20 +1125,182 @@ test('Receive says what failed in its own words, keeps the raw text under Detail
  assert.ok(wallet.includes("{funding:'Paid. Receiving the sats…',funded:'Paid. Receiving the sats…',claimed:'Received.',lapsed:'It expired unpaid.'}"),'a payout below the minimum, or one while shielding is paused, does not move in');
 });
 
-test('expiring sats say when, from the shielding floor itself, and offer renewing only where it can run',()=>{
+test('Home and Arkade Receive share the wallet coin expiry read and the existing Renew handler',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.equal(SHIELD_FLOOR_MS/3_600_000,25);
- assert.ok(wallet.includes("{expiring>0&&` ${sats(expiring)} sats expire within ${SHIELD_FLOOR_MS/3_600_000} hours, so they can’t move into your private balance.${batchStreams?' Renew them before they expire.':''}`}"));
- assert.ok(wallet.includes(':<><p className="stock-muted">Renewing expiring sats needs private networking off.</p><details className="stock-more"><summary>How to turn it off</summary><p className="stock-muted">To renew them, turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address. The wallet&apos;s requests then go direct, so the services it uses see this browser&apos;s address.</p></details></>)}'));
+ assert.match(wallet,/expiry=wallet\?\.coinExpiry\(coins,expiryNow\)/);
+ assert.match(wallet,/ready&&\(docked\?!sheetOpen:tab==='home'\)&&<WalletExpiryNotice expiry=\{expiry\} now=\{expiryNow\} \{\.\.\.expiryAction\} masked=\{balanceHidden\}\/>/);
+ assert.match(wallet,/!receiveBlocked&&receiveMode==='arkade'&&<WalletExpiryReceive expiry=\{expiry\} \{\.\.\.expiryAction\} onRenew=\{\(\)=>void renew\('receive'\)\} fundingFee=\{fundingFee\}\/>/);
+ assert.match(wallet,/expiryAction=\{batchStreams,renewDisabled:busy\|\|restoring.current\|\|!wallet,onRenew:\(\)=>void renew\('home'\)\}/);
+});
+
+test('Arkade Receive keeps its payout and deposit fee explanations',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('<p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p>')&&wallet.includes('<p className="stock-muted">These units are outside your private balance until you move them back.{payoutFee}</p>'));
  assert.ok(wallet.includes('` A single payout moves back into the pool without the deposit fee, and two or more together would pay it, so Shield again moves one payout at a time.${feePaused?\' Accept the new fee above to move payouts back.\':\'\'}`'),'kept: a refused exemption makes even one payout pay the fee');
 });
 
-test('accepting the fee says shielding is no longer paused, and a refusal keeps its raw text under Details apart from the unsaved-session line',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('{feeConfirmed&&!feePaused&&<section className="stock-message" role="status" tabIndex={-1} ref={viewActive&&!suspended?focusOnMount:undefined}>New fee accepted. Shielding is no longer paused.</section>}'),'it prints only once nothing is paused');
- assert.ok(wallet.includes("  setFeeNotice('');setFeeError('');setFeeConfirmed(false);\n  const settle=(held:boolean,notice='',failed='')=>{if(mounted.current&&!restoring.current){setFeeConfirmed(held);setFeeNotice(notice);setFeeError(failed);}};\n  void target.acceptDepositFee(shown).then(()=>settle(true),error=>{if(acceptsDepositFee(shown,target.acceptedDepositFee))settle(true,'Accepted for this session, but it couldn’t be saved.');else settle(false,'',errorText(error));});"),'its own state, so the unsaved-session line is never reworded as a refusal; a later pause clears it');
- assert.ok(wallet.includes("{wallet&&feePaused&&<section className=\"stock-warning\" role=\"alert\"><strong>{PAUSED_TITLE}</strong><span>{depositFeeBanner(feePaused,wallet.acceptedDepositFee)}</span><p><button type=\"button\" className=\"stock-ghost stock-mini\" onClick={()=>acceptFee(wallet,feePaused)}>{ACCEPT_FEE}</button></p></section>}{feeError&&feePaused&&<section className=\"stock-warning\" role=\"alert\"><span>The new fee couldn’t be accepted.</span><details><summary>Details</summary>{feeError}</details></section>}"),'right under its button, so nothing sits between them, and shown even before the pool is ready');
- assert.ok(wallet.includes("{ready&&feeNotice&&!feePaused&&<p className=\"stock-blocked\" role=\"alert\">{feeNotice}</p>}\n")&&!wallet.includes('ready&&feeError'),'the unsaved-session line never sits under a paused banner');
- assert.ok(wallet.includes("useEffect(()=>{if(feePaused){setFeeConfirmed(false);setFeeNotice('');}else setFeeError('');},[!!feePaused]);"),'an old refusal or unsaved-session line never shows under a later fee');
+const expiryNow=1_800_000_000_000;
+const expiryProps={now:expiryNow,batchStreams:true,renewDisabled:false,onRenew:()=>{}};
+const emptyExpiry={expiring:0,pastExpiry:0,swept:0};
+const expiredOnly={...emptyExpiry,pastExpiry:508,swept:761};
+
+test('Home names unshielded sats and uses the time when they first start expiring',()=>{
+ const first={txid:'00'.repeat(32),vout:0,value:350,expiresAt:expiryNow+2*3_600_000};
+ const later={...first,vout:1,value:11_650,expiresAt:expiryNow+24*3_600_000};
+ const expiry=coinExpiry([first,later],expiryNow);
+ const home=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry}));
+ assert.match(home,/<span>12,000 unshielded sats start expiring in 2 hours\.<\/span>/);
+ assert.match(home,/<button[^>]*>Renew<\/button>/);
+ assert.doesNotMatch(home,/expired\.|Renew brings/);
+});
+
+test('Home says Another for the merged expired amount and Receive keeps its own copy',()=>{
+ const expiry={...expiredOnly,expiring:12_000,soonestExpiry:expiryNow+7_740_000};
+ const home=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry}));
+ const receive=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry}));
+ assert.match(home,/role="status"><span>12,000 unshielded sats start expiring in 2 hours\. Another 1,269 sats expired\. Renew brings them back\.<\/span>/);
+ assert.match(home,/<button[^>]*>Renew<\/button>/);
+ assert.doesNotMatch(home,/Dismiss|disabled/);
+ assert.match(receive,/12,000 sats expire within 25 hours, so they can’t move into your private balance\. Renew them before they expire\./);
+ assert.match(receive,/<p class="stock-muted">1,269 sats expired\. Renew brings them back\.<\/p>/);
+ assert.match(receive,/<button[^>]*>Renew expiring sats<\/button>/);
+ assert.doesNotMatch(receive,/unshielded|Another/);
+ for(const html of [home,receive]){
+  assert.equal(html.match(/ sats expired\./g)?.length,1);
+  assert.equal(html.match(/Renew brings them back\./g)?.length,1);
+  assert.equal(html.match(/<button\b/g)?.length,1);
+ }
+});
+
+test('Home calls an expired-only amount unshielded and offers Renew',()=>{
+ const expiry=expiredOnly;
+ const home=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry}));
+ assert.match(home,/<span>1,269 unshielded sats expired\. Renew brings them back\.<\/span>/);
+ assert.match(home,/<button[^>]*>Renew<\/button>/);
+ assert.doesNotMatch(home,/Another|start expiring|disabled/);
+ const busy=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry,renewDisabled:true}));
+ assert.match(busy,/<button[^>]*disabled=""[^>]*>Renew<\/button>/);
+});
+
+test('expired-only Arkade Receive labels its action Renew expired sats',()=>{
+ const expiry=expiredOnly;
+ const receive=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry}));
+ assert.match(receive,/<p class="stock-muted">1,269 sats expired\. Renew brings them back\.<\/p>/);
+ assert.match(receive,/<button[^>]*>Renew expired sats<\/button>/);
+ assert.doesNotMatch(receive,/unshielded|Another|expire within|disabled/);
+ const busy=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry,renewDisabled:true}));
+ assert.match(busy,/<button[^>]*disabled=""[^>]*>Renew expired sats<\/button>/);
+});
+
+test('private Home and Receive show amounts without the Renew button or promise',()=>{
+ const expiry={expiring:500,pastExpiry:400,swept:419,soonestExpiry:expiryNow+60_000};
+ for(const [view,details] of [[WalletExpiryNotice,'<details>'],[WalletExpiryReceive,'<details class="stock-more">']] as const){
+  const html=renderToStaticMarkup(createElement(view,{...expiryProps,expiry,batchStreams:false}));
+  assert.doesNotMatch(html,/<button|Renew brings them back\.|Renew them before they expire\./);
+  assert.match(html,/500 (?:unshielded sats start expiring|sats expire within 25 hours)/);
+  assert.match(html,/819 sats expired\./);
+  assert.ok(html.includes(`${details}<summary>How to turn it off</summary>`),'each view uses its existing disclosure style');
+  assert.match(html,/remove shielded-private-transport-v1 from this site&#x27;s local storage, then open this page again without \?private=1/);
+ }
+});
+
+test('private Home and Receive explain renewing sats even when all are expired',()=>{
+ for(const view of [WalletExpiryNotice,WalletExpiryReceive]){
+  const html=renderToStaticMarkup(createElement(view,{...expiryProps,expiry:expiredOnly,batchStreams:false}));
+  assert.match(html,/<p class="stock-muted">Renewing sats needs private networking off\.<\/p>/);
+  assert.doesNotMatch(html,/<button|Renew brings them back\./);
+ }
+});
+
+test('Home uses one status message throughout the final hour',()=>{
+ for(const [delta,time] of [[1,'within the hour'],[60_000,'within the hour'],[3_599_999,'within the hour'],[3_600_000,'in 1 hour'],[7_199_999,'in 1 hour'],[7_200_000,'in 2 hours']] as const){
+  const expiry={...emptyExpiry,expiring:500,soonestExpiry:expiryNow+delta};
+  const html=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry}));
+  assert.ok(html.includes(` ${time}.</span>`),`${delta}ms`);
+  assert.match(html,/<button[^>]*>Renew<\/button>/);
+ }
+});
+
+test('Home masks both amounts without losing their unshielded context',()=>{
+ const expiry={...expiredOnly,expiring:1234,soonestExpiry:expiryNow+3_600_000};
+ const hidden=renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry,masked:true}));
+ assert.match(hidden,/<span>••• unshielded sats start expiring in 1 hour\. Another ••• sats expired\. Renew brings them back\.<\/span>/);
+ assert.doesNotMatch(hidden,/1,234|1,269|508|761/);
+});
+
+test('a sub-dust-only coin yields no notice and expiry copy uses plural forms only',()=>{
+ const coin={txid:'00'.repeat(32),vout:0,value:1,expiresAt:expiryNow+1};
+ for(const input of [coin,{...coin,swept:true,expiresAt:expiryNow-1}]){
+  const expiry=coinExpiry([input],expiryNow);
+  assert.deepEqual(expiry,emptyExpiry);
+  assert.equal(renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry})),'');
+  const receive=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry}));
+  assert.doesNotMatch(receive,/\b1 sat\b|\bexpired\.|<button/);
+ }
+ const copy=readFileSync(new URL('../app/src/wallet-expiry.tsx',import.meta.url),'utf8');
+ assert.doesNotMatch(copy,/\bsingular\b|\bexpires\b|Renew brings it back/);
+});
+
+test('a swept coin without a timestamp appears in neither Home nor Arkade Receive',async()=>{
+ for(const expiresAtHeight of [1500,undefined]){
+  const coin={txid:'00'.repeat(32),vout:0,value:1000,isSwept:true,expiresAtHeight};
+  const wallet=Object.assign(Object.create(ShieldedWallet.prototype),{
+   getSpendableVtxos:async()=>[coin],used:new Set(),usedTxids:new Set(),isPoolPayout:()=>false,
+  }) as ShieldedWallet;
+  const expiry=wallet.coinExpiry(await wallet.coins(),expiryNow);
+  assert.deepEqual(expiry,emptyExpiry);
+  assert.equal(renderToStaticMarkup(createElement(WalletExpiryNotice,{...expiryProps,expiry})),'');
+  const receive=renderToStaticMarkup(createElement(WalletExpiryReceive,{...expiryProps,expiry}));
+  assert.match(receive,/Fees &amp; test funds/);
+  assert.doesNotMatch(receive,/1,000|<button|How to turn it off/);
+ }
+});
+
+test('a refusal clears when the paused fee value changes',async()=>{
+ const page=walletPage();
+ assert.match(page,/const feeKey=feePauseKey\(feePaused\)/);
+ assert.match(page,/useEffect\(\(\)=>setFeeAnswer\(answer=>currentFeeAnswer\(answer,feeKey\)\),\[feeKey\]\);/,'clear on the paused fee value, including while shielding stays paused');
+ const {WalletFeePause,acceptPageFee,currentFeeAnswer,feePauseKey}=await import('../app/src/wallet-fee.tsx');
+ const initial={fixedSats:100,bps:10},raisedFixed={fixedSats:200,bps:10},raisedBps={fixedSats:100,bps:20};
+ const target={depositFeePaused:initial,acceptedDepositFee:undefined,async acceptDepositFee(){throw new Error('The wallet was closed.');}};
+ const answer=await acceptPageFee(target,initial);
+ const shown=(paused:typeof initial)=>renderToStaticMarkup(createElement(WalletFeePause,{paused,answer:currentFeeAnswer(answer,feePauseKey(paused)),onAccept(){}}));
+ assert.match(shown({...initial}),/Accept the new fee<\/button>[\s\S]*The new fee couldn’t be accepted\.[\s\S]*<details><summary>Details<\/summary>The wallet was closed\./);
+ for(const later of [raisedFixed,raisedBps]){
+  assert.match(shown(later),/Accept the new fee/);
+  assert.doesNotMatch(shown(later),/couldn’t be accepted|The wallet was closed/);
+ }
+ target.depositFeePaused=raisedFixed;
+ assert.equal(await acceptPageFee(target,initial),undefined,'a refusal that settles after a raise also stays out of the new notice');
+});
+
+for(const unsaved of [false,true])test(`an acceptance ${unsaved?'saved for this session':'saved'} answers below a raised fee and never reappears after a fee drop`,async()=>{
+ const page=walletPage();
+ assert.match(page,/\{wallet&&feePaused&&<WalletFeePause paused=\{feePaused\} accepted=\{wallet.acceptedDepositFee\} answer=\{shownFeeAnswer\} onAccept=\{\(\)=>acceptFee\(wallet,feePaused\)\}\/>\}/);
+ assert.match(page,/const feeConfirmed=!feePaused&&shownFeeAnswer\?\.kind==='accepted'/);
+ const {WalletFeePause,acceptPageFee,currentFeeAnswer,feePauseKey}=await import('../app/src/wallet-fee.tsx');
+ const initial={fixedSats:100,bps:0},raised={fixedSats:200,bps:50},save=deferred<void>();
+ const target:{depositFeePaused?:typeof initial;acceptedDepositFee?:typeof initial;acceptDepositFee:(shown:typeof initial)=>Promise<void>}={depositFeePaused:initial,acceptDepositFee(shown){this.acceptedDepositFee=shown;this.depositFeePaused=undefined;return save.promise;}};
+ const accept=acceptPageFee(target,initial);
+ target.depositFeePaused=raised;
+ if(unsaved)save.reject(new Error('save refused'));else save.resolve();
+ const answer=await accept;
+ const html=renderToStaticMarkup(createElement(WalletFeePause,{paused:raised,accepted:target.acceptedDepositFee,answer:currentFeeAnswer(answer,feePauseKey(raised)),onAccept(){}}));
+ assert.match(html,/Shielding is paused[\s\S]*200 sats or 0\.5%[\s\S]*Accept the new fee<\/button>[\s\S]*You accepted a 100-sat deposit fee\. The pool has since raised it\./);
+ if(unsaved)assert.match(html,/Accepted for this session, but it couldn’t be saved\./);
+ else assert.doesNotMatch(html,/couldn’t be saved/);
+ assert.doesNotMatch(html,/couldn’t be accepted|Shielding is no longer paused/);
+ assert.equal(currentFeeAnswer(answer,feePauseKey(undefined)),undefined,'a fee drop has no old acceptance to show');
+});
+
+test('an acceptance that ends the pause still says shielding resumed and distinguishes a failed save',async()=>{
+ const page=walletPage();
+ assert.match(page,/\{feeConfirmed&&<section className="stock-message" role="status" tabIndex=\{-1\} ref=\{viewActive&&!suspended\?focusOnMount:undefined\}>New fee accepted\. Shielding is no longer paused\.<\/section>\}/);
+ assert.match(page,/\{ready&&feeNotice&&<p className="stock-blocked" role="alert">\{feeNotice\}<\/p>\}/);
+ const {acceptPageFee,currentFeeAnswer,feePauseKey}=await import('../app/src/wallet-fee.tsx');
+ const shown={fixedSats:100,bps:0};
+ const accepted={depositFeePaused:undefined,acceptedDepositFee:shown,async acceptDepositFee(){throw new Error('save refused');}};
+ const answer=await acceptPageFee(accepted,shown);
+ assert.deepEqual(currentFeeAnswer(answer,feePauseKey(undefined)),{kind:'accepted',shown,pause:undefined,notice:'Accepted for this session, but it couldn’t be saved.'});
 });

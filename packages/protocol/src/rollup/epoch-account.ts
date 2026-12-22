@@ -265,6 +265,12 @@ export class EpochAccount {
   const inputs: [EpochOwnedNote, EpochOwnedNote] = [notes[0]!, notes[1]!];
   return { inputs, built: await this.join(inputs, self) };
  }
+ /** The fewest joins that make room for a larger payment: one raises the one-note limit to the pair's sum and the three-note one by the fourth note. */
+ async joinLargest(self: RollupRecipient, asset = BTC_ASSET, inFlight: ReadonlySet<bigint> = new Set()): Promise<{ inputs: [EpochOwnedNote, EpochOwnedNote]; built: EpochBuiltSpend } | undefined> {
+  const [a, b] = this.usable(asset, inFlight).sort((x, y) => byAmount(y, x));
+  if (!a || !b) return undefined;
+  return { inputs: [a, b], built: await this.join([a, b], self) };
+ }
  /**
   * The renewal to submit now, if any. A note on its last fast-path epoch goes at a random batch of that epoch, joined with the smallest
   * other due note when there is one. Each note's target is drawn the first time it is seen; `now` is not read, the schedule counts batches.

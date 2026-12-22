@@ -11,7 +11,7 @@ import {markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {ASSET_CARRIER_SHORT,ASSET_CARRIER_SHORT_BARE,SHIELDED_PRIORITY,assetCarrierShortfall,poolFundedExit,shieldedRail,shieldedTargetOf,shieldedWithdrawRail,unshieldedAssetRail} from '../src/shielded/rails.ts';
 import {ShieldedWallet} from '../src/shielded/wallet.ts';
 import {assetRecipientError,sendTarget} from '../app/src/wallet-assets.ts';
-import {payTarget} from '../app/src/rollup-client.ts';
+import {payTarget,sendKind} from '../app/src/rollup-client.ts';
 
 const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
 const keys=deriveRollupKeys2('11'.repeat(32),'mutinynet');
@@ -27,6 +27,7 @@ const fake=(o:{canWithdraw?:boolean|(()=>never);max?:bigint|(()=>bigint);restore
  pool:{status:{pool:{address:POOL}}},
  poolAddress:POOL,
  canWithdraw:typeof o.canWithdraw==='function'?o.canWithdraw:()=>o.canWithdraw??true,
+ assertChecked:()=>{},assertPrivatePayment:()=>{},
  restoreLightningSpends:o.restore??(async()=>{}),
  maxPrivatePayment:typeof o.max==='function'?o.max:()=>o.max??1_000_000n,
  pay:async(to:string,amount:bigint,asset?:string)=>{paid.push({to,amount,...(asset?{asset}:{})});return {id:'h',status:'pending'};},
@@ -634,7 +635,7 @@ const YOUNG_FEE={intentFee:{offchainInput:"inputType == 'vtxo' && now() - birth 
 const exitWallet=(o:{covers:boolean;arkade?:number[];privately?:boolean})=>{
  const exits:{sats:number;title:string;dest:{to:string;sats:number}}[]=[],filters:unknown[]=[],settled:unknown[]=[],payout={txid:'cd'.repeat(32),vout:1,value:20_041,createdAt:new Date(),isSwept:false};
  const view={getAddress:async()=>ELSEWHERE,settle:async(params:unknown)=>{settled.push(params);return 'ef'.repeat(32);}};
- const wallet={canWithdraw:()=>o.covers,canExitPrivately:()=>o.privately??true,assertBatchSwaps:()=>{},
+ const wallet={canWithdraw:()=>o.covers,canExitPrivately:()=>o.privately??true,assertBatchSwaps:()=>{},assertChecked:()=>{},
   getSpendableVtxos:async(filter:unknown)=>{filters.push(filter);return (o.arkade??[]).map(value=>({value}));},
   exitFromPool:(sats:number,title:string,exit:(coin:unknown,view:unknown)=>Promise<unknown>,dest:{to:string;sats:number})=>{exits.push({sats,title,dest});return exit(payout,view);}} as unknown as ShieldedWallet;
  return {wallet,exits,filters,payout,view,settled};
@@ -667,4 +668,13 @@ test('an on-chain send no single pool note covers falls back to the Arkade balan
  assert.deepEqual(rich.filters,[{withRecoverable:true,withUnrolled:false,genericallySpendableOnly:true}],'the coins the SDK exit itself would spend');
  const poor=exitWallet({covers:false,arkade:[500]});
  await assert.rejects(poolFundedExit(poor.wallet,base,async()=>YOUNG_FEE).quote(req(BTC,20_000),ark),/No single unreserved pool note covers the 20,041 sats this exit needs, and your Arkade balance holds only 500 sats/);
+});
+
+test('the Send form classes the destination sendTarget leaves in the router\'s order, so a unified link above the private limit is an Arkade payment',()=>{
+ const unified=`bitcoin:${BTC}?ark=${ELSEWHERE}&shielded=${SHROL}&lightning=${INVOICE}`,TAPROOT='tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd';
+ assert.deepEqual(['',SHROL,unified,ELSEWHERE,`bitcoin:${BTC}?ark=${ELSEWHERE}&lightning=${INVOICE}`,INVOICE,`lightning:${INVOICE}`,`bitcoin:${BTC}?lightning=${INVOICE}`,BTC,ALICE].map(raw=>sendKind(raw)),
+  ['private','private','private','arkade','arkade','invoice','invoice','invoice','bitcoin','other']);
+ assert.deepEqual([TAPROOT,TAPROOT.toUpperCase(),`bitcoin:${TAPROOT}?amount=0.0001`,`bitcoin:${TAPROOT}?ark=${ELSEWHERE}`,`bitcoin:${TAPROOT}?shielded=${SHROL}`].map(raw=>sendKind(raw)),['swap','swap','swap','arkade','private'],'a swap pays a Taproot address');
+ assert.deepEqual([5000n,5001n].map(amount=>sendKind(sendTarget(undefined,unified,amount,5000n))),['private','arkade']);
+ assert.deepEqual([SHROL,ELSEWHERE,INVOICE,BTC,TAPROOT].map(raw=>sendKind(raw,true)),['private','arkade','other','other','other'],'an asset leaves the pool only to an Arkade address');
 });

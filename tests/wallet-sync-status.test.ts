@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import WalletSyncStatus from '../app/src/WalletSyncStatus.tsx';
 import {pageBusyText} from '../app/src/shielded-page.ts';
+import {WalletActionAnswer} from '../app/src/wallet-action-answer.tsx';
 const PAGE_BUSY_NOTICE=pageBusyText(30_000);
 
 test('the wallet does not stay in a sync state after its private account is ready',()=>{
@@ -101,9 +102,16 @@ test('reading, empty and failed share one persistent status element',async()=>{
 });
 
 test('nothing to renew is a dismissible note in the wallet\'s words, not a red line that stays until reload',()=>{
+ let dismissed=0;
+ const answer=WalletActionAnswer({action:'renew',reason:'nothing-due',onDismiss:()=>{dismissed++;}});
+ assert.equal(renderToStaticMarkup(answer),'<section class="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" class="stock-ghost stock-mini">Dismiss</button></p></section>');
+ answer.props.children[1].props.children.props.onClick();
+ assert.equal(dismissed,1);
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
- assert.ok(wallet.includes('{ready&&renewNote&&<section className="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setRenewNote(false))}>Dismiss</button></p></section>}'));
- assert.ok(wallet.includes('if(!txid&&mounted.current&&!restoring.current)setRenewNote(true);'));
+ const notice='<WalletActionAnswer action="renew" reason={renewNote.reason} onDismiss={event=>dismissSection(event.currentTarget,()=>setRenewNote(undefined))}/>';
+ assert.ok(wallet.includes(`{ready&&(docked?!sheetOpen:tab==='home')&&renewNote?.place==='home'&&${notice}}`),'Home shows and dismisses its own renewal answer');
+ assert.ok(wallet.includes(`{!receiveBlocked&&receiveMode==='arkade'&&renewNote?.place==='receive'&&${notice}}`),'Arkade Receive shows and dismisses its own renewal answer');
+ assert.ok(wallet.includes('wallet.renew(started,reason=>{if(current())setRenewNote({place,reason});})'));
  assert.doesNotMatch(wallet,/Nothing needed renewing/);
 });
 

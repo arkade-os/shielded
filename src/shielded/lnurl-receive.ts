@@ -11,6 +11,7 @@ export interface LnurlPayout {id:string;descriptor:string;address:string;script:
 export interface PaymentMethod {type:string;destination:string}
 export interface LnurlReceiver {handle:string;domain:string;lightningAddress:string|undefined;lnurl:string;status:string;nameless?:boolean;sessionLnurl?:string;paymentMethods?:PaymentMethod[]}
 export interface PrivateReceiveState {on:boolean;pending:boolean;refused:boolean;withdrawing:boolean;listed:'own'|'foreign'|null}
+type ReceiveMaintenance='poll'|'listener';
 export type UnifiedReceiveStage='Reading your saved receiver'|'Checking the Lightning address service'|'Registering your unified address'|'Restoring payout watches'|'Binding your payment routes'|'Unified address ready';
 export interface LnurlReceiveJournal {
  getReceiveState<T>(owner:string,pool:string,key:string):Promise<T|undefined>;
@@ -394,15 +395,29 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
    await settle(state,server);return server.receivers;
   }),
   check,
-  start(onError:(error:unknown)=>void=()=>{}){
+  start(onError:(error:unknown,operation:ReceiveMaintenance)=>void=()=>{},onSuccess?:(operation:ReceiveMaintenance)=>void){
    if(timer||disposed||abort.signal.aborted)return;
-   const initial=initialCheck,poll=()=>{if(disposed||abort.signal.aborted||timerBusy)return;timerBusy=true;void check().catch(error=>{if(!disposed)onError(error);}).finally(()=>{timerBusy=false;});};
-   timer=setInterval(poll,CHECK_EVERY_MS);
+   const active=()=>!disposed&&!abort.signal.aborted;
+   const initial=initialCheck,poll=()=>{
+    if(!active()||timerBusy)return;
+    timerBusy=true;
+    void check().then(()=>{if(active())onSuccess?.('poll');},error=>{if(active())onError(error,'poll');}).finally(()=>{timerBusy=false;});
+   };
+   let registering=false;
+   const register=()=>{
+    if(!active()||offEvents||registering)return;
+    registering=true;
+    void dataWork(config.companion.getContractManager()).then(manager=>{
+     const off=manager.onContractEvent(event=>{if(event.type==='vtxo_received')poll();});
+     if(active()){offEvents=off;onSuccess?.('listener');}else off();
+    }).catch(error=>{if(active())onError(error,'listener');}).finally(()=>{registering=false;});
+   };
+   timer=setInterval(()=>{poll();register();},CHECK_EVERY_MS);
    if(initial)void initial.then(checkedAt=>{
     const age=checkedAt===undefined?CHECK_EVERY_MS:now()-checkedAt;
     if(initialCheck!==initial||age<0||age>=CHECK_EVERY_MS)poll();
    });else poll();
-   void dataWork(config.companion.getContractManager()).then(manager=>{const off=manager.onContractEvent(event=>{if(event.type==='vtxo_received')poll();});if(disposed)off();else offEvents=off;}).catch(error=>{if(!disposed&&!abort.signal.aborted)onError(error);});
+   register();
   },
   async dispose(){
    disposed=true;if(timer)clearInterval(timer);timer=undefined;offEvents?.();config.signal?.removeEventListener('abort',stop);abort.abort();

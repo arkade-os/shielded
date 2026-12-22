@@ -16,6 +16,7 @@ const transient=(error:unknown)=>error instanceof LnurlTransportError||(error in
 
 export function poolFunded(wallet:ShieldedWallet,rail:PaymentRail):PaymentRail{
  return {...rail,async quote(req,ctx){
+  wallet.assertChecked();
   await wallet.restoreLightningSpends();
   if(req.amount!==undefined&&(!Number.isSafeInteger(req.amount)||req.amount<=0||!wallet.canWithdraw(BigInt(req.amount))))throw new Error(req.amount!>0&&req.amount!<DUST?POOL_FLOOR:'No single unreserved pool note covers this Lightning payment.');
   let quote:RouteQuote;
@@ -101,7 +102,7 @@ export function lightningRails(wallet:ShieldedWallet,swaps:SwapRailClient&Pick<S
  }});
  const [arkade,lnurlLightning,shielded]=addressRails(wallet,client,lightning);
  // The swap is funded inside its session, which never sees the address, so the quote's artifact takes it first.
- const viaLightning:PaymentRail={...lnurlLightning,quote:async(req,ctx)=>{const quote=await lnurlLightning.quote(req,ctx);return {...quote,send:async()=>{await swaps.recordLightning?.(String(quote.meta?.quoteId),req.raw.trim());return quote.send();}};}};
+ const viaLightning:PaymentRail={...lnurlLightning,quote:async(req,ctx)=>{wallet.assertChecked();const quote=await lnurlLightning.quote(req,ctx);return {...quote,send:async()=>{await swaps.recordLightning?.(String(quote.meta?.quoteId),req.raw.trim());return quote.send();}};}};
  const handOver=async(error:unknown,req:PaymentRequest,ctx:RouterContext,...rails:PaymentRail[])=>{
   assertReviewCurrent?.();
   if(!transient(error))for(const rail of rails)if(await Promise.resolve().then(()=>rail.available!(req,ctx)).catch(()=>false))return rail.quote(req,ctx);
@@ -112,6 +113,7 @@ export function lightningRails(wallet:ShieldedWallet,swaps:SwapRailClient&Pick<S
  const lnurlArkade:PaymentRail={...arkade,
   available:async(req,ctx)=>{await wallet.restoreLightningSpends();return Number.isSafeInteger(req.amount)&&wallet.canWithdraw(BigInt(req.amount!))&&await arkade.available!(req,ctx);},
   quote:async(req,ctx)=>{
+   wallet.assertChecked();
    let quote:RouteQuote;try{quote=await arkade.quote(req,ctx);}catch(error){return handOver(error,req,ctx,viaLightning);}
    // lnurl-client hands the withdraw rail only the callback's destination, so the address is recorded here or nowhere.
    const to=quote.meta?.to;
@@ -119,7 +121,7 @@ export function lightningRails(wallet:ShieldedWallet,swaps:SwapRailClient&Pick<S
    return {...quote,send:()=>wallet.withdraw(to,BigInt(quote.amount),{record:{to,lightning:req.raw.trim()}})};
   }};
  // A hand-over from the private route lands on a public one, and the quote's copy says so before anything is sent.
- const lnurlShielded:PaymentRail={...shielded,quote:async(req,ctx)=>{try{return await shielded.quote(req,ctx);}catch(error){return handOver(error,req,ctx,lnurlArkade,viaLightning);}}};
+ const lnurlShielded:PaymentRail={...shielded,quote:async(req,ctx)=>{wallet.assertChecked();try{return await shielded.quote(req,ctx);}catch(error){return handOver(error,req,ctx,lnurlArkade,viaLightning);}}};
  // isLnurl matches a whole payment link whenever any of its parameters holds an @, which would resolve the link, its
  // shielded address and the payer's IP at that parameter's domain. It reads through a lightning: prefix, so this must too.
  const link=(req:PaymentRequest)=>/^(?:lightning:)?(?:bitcoin|arkade):/i.test(req.raw.trim());

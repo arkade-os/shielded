@@ -50,7 +50,7 @@ function Memo({text}:{text:string}){
  return fits||[...text].length<=MEMO_FOLD?<>{text}</>:<details className="stock-review-memo"><summary><span ref={span}>{text}</span></summary></details>;
 }
 
-export function SendReview({review,expired,busy=false,started=false,sendDisabled=false,onSend,onEdit,onReviewAgain}:{review:PaymentReview;expired?:string;busy?:boolean;started?:boolean;sendDisabled?:boolean;onSend:()=>void;onEdit:()=>void;onReviewAgain:()=>void}){
+export function SendReview({review,expired,busy=false,started=false,sendDisabled=false,reviewDisabled=false,onSend,onEdit,onReviewAgain}:{review:PaymentReview;expired?:string;busy?:boolean;started?:boolean;sendDisabled?:boolean;reviewDisabled?:boolean;onSend:()=>void;onEdit:()=>void;onReviewAgain:()=>void}){
  const route=routeCopy(review.railId);
  return <div className="stock-send stock-review" style={amountFit(review.send)}><h3 tabIndex={-1} ref={focusOnMount}>Review payment</h3><dl>
   <dt>You send</dt><dd className="stock-review-amount">{review.send}</dd>
@@ -61,7 +61,7 @@ export function SendReview({review,expired,busy=false,started=false,sendDisabled
   {review.expiresAt!==undefined&&!expired&&<><dt className="stock-review-line">Valid until</dt><dd className="stock-review-line">{new Date(review.expiresAt*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'})}</dd></>}
   <dt>Route</dt><dd><b>{route.title}</b><small>{route.detail}</small></dd></dl>
   {expired&&<p className="stock-caution" role="alert">{expired}</p>}
-  {expired?<button type="button" className="stock-primary" onClick={onReviewAgain}>Review again</button>
+  {expired?<button type="button" className="stock-primary" disabled={reviewDisabled||busy} onClick={onReviewAgain}>Review again</button>
    :<button type="button" className="stock-primary" disabled={sendDisabled||busy} aria-busy={busy||undefined} onClick={onSend}>{busy?<><span className="stock-spinner" aria-hidden="true"/>{started?'Sending…':'Preparing…'}</>:`Send ${review.amount}`}</button>}
   <button type="button" className="stock-ghost" disabled={busy} onClick={onEdit}>Edit</button></div>;
 }

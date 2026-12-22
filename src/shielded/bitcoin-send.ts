@@ -1,19 +1,13 @@
-import {assertNoAssets,assertNoSelection,btcTarget,resolveSendAmount,tryResolveSendAmount,type PaymentRail} from '@arkade-os/sdk';
+import {assertNoAssets,assertNoSelection,resolveSendAmount,tryResolveSendAmount,type PaymentRail} from '@arkade-os/sdk';
 import {btcOn,ONCHAIN_SWAP_RAIL,receiverExact,swapHandle,UnsupportedRoute,type CorridorSwapRecord,type Quote,type SwapRailClient} from '@arkade-os/swap';
 import {Address,OutScript,TEST_NETWORK} from '@scure/btc-signer';
 import {hex} from '@scure/base';
 import {sha256} from '@noble/hashes/sha2.js';
 import {DUST} from './pool.ts';
+import {bitcoinTarget} from './rails.ts';
 import type {ShieldedWallet} from './wallet.ts';
 
 const id=ONCHAIN_SWAP_RAIL,arkade=btcOn('arkade','mutinynet'),bitcoin=btcOn('bitcoin','mutinynet');
-export function bitcoinTarget(raw:string){
- try{
-  const to=btcTarget(raw.trim());
-  if(to&&Address(TEST_NETWORK).decode(to)?.type==='tr')return to.toLowerCase();
- }catch{}
- return undefined;
-}
 
 export function bitcoinTerms(q:Quote|CorridorSwapRecord){
  const {give,take}=q.route,destination=take.instrument,amount=BigInt(q.take.amount),total=BigInt(q.give.amount);

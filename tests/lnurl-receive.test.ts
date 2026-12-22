@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import {setImmediate as flush} from 'node:timers/promises';
 import {MnemonicIdentity,SingleKey,type CreateContractParams,type Wallet} from '@arkade-os/sdk';
 import {bech32m,hex} from '@scure/base';
 import {CHECK_EVERY_MS,HD_REFUSED,METHODS_NOT_WITHDRAWN,METHODS_REFUSED,RECOVERY_GAP,ROTATE_AFTER_MS,SEALED_RECOVERY,createLnurlReceive,privateReceiveNotice,receiveBranch,receiveDestination,type LnurlPayout} from '../src/shielded/lnurl-receive.ts';
+import {deferred} from './fixtures/deferred.ts';
 
 const mnemonic='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const hdIdentity=MnemonicIdentity.fromMnemonic(mnemonic,{isMainnet:false});
@@ -112,6 +113,110 @@ test('an old activation does not suppress the initial maintenance check',async()
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.bound().length,2);assert.equal(f.scans(),1);
  }finally{await f.service.dispose();}
+});
+
+test('listener health recovers only after a new listener is registered',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup(),manager=await f.config.companion.getContractManager();
+ const first=deferred<typeof manager>(),second=deferred<typeof manager>();
+ let registration=0;
+ t.mock.method(f.config.companion,'getContractManager',()=>++registration===1?first.promise:second.promise);
+ const failures:unknown[]=[],failedSources:string[]=[],ready:string[]=[];
+ f.service.start((error,source)=>{failures.push(error);failedSources.push(source);},source=>ready.push(source));
+ try{
+  const failure=new Error('Listener could not start');
+  first.reject(failure);await flush();
+  assert.deepEqual(failures,[failure]);
+  t.mock.timers.tick(CHECK_EVERY_MS);await flush();
+  assert.equal(ready.includes('listener'),false);
+  second.resolve(manager);await flush();
+  assert.deepEqual(ready.filter(source=>source==='listener'),['listener']);
+  assert.deepEqual(failedSources,['listener']);
+  assert.equal(f.listeners.size,1);
+  t.mock.timers.tick(CHECK_EVERY_MS);await flush();
+  assert.equal(registration,2);
+ }finally{await f.service.dispose();}
+});
+
+test('maintenance keeps one listener registration while the manager is pending',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup(),manager=await f.config.companion.getContractManager(),pending=deferred<typeof manager>();
+ const register=t.mock.method(f.config.companion,'getContractManager',()=>pending.promise);
+ f.service.start();
+ try{
+  t.mock.timers.tick(CHECK_EVERY_MS);
+  pending.resolve(manager);await flush();
+  assert.equal(register.mock.callCount(),1);
+  assert.equal(f.listeners.size,1);
+ }finally{await f.service.dispose();}
+});
+
+for(const outcome of ['resolves','rejects'] as const)test(`disposal suppresses listener callbacks when registration ${outcome}`,async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup(),manager=await f.config.companion.getContractManager(),retry=deferred<typeof manager>();
+ const first=new Error('Listener could not start');
+ let attempts=0;
+ t.mock.method(f.config.companion,'getContractManager',()=>++attempts===1?Promise.reject(first):retry.promise);
+ const errors:unknown[]=[],ready:string[]=[];
+ f.service.start((error,source)=>{if(source==='listener')errors.push(error);},source=>ready.push(source));
+ try{
+  await flush();
+  t.mock.timers.tick(CHECK_EVERY_MS);await flush();
+  assert.equal(attempts,2);
+  if(outcome==='resolves'){
+   // Close after the manager's promise fulfills and before the registration handler runs.
+   const closed=retry.promise.then(()=>f.service.dispose());
+   retry.resolve(manager);await closed;
+  }else{
+   await assert.rejects(f.service.dispose(),/Wallet data is still finishing/);
+   retry.reject(new Error('Listener retry failed'));
+  }
+  await flush();
+  assert.equal(f.listeners.size,0);
+  assert.equal(ready.includes('listener'),false);
+  assert.deepEqual(errors,[first]);
+ }finally{retry.resolve(manager);await f.service.dispose();}
+});
+
+test('poll health recovers only after a successful later poll',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup();await f.service.ensureUnified();f.tick(CHECK_EVERY_MS);
+ const first=deferred<Response>(),second=deferred<Response>();
+ let binds=0;f.reply(()=>++binds===1?first.promise:second.promise);
+ const failures:unknown[]=[],failedSources:string[]=[],ready:string[]=[];
+ f.service.start((error,source)=>{failures.push(error);failedSources.push(source);},source=>ready.push(source));
+ try{
+  first.resolve(json({error:'Poll was unavailable'},503));await flush();
+  assert.deepEqual(failures.map(error=>(error as Error).message),['Poll was unavailable']);
+  t.mock.timers.tick(CHECK_EVERY_MS);await flush();
+  assert.equal(ready.includes('poll'),false);
+  second.resolve(json({ok:true}));await flush();
+  assert.deepEqual(ready.filter(source=>source==='poll'),['poll']);
+  assert.deepEqual(failedSources,['poll']);
+ }finally{await f.service.dispose();}
+});
+
+for(const outcome of ['resolves','rejects'] as const)test(`disposal suppresses poll callbacks when the final read ${outcome}`,async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=setup();await f.service.ensureUnified();
+ const reading=deferred<void>(),decoded=deferred<void>();
+ const service=createLnurlReceive({...f.config,fetch:async(url,init)=>{
+  const response=await f.config.fetch(url,init);
+  if(url.endsWith('/lnurl/address')&&!init?.method){
+   const read=response.json.bind(response);
+   response.json=async()=>{const body:unknown=await read();reading.resolve();await decoded.promise;return body;};
+  }
+  return response;
+ }});
+ const reports:string[]=[];
+ service.start((_error,source)=>{if(source==='poll')reports.push('failed');},source=>{if(source==='poll')reports.push('ready');});
+ try{
+  await reading.promise;
+  const closed=service.dispose();
+  if(outcome==='resolves')decoded.resolve();else decoded.reject(new Error('Listing could not be read'));
+  await closed;await flush();
+  assert.deepEqual(reports,[]);
+ }finally{decoded.resolve();await service.dispose();}
 });
 
 test('failed activation still receives the initial background maintenance retry',async()=>{
@@ -262,11 +367,24 @@ test('a slow Lightning handoff cannot hold the unified address behind swap start
  }
 });
 
-test('a payout watch that fails after startup reports separately and retries without replacing the address',async()=>{
- const f=setup();let release!:()=>void,attempts=0,ready=0;const failure=new Error('late payout watch failed'),reported:{error:unknown;revision:number}[]=[];
- const held=new Promise<void>(resolve=>{release=resolve;});
- const service=createLnurlReceive({...f.config,watchStartupGraceMs:20,onPayouts:async()=>{if(++attempts===1){await held;throw failure;}},onPayoutError:(error,revision)=>reported.push({error,revision}),onPayoutReady:()=>ready++});
- const receiver=await service.ensureUnified();
+const payoutGraceMs=20;
+async function finishWhilePayoutWatchIsHeld<T>(t:TestContext,run:()=>Promise<T>,entered:Promise<void>){
+ t.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const work=run();
+  await Promise.race([entered,work.then(()=>assert.fail('receive completed before the payout watch started'))]);
+  t.mock.timers.tick(payoutGraceMs);
+  // flush() is one setImmediate, so after the grace tick the receive must settle on microtasks alone.
+  return await Promise.race([work,flush().then(()=>assert.fail('receive did not finish while the payout watch was pending'))]);
+ }finally{t.mock.timers.reset();}
+}
+
+test('a payout watch that fails after startup reports separately and retries without replacing the address',{timeout:30_000},async t=>{
+ const f=setup();let release!:()=>void,started!:()=>void,attempts=0,ready=0;const failure=new Error('late payout watch failed'),reported:{error:unknown;revision:number}[]=[];
+ const held=new Promise<void>(resolve=>{release=resolve;}),entered=new Promise<void>(resolve=>{started=resolve;});
+ const service=createLnurlReceive({...f.config,watchStartupGraceMs:payoutGraceMs,onPayouts:async()=>{if(++attempts===1){started();await held;throw failure;}},onPayoutError:(error,revision)=>reported.push({error,revision}),onPayoutReady:()=>ready++});
+ t.after(async()=>{release();await service.dispose();});
+ const receiver=await finishWhilePayoutWatchIsHeld(t,()=>service.ensureUnified(),entered);
  assert.equal(receiver.lnurl,sessionLnurl);assert.equal(f.bound().length,1);
  f.funded.add(at(0).script);await service.check();
  assert.deepEqual([attempts,ready],[2,0]);
@@ -276,15 +394,14 @@ test('a payout watch that fails after startup reports separately and retries wit
  await service.check();
  assert.deepEqual([attempts,ready],[3,1]);
  await service.check();assert.equal(attempts,3);
- await service.dispose();
 });
 
-test('a successful newer subset watch leaves an older failed payout eligible and keeps receive unhealthy',async()=>{
+test('a successful newer subset watch leaves an older failed payout eligible and keeps receive unhealthy',{timeout:30_000},async t=>{
  const f=setup(),failure=new Error('older payout watch failed'),ready:number[]=[],reported:number[]=[];
  let releaseFirst!:()=>void,enteredFirst!:()=>void,attempts=0;
  const firstEntered=new Promise<void>(resolve=>{enteredFirst=resolve;}),
   firstHeld=new Promise<void>(resolve=>{releaseFirst=resolve;});
- const service=createLnurlReceive({...f.config,watchStartupGraceMs:20,
+ const service=createLnurlReceive({...f.config,watchStartupGraceMs:payoutGraceMs,
   onPayouts:async()=>{
    attempts++;
    if(attempts===1){enteredFirst();await firstHeld;throw failure;}
@@ -292,9 +409,8 @@ test('a successful newer subset watch leaves an older failed payout eligible and
   onPayoutError:(_error,revision)=>reported.push(revision),
   onPayoutReady:revision=>ready.push(revision),
  });
- const activation=service.ensureUnified();
- await firstEntered;
- await activation;
+ t.after(async()=>{releaseFirst();await service.dispose();});
+ await finishWhilePayoutWatchIsHeld(t,()=>service.ensureUnified(),firstEntered);
  f.funded.add(at(0).script);
  await service.check();
  assert.equal(attempts,2);
@@ -305,15 +421,14 @@ test('a successful newer subset watch leaves an older failed payout eligible and
  await service.check();
  assert.equal(attempts,3,'the failed payout is retried');
  assert.deepEqual(ready,[2],'receive becomes healthy only after the full payout set is covered');
- await service.dispose();
 });
 
-test('full coverage emits a fresh health revision after an older watch completes late',async()=>{
+test('full coverage emits a fresh health revision after an older watch completes late',{timeout:30_000},async t=>{
  const f=setup(),failure=new Error('newer payout watch failed'),ready:number[]=[],reported:number[]=[];
  let releaseOlder!:()=>void,enteredOlder!:()=>void,releaseNewer!:()=>void,enteredNewer!:()=>void,attempts=0;
  const olderEntered=new Promise<void>(resolve=>{enteredOlder=resolve;}),olderHeld=new Promise<void>(resolve=>{releaseOlder=resolve;}),
   newerEntered=new Promise<void>(resolve=>{enteredNewer=resolve;}),newerHeld=new Promise<void>(resolve=>{releaseNewer=resolve;});
- const service=createLnurlReceive({...f.config,watchStartupGraceMs:20,
+ const service=createLnurlReceive({...f.config,watchStartupGraceMs:payoutGraceMs,
   onPayouts:async()=>{
    attempts++;
    if(attempts===1){enteredOlder();await olderHeld;}
@@ -322,12 +437,10 @@ test('full coverage emits a fresh health revision after an older watch completes
   onPayoutError:(_error,revision)=>reported.push(revision),
   onPayoutReady:revision=>ready.push(revision),
  });
- const activation=service.ensureUnified();
- await olderEntered;
- await activation;
+ t.after(async()=>{releaseOlder();releaseNewer();await service.dispose();});
+ await finishWhilePayoutWatchIsHeld(t,()=>service.ensureUnified(),olderEntered);
  f.funded.add(at(0).script);
- await service.check();
- await newerEntered;
+ await finishWhilePayoutWatchIsHeld(t,()=>service.check(),newerEntered);
  releaseNewer();
  for(let i=0;i<20&&!reported.length;i++)await new Promise(resolve=>setTimeout(resolve,10));
  assert.deepEqual(reported,[1]);
@@ -337,7 +450,6 @@ test('full coverage emits a fresh health revision after an older watch completes
  releaseOlder();
  for(let i=0;i<20&&!ready.length;i++)await new Promise(resolve=>setTimeout(resolve,10));
  assert.deepEqual(ready,[2],'the late older completion advances health past the newer error');
- await service.dispose();
 });
 
 test('a fresh journal recovers funded session payouts before binding a unified receiver',async()=>{

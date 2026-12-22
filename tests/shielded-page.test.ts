@@ -9,6 +9,7 @@ import {reportRateLimit} from '../src/shielded/network-privacy.ts';
 import {BORN,CREATED,SENT,SECRET,activityReceived,createPageWallet,importLegacySent,openPageWallet,pageCache,pageQuoteRoute,pageQuotes,pageSheet,renewPageCoins,restorePageWallet,startPageLightning} from '../app/src/shielded-page.ts';
 import * as page from '../app/src/shielded-page.ts';
 import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
+import {UNCHECKED_NOTES} from '../src/shielded/pool.ts';
 import {shieldedHandle} from '../src/shielded/handle.ts';
 
 const deferred=<T=void>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};};
@@ -706,6 +707,16 @@ for(const change of ['note','reservation','native-outpoint','native-asset','pool
  await assert.rejects(quotes.send({...context,revision},displayed),/changed/);assert.equal(sends,0);
 });
 
+test('a quote refused while the notes were unchecked is dropped once they are checked',async()=>{
+ const quotes=pageQuotes(()=>{}),snapshot={token:'pool',notes:[],inFlight:new Set<bigint>(),unchecked:true};
+ const funds=page.pageQuoteFunds(()=>snapshot,quotes.clear),context={wallet:{},revision:funds.revision,key:'invoice:500'};
+ quotes.load(context,async()=>{throw new Error(UNCHECKED_NOTES);});await flush();
+ assert.equal(quotes.read(context).error,UNCHECKED_NOTES);
+ snapshot.unchecked=false;const revision=funds.update();
+ assert.notEqual(revision,context.revision);assert.equal(quotes.read(context).error,undefined);
+ assert.ok(readFileSync('app/src/RollupWallet.tsx','utf8').includes('inFlight:created.inFlight,unchecked:created.unchecked}),'),'the page\'s funds read the flip');
+});
+
 test('fresh confirmation reads reject a changed native coin before sending the displayed quote',async()=>{
  let sends=0;const quotes=pageQuotes(()=>{}),funds=page.pageQuoteFunds(()=>({token:'pool',notes:[],inFlight:new Set<bigint>()}),quotes.clear);
  const coins=[{txid:'original',vout:0,value:500}],read=deferred<typeof coins>();funds.update(coins);
@@ -847,7 +858,7 @@ test('a shown quote expires on screen at its deadline, while a cleared or replac
 test('late renewal success and failure leave a replacement action sheet untouched',async()=>{
  for(const failed of [false,true]){
   const states:any[]=[],sheet=pageSheet(s=>states.push(s)),release=deferred();
-  const renewing=renewPageCoins(async()=>{await release.promise;if(failed)throw 'renew refused';return 'renewed';},sheet);
+  const renewing=renewPageCoins(async started=>{started();await release.promise;if(failed)throw 'renew refused';return 'renewed';},sheet);
   assert.equal(states.at(-1).title,'Renewing your coins');assert.equal(states.at(-1).current,0);
   const replacement=sheet.begin('Shielding');replacement.update(s=>({...s,steps:['Prove','Done'],current:0}));
   release.resolve();if(failed)await assert.rejects(renewing,error=>error==='renew refused');else assert.equal(await renewing,'renewed');
@@ -860,6 +871,12 @@ test('renewal shows its own completed step or string error when it still owns th
  assert.equal(await renewPageCoins(async()=>'tx',sheet),'tx');assert.equal(states.at(-1).done,true);assert.equal(states.at(-1).current,1);
  await assert.rejects(renewPageCoins(async()=>{throw 'renew refused';},sheet),error=>error==='renew refused');
  assert.equal(states.at(-1).error,'renew refused');assert.equal(states.at(-1).done,undefined);
+});
+
+test('an empty renewal shows no completed step',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s));
+ assert.equal(await renewPageCoins(async()=>undefined,sheet),undefined);
+ assert.ok(states.every(state=>!state?.done),'nothing settled, so the sheet cannot say Renewed');
 });
 
 test('a renewal that fails before it starts reads as failed unless its error is unknown by nature, and one that fails after it stays unknown',async()=>{
@@ -910,9 +927,9 @@ test('a Lightning start finishing after the page closed disposes everything it m
  }
 });
 
-test('a Lightning start that fails while the page is open reports once and disposes what it made',async()=>{
- for(const failing of ['swaps','lnurl','pairing'] as const){
-  const {events,companion,swaps,lnurl}=lightningFakes(),errors:unknown[]=[],refused=new Error(`${failing} refused`);
+test('a Lightning start that fails while the page is open reports only the cause once and disposes what it made',async()=>{
+ for(const [failing,cause] of [['swaps','swaps refused'],['lnurl','lnurl refused'],['pairing','pairing refused'],['pairing','']] as const){
+  const {events,companion,swaps,lnurl}=lightningFakes(),errors:unknown[]=[],refused=new Error(cause);
   const start=startPageLightning({
    pairing:failing==='pairing'?Promise.reject<typeof companion>(refused):Promise.resolve(companion),
    swaps:failing==='swaps'?()=>Promise.reject<typeof swaps>(refused):async()=>swaps,
@@ -921,7 +938,7 @@ test('a Lightning start that fails while the page is open reports once and dispo
   });
   assert.equal(await start,undefined);
   assert.deepEqual(events,failing==='pairing'?[]:failing==='swaps'?['lnurl','companion']:['swaps','companion']);
-  assert.deepEqual(reasons(errors),[`Lightning could not start: ${failing} refused`]);
+  assert.deepEqual(reasons(errors),[cause||'The action failed.']);
  }
 });
 
@@ -957,7 +974,7 @@ test('a later swap failure disposes the address service exposed early',async()=>
    lnurl:async()=>lnurl,onLnurl:service=>exposed.push(service),signal:new AbortController().signal,active:()=>true,handOver:()=>{},report:error=>errors.push(error),
  });
  await flush();assert.deepEqual(exposed,[lnurl]);gate.resolve();assert.equal(await start,undefined);
- assert.deepEqual(events,['lnurl','companion']);assert.deepEqual(reasons(errors),['Lightning could not start: swap startup failed']);
+ assert.deepEqual(events,['lnurl','companion']);assert.deepEqual(reasons(errors),['swap startup failed']);
 });
 
 test('an address service created after the page closes is never exposed',async()=>{
@@ -1009,7 +1026,7 @@ test('a quote refused without a Lightning rail routes once more after the start 
  assert.equal(await pageQuoteRoute(async()=>{if(++attempts===1)throw new Error('A private on-chain exit needs the recoverable companion wallet');return 'quoted';},()=>Promise.resolve()),'quoted');
  assert.equal(attempts,2);
  attempts=0;
- assert.equal(await pageQuoteRoute(async()=>{if(++attempts===1)throw new Error('no rail for: lnbc1');return 'quoted';},()=>Promise.reject(new Error('Lightning could not start'))),'quoted');
+ assert.equal(await pageQuoteRoute(async()=>{if(++attempts===1)throw new Error('no rail for: lnbc1');return 'quoted';},()=>Promise.reject(new Error('swap startup failed'))),'quoted');
  assert.equal(attempts,2);
 });
 
@@ -1042,6 +1059,93 @@ test('an action the wallet announces while a user payment owns the sheet leaves 
 });
 
 const background=(title:string)=>{const gate=deferred<Error|undefined>();const handle=shieldedHandle({title,steps:['Prepare','Included'],railId:'shielded-deposit'},async()=>{const error=await gate.promise;if(error)throw error;return {};});return {handle,finish:(error?:Error)=>gate.resolve(error)};};
+test('a handle that settles after the page stops being live still reports success once',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),payment=background('Payment');
+ let live=true,settled=0;
+ const paying=page.runPageAction(sheet,'Payment',async()=>payment.handle,{live:()=>live,settled:()=>{settled++;}});
+ await flush();
+ const before=states.at(-1);
+ live=false;payment.finish();
+ const result=await paying;
+ assert.deepEqual([before?.title,before?.done],['Payment',undefined],'the handle was on the sheet and still settling when the page stopped');
+ assert.deepEqual([result,settled],[true,1]);
+});
+
+test('a funded Bitcoin swap frees the page while the sheet follows it to its confirmation',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),gate=deferred(),calls:string[]=[],result={railId:'onchain-swap',swapId:'rfq:paid',txid:'aa'.repeat(32)};
+ const handle=makeHandle('btc',async emit=>{emit({status:'sent',result});await gate.promise;emit({status:'settled',result});return result;});
+ const call=(name:string)=>()=>{calls.push(name);};
+ assert.equal(await page.runPageAction(sheet,'Bitcoin swap',async()=>handle,{settled:call('settled'),funded:call('funded'),finished:call('finished')}),false,'funded is not settled');
+ assert.deepEqual([calls,!!states.at(-1).done],[['funded','finished'],false]);
+ gate.resolve();await handle.settled();await flush();
+ assert.equal(states.at(-1).done,true);
+});
+
+test('an empty renewal keeps a running background action on the sheet through completion',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',false);
+ const before=states.at(-1),changesBefore=states.length;
+ const txid=await renewPageCoins(async()=>undefined,sheet);
+ const during=states.slice(changesBefore);
+ bg.finish();await bg.handle.settled();await flush();
+ assert.deepEqual([before?.title,before?.done,txid],['Shielding 330 sats',undefined,undefined]);
+ assert.deepEqual(during,[],'the empty press leaves the background progress on screen');
+ assert.deepEqual([states.at(-1)?.title,states.at(-1)?.done],['Shielding 330 sats',true]);
+});
+
+test('an empty press leaves a running background action showing its progress',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats');
+ sheet.announce(bg.handle,'Shielding 330 sats',false);
+ assert.equal(await page.runPageAction(sheet,'Merge',async()=>undefined),false);
+ bg.finish();await bg.handle.settled();await flush();
+ assert.equal(states.at(-1).title,'Shielding 330 sats');
+ assert.equal(states.at(-1).done,true);
+});
+
+test('an empty press releases a wallet announcement in its finally',async()=>{
+ const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats');
+ let busy=true;
+ assert.equal(await page.runPageAction(sheet,'Merge',async()=>{
+  sheet.announce(bg.handle,'Shielding 330 sats',busy);
+  assert.equal(states.length,0);
+  return undefined;
+ },{finished:()=>{busy=false;}}),false);
+ assert.equal(busy,false);
+ assert.equal(states.at(-1).title,'Shielding 330 sats');
+ bg.finish();await bg.handle.settled();
+});
+
+for(const kind of ['handle','throw'] as const){
+ test(`the user's ${kind} takes priority over an announcement during the press`,async()=>{
+  const states:any[]=[],sheet=pageSheet(s=>states.push(s)),bg=background('Shielding 330 sats'),own=background('Merge');
+  const pressing=page.runPageAction(sheet,'Merge',async()=>{
+   sheet.announce(bg.handle,'Shielding 330 sats',true);
+   if(kind==='throw')throw new Error('Merge failed');
+   return own.handle;
+  });
+  own.finish();assert.equal(await pressing,kind==='handle');
+  assert.equal(states.at(-1).title,'Merge');
+  assert.equal(states.at(-1).error,kind==='throw'?'Merge failed':undefined);
+  sheet.clear();assert.equal(states.at(-1).title,'Shielding 330 sats');
+  bg.finish();await bg.handle.settled();
+ });
+
+ test(`a ${kind} from an old session leaves the replacement sheet alone`,async()=>{
+  const states:any[]=[],sheet=pageSheet(s=>states.push(s)),old=background('Old merge'),replacement=background('New shielding'),start=deferred();
+  let failures=0;
+  const pressing=page.runPageAction(sheet,'Old merge',async()=>{
+   await start.promise;
+   if(kind==='throw')throw new Error('Old failure');
+   return old.handle;
+  },{failed:()=>{failures++;}});
+  sheet.stop();sheet.announce(replacement.handle,'New shielding',false);
+  start.resolve();old.finish();assert.equal(await pressing,false);
+  assert.equal(failures,0);
+  assert.ok(states.length>0&&states.every(state=>state.title==='New shielding'));
+  replacement.finish();await replacement.handle.settled();
+ });
+}
+
 const userPayment=async(sheet:ReturnType<typeof pageSheet>,outcome:'ok'|'fail')=>{
  const gate=deferred(),own=shieldedHandle({title:'Sending 500 sats',steps:['Prove','Sent'],railId:'shielded'},async()=>{await gate.promise;if(outcome==='fail')throw new Error('Something changed after you reviewed this payment. Review it again.');return {};});
  sheet.begin('Private payment');sheet.announce(own,'Sending 500 sats',true);const owner=sheet.watch(own,'Private payment');
