@@ -16,6 +16,7 @@ class TestElement extends EventTarget {
  matches(selector:string):boolean{return selector.split(',').some(part=>{const s=part.trim(),classes=s.startsWith('.')?s.slice(1).split('.'):[],attribute=/^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(s);return s===this.tag||classes.length>0&&classes.every(name=>this.classes.has(name))||!!attribute&&attribute[1]! in this.attributes&&(attribute[2]===undefined||this.attributes[attribute[1]!]===attribute[2]);});}
  closest(selector:string):TestElement|null{return this.matches(selector)?this:this.parent?.closest(selector)??null;}
  querySelectorAll(selector:string):TestElement[]{return this.children.flatMap(child=>[...child.matches(selector)?[child]:[],...child.querySelectorAll(selector)]);}
+ querySelector(selector:string):TestElement|null{return this.querySelectorAll(selector)[0]??null;}
  getAttribute(name:string){return this.attributes[name]??null;}
  animate(keyframes:Keyframe[],timing:KeyframeAnimationOptions){let finish=()=>{};const finished=new Promise<void>(resolve=>{finish=resolve;}),record={keyframes,timing,finish,cancelled:false};this.animations.push(record);return {finished,cancel:()=>{record.cancelled=true;}};}
  setPointerCapture(id:number){this.captured.add(id);}
@@ -42,6 +43,7 @@ function sheet(o:{previous?:boolean;next?:boolean;onAction?:()=>void}={previous:
  return {doc,surface,head,title,body,content,dock,dispose,actions,pages:()=>surface.querySelectorAll('[data-sheet-page]'),dismissed:()=>actions.filter(action=>action==='close').length};
 }
 const land=async(s:ReturnType<typeof sheet>)=>{for(const page of s.pages())page.animations.at(-1)?.finish();await new Promise(resolve=>setImmediate(resolve));};
+const pullIndicator=(doc:TestDocument,surface:TestElement)=>{const node=new TestElement(doc,'div',surface);node.classList.add('wallet-pull-refresh');new TestElement(doc,'span',node);return node;};
 
 test('the sheet decision closes on a long or fast downward drag from the top and pages on a long or fast sideways one',()=>{
  for(const [dx,dy,ms,top,expected] of [
@@ -313,10 +315,11 @@ test('mouse, touch and pen contacts use the same primary-pointer dismissal path 
 });
 
 test('pulling down from the top refreshes once and publishes its progress',async()=>{
- const doc=new TestDocument(),surface=new TestElement(doc),states:boolean[]=[];let refreshes=0;
+ const doc=new TestDocument(),surface=new TestElement(doc),indicator=pullIndicator(doc,surface),states:boolean[]=[];let refreshes=0;
  const dispose=bindPullToRefresh(element(surface),async()=>{refreshes++;},{distance:60,onState:state=>states.push(state.refreshing)});
  pointer(surface,'pointerdown',0,0,0);pointer(doc,'pointermove',0,70,100);assert.ok(surface.classes.has('is-pulling-to-refresh'));
- pointer(doc,'pointermove',0,5,110);assert.equal(surface.values.get('--wallet-pull-distance'),'3px');assert.equal(surface.classes.has('is-pull-ready'),false);
+ pointer(doc,'pointermove',0,5,110);assert.equal(indicator.values.get('--wallet-pull-distance'),'3px');assert.equal(surface.classes.has('is-pull-ready'),false);
+ assert.equal(surface.values.size,0,'the page itself carries no pull distance, so a pull restyles the indicator alone');
  pointer(doc,'pointermove',0,70,115);pointer(doc,'pointerup',0,70,120);
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(refreshes,1);assert.equal(states.at(-1),false);assert.equal(surface.classes.size,0);dispose();
@@ -391,9 +394,9 @@ test('a still or slightly upward first move keeps the pull, while a clear upward
 });
 
 test('the page follows a pull with resistance, arms at the threshold and holds open while it syncs',async()=>{
- const doc=new TestDocument(),surface=new TestElement(doc);let finish=()=>{};
+ const doc=new TestDocument(),surface=new TestElement(doc),indicator=pullIndicator(doc,surface);let finish=()=>{};
  const dispose=bindPullToRefresh(element(surface),()=>new Promise<void>(resolve=>{finish=resolve;}));
- const offset=()=>parseFloat(surface.values.get('--wallet-pull-distance')??'0'),pulls=[20,60,96,200],armed:boolean[]=[];
+ const offset=()=>parseFloat(indicator.values.get('--wallet-pull-distance')??'0'),pulls=[20,60,96,200],armed:boolean[]=[];
  pointer(surface,'pointerdown',0,0,0);
  const seen=pulls.map((y,i)=>{pointer(doc,'pointermove',0,y,10*(i+1));armed.push(surface.classes.has('is-pull-ready'));return offset();});
  assert.ok(seen.every((at,i)=>at>pulls[i]!*.4&&at<pulls[i]!*.6&&(i===0||at>seen[i-1]!)),`${seen}`);
@@ -402,7 +405,7 @@ test('the page follows a pull with resistance, arms at the threshold and holds o
  assert.equal(offset(),seen[2],'held where the pull armed');assert.ok(surface.classes.has('is-pull-refreshing'));
  assert.equal(surface.classes.has('is-pulling-to-refresh'),false,'no longer under the finger, so it eases into place');
  await new Promise(resolve=>setImmediate(resolve));assert.equal(offset(),seen[2]);finish();await new Promise(resolve=>setImmediate(resolve));
- assert.equal(surface.values.size,0);assert.equal(surface.classes.size,0);dispose();
+ assert.equal(indicator.values.size,0);assert.equal(surface.values.size,0);assert.equal(surface.classes.size,0);dispose();
 });
 
 test('a pull tells the page only when it shows, arms, syncs and ends',async()=>{
@@ -415,11 +418,11 @@ test('a pull tells the page only when it shows, arms, syncs and ends',async()=>{
 
 test('a refresh with nothing to do, as during a rate-limit pause, still puts the indicator away',async()=>{
  for(const refresh of [()=>{},async()=>{}]){
-  const doc=new TestDocument(),surface=new TestElement(doc),shown:boolean[]=[];
+  const doc=new TestDocument(),surface=new TestElement(doc),indicator=pullIndicator(doc,surface),shown:boolean[]=[];
   const dispose=bindPullToRefresh(element(surface),refresh,{distance:60,onState:s=>shown.push(s.distance>0||s.refreshing)});
   pointer(surface,'pointerdown',0,0,0);pointer(doc,'pointermove',0,90,50);pointer(doc,'pointerup',0,90,60);
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(shown.at(-1),false);assert.equal(surface.values.size,0);assert.equal(surface.classes.size,0);dispose();
+  assert.equal(shown.at(-1),false);assert.equal(indicator.values.size,0);assert.equal(surface.values.size,0);assert.equal(surface.classes.size,0);dispose();
  }
 });
 

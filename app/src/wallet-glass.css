@@ -528,6 +528,8 @@
 .stock-page .receive-portal::before{inset:0;border-radius:inherit;border-color:rgba(255,255,255,.78)}
 .stock-page .receive-portal .receive-qr-wrap{background:#fffdf8;box-shadow:inset 0 1px 0 #fff,0 12px 28px -18px rgba(16,53,84,.25),0 0 0 5px rgba(255,255,255,.22)}
 .stock-page .stock-dock button:focus-visible,.stock-page .stock-tabs button:focus-visible{outline:2px solid var(--or-ink);outline-offset:-3px}
+/* Only the open sheet reads the drag below. Inherited, every element inside it would restyle on each finger move, which costs most of the frame. */
+@property --wallet-sheet-drag{syntax:'<length>';inherits:false;initial-value:0px}
 @media(max-width:760px){
  .stock-page.has-dock .stock-panel.is-open{transform:translate3d(0,var(--wallet-sheet-drag,0px),0)}
  .stock-page.has-dock .stock-panel.has-liquid-refraction{-webkit-backdrop-filter:var(--wallet-glass-filter) blur(var(--sheet-blur)) saturate(1.4);backdrop-filter:var(--wallet-glass-filter) blur(var(--sheet-blur)) saturate(1.4)}

@@ -261,16 +261,18 @@ export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<v
  const doc=surface.ownerDocument,threshold=options.distance??96;
  let pointer:{id:number;y:number;x:number;distance:number}|undefined,refreshing=false,disposed=false,suppressUntil=0,shown=phase(IDLE);
  const flag=(name:string,on:boolean)=>{if(on)surface.classList.add(name);else surface.classList.remove(name);};
+ // The distance goes on the indicator, the only element that reads it: on the page it is inherited, so every finger move restyles the whole wallet.
+ const offset=(distance?:number)=>{const node=surface.querySelector<HTMLElement>('.wallet-pull-refresh');if(distance===undefined)node?.style.removeProperty('--wallet-pull-distance');else node?.style.setProperty('--wallet-pull-distance',`${distance}px`);};
  // Each state re-renders the whole wallet, so the page hears only a change of phase; the offset moves through the CSS variable.
  const notify=(state:PullToRefreshState)=>{if(phase(state)===shown)return;shown=phase(state);options.onState?.(state);};
  const publish=(state:PullToRefreshState)=>{
-  surface.style.setProperty('--wallet-pull-distance',`${pullOffset(state.distance)}px`);
+  offset(pullOffset(state.distance));
   flag('is-pulling-to-refresh',!state.refreshing);
   flag('is-pull-ready',state.ready);
   flag('is-pull-refreshing',state.refreshing);
   notify(state);
  };
- const reset=(id?:number)=>{if(id!==undefined)try{if(surface.hasPointerCapture(id))surface.releasePointerCapture(id);}catch{}pointer=undefined;surface.style.removeProperty('--wallet-pull-distance');flag('is-pulling-to-refresh',false);flag('is-pull-ready',false);};
+ const reset=(id?:number)=>{if(id!==undefined)try{if(surface.hasPointerCapture(id))surface.releasePointerCapture(id);}catch{}pointer=undefined;offset();flag('is-pulling-to-refresh',false);flag('is-pull-ready',false);};
  const atTop=(target:Element|null)=>{
   const panel=target?.closest<HTMLElement>('.stock-panel');
   if(panel?.closest('.stock-page.has-dock'))return false;
@@ -314,7 +316,7 @@ export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<v
   void Promise.resolve().then(refresh).catch(error=>options.onError?.(error)).finally(()=>{
    refreshing=false;
    if(disposed)return;
-   surface.style.removeProperty('--wallet-pull-distance');flag('is-pulling-to-refresh',false);flag('is-pull-ready',false);flag('is-pull-refreshing',false);
+   offset();flag('is-pulling-to-refresh',false);flag('is-pull-ready',false);flag('is-pull-refreshing',false);
    notify(IDLE);
   });
  };
@@ -335,7 +337,7 @@ export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<v
  doc.addEventListener('visibilitychange',hidden);doc.defaultView?.addEventListener('blur',cancel);
  return()=>{
   if(disposed)return;disposed=true;refreshing=false;suppressUntil=0;if(pointer)reset(pointer.id);
-  surface.style.removeProperty('--wallet-pull-distance');flag('is-pulling-to-refresh',false);flag('is-pull-ready',false);flag('is-pull-refreshing',false);
+  offset();flag('is-pulling-to-refresh',false);flag('is-pull-ready',false);flag('is-pull-refreshing',false);
   notify(IDLE);
   surface.removeEventListener('pointerdown',down);surface.removeEventListener('lostpointercapture',cancel);surface.removeEventListener('click',click,true);
   doc.removeEventListener('pointermove',move);doc.removeEventListener('touchmove',panning);doc.removeEventListener('pointerup',up);doc.removeEventListener('pointercancel',cancel);
