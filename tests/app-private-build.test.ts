@@ -144,9 +144,12 @@ test('a private wallet offers no Bitcoin or renewal action its transport cannot 
  assert.ok(wallet.includes(`{batchStreams?' Other Bitcoin addresses use a batch swap.`));
  assert.ok(wallet.includes(`{!lightningOn?' This server does not carry Lightning payments over private networking yet.'`));
  assert.ok(wallet.includes(`{lightningOn&&to.trim()&&`));
- assert.match(wallet,/expiring>0&&\(batchStreams\?<button[^\n]*?>Renew expiring sats<\/button>:/);
- assert.match(wallet,/^import \{PRIVATE_FLAG\} from '\.\/private-boot(\.ts)?';$/m);
- assert.ok(wallet.includes('turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address.'));
+ assert.match(wallet,/expiryAction=\{batchStreams,/);
+ assert.match(wallet,/<WalletExpiryNotice[^\n]+\{\.\.\.expiryAction\}/);
+ assert.match(wallet,/<WalletExpiryReceive[^\n]+\{\.\.\.expiryAction\}/);
+ const expiry=read('app/src/wallet-expiry.tsx');
+ assert.match(expiry,/^import \{PRIVATE_FLAG\} from '\.\/private-boot(\.ts)?';$/m);
+ assert.ok(expiry.includes('turn private networking off: remove {PRIVATE_FLAG} from this site&apos;s local storage, then open this page again without ?private=1 in its address.'));
  assert.ok(read('app/src/private-boot.ts').includes("To turn private networking off, remove ${PRIVATE_FLAG} from this site's local storage, then open this page again without ?private=1 in its address."),'a link with ?private=1 sets the flag again on reload');
 });
 

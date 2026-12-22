@@ -2,9 +2,9 @@ import {ArkAddress,DefaultVtxo,DescriptorIdentity,IndexedDBContractRepository,In
 import {UnsupportedRoute,createSwapClient,isBtcAssetLenient,type AssetSwapRepository,type CorridorSwapRecord,type Quote,type ReceiveOptions,type ReceiveRequest,type SwapClient,type SwapClientConfig,type SwapRailClient,type SwapUpdate} from '@arkade-os/swap';
 import {hex} from '@scure/base';
 import {isCurrentContractVersion} from '@arkade-os/swap/advanced';
-import {bitcoinTarget,bitcoinTerms} from './bitcoin-send.ts';
+import {bitcoinTerms} from './bitcoin-send.ts';
+import {bitcoinTarget} from './rails.ts';
 import {recoveryPhraseOf} from '../../packages/protocol/src/wallet-keys.ts';
-import {BTC_ASSET} from '../../packages/protocol/src/rollup/constants.ts';
 import {depositFeeOf} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import {DUST} from './pool.ts';
 import {EXECUTOR_BASE} from './network-privacy.ts';
@@ -35,6 +35,7 @@ export interface PrivateLightningService extends SwapRailClient,Pick<SwapClient,
  repairRecovery(outpoint:string):Promise<LightningRecovery>;
  startRecovery(outpoint:string):Promise<void>;
  pauseRecovery():Promise<void>;
+ recoveryRunning():boolean;
  [Symbol.asyncDispose]():Promise<void>;
 }
 export const lightningOwner=async(wallet:Pick<Wallet,'identity'>)=>hex.encode(await wallet.identity.xOnlyPublicKey());
@@ -90,7 +91,7 @@ const STALE_ALLOCATION_MS=10*60_000;
 const tooLate=(coin:{txid:string;vout:number;value:number;expiresAt?:Date},now:number)=>coin.expiresAt instanceof Date&&needsRenewal([{txid:coin.txid,vout:coin.vout,value:coin.value,expiresAt:coin.expiresAt.getTime()}],now,PAYOUT_FLOOR_MS);
 const terminal=new Set(['paid','claimed','refunded','lapsed','failed','cancelled','filled']);
 const artifactEnded=(artifact:LightningArtifact)=>artifact.state==='ended';
-const biggestNote=(wallet:ShieldedWallet)=>{try{return Number(wallet.account.spendableNotes(BTC_ASSET,wallet.inFlight).reduce((max,n)=>n.amount>max?n.amount:max,0n));}catch{return 0;}};
+const biggestNote=(wallet:ShieldedWallet)=>Number(wallet.noteSummary().free.largest);
 /** An exit's payout came from a pool batch, so it owes no fee unless `charged` (see feeRefused). */
 const feeOn=(wallet:ShieldedWallet,sats:bigint,coin?:{txid:string},charged=false)=>{const fee=wallet.depositFee;return fee&&(charged||!(coin&&wallet.isPoolPayout(coin)))?depositFeeOf(fee,sats):0n;};
 export class LightningSessionBusy extends Error {constructor(){super('This Lightning payment is running in another tab. It continues there, and this tab takes it over if that tab closes.');}}
@@ -275,7 +276,13 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    const reserved=exitScripts.has(coin.script)?await acquireSession(exitReservation(owner,coin.script)).catch(()=>undefined):async()=>{};
    if(!reserved)continue;
    const controller=new AbortController();shieldingControllers.set(outpoint,controller);
-   const task=(async()=>{try{const release=await acquireSession(recoveryLock(owner,outpoint));try{
+   const task=(async()=>{try{
+    const release=await acquireSession(recoveryLock(owner,outpoint)).catch(error=>{
+     if(error instanceof LightningSessionBusy)return undefined;
+     throw error;
+    });
+    if(!release)return;
+    try{
     if(await recovery.held(outpoint))return;
     const attempts=(await journal.list(String(wallet.self.owner),pool)).filter(record=>record.kind==='shield'&&record.reference===outpoint),existing=attempts.find(record=>record.state!=='dropped'),baseId=`lightning-shield-${outpoint}`;
     let id=existing?.id??baseId;
@@ -499,6 +506,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   assertOpen();await wallet.restoreLightningSpends(journal);await discovery.markets();const resolution=await discovery.resolve(input),bitcoin=resolution.take.corridor==='onchain';
   const send=resolution.give.corridor==='arkade'&&(resolution.take.corridor==='lightning'||bitcoin),receive=resolution.give.corridor==='lightning'&&resolution.take.corridor==='arkade';
   if(!send&&!receive)throw new Error('Choose a Lightning or Bitcoin payment.');
+  if(send)wallet.assertChecked();
   const amount=resolution.amount?.value;
   if(amount===undefined||amount<=0n||amount>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('A swap needs a valid whole-sat amount');
   if(bitcoin&&(!companion.onchainProvider||!input.to||!bitcoinTarget(input.to)||input.amountOn!=='take'||input.amount!==amount||amount<BigInt(DUST)))throw new Error('This Bitcoin swap needs a Taproot address and a valid recipient amount.');
@@ -620,7 +628,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   });
   const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now())await close(session);else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
   timer=setTimeout(()=>void tick(),20_000);
-  return {resolve:input=>discovery.resolve(input),markets:()=>discovery.markets(),quote,accept,receive,receiveBitcoin,exitPayout,registerPayouts:(records,signal)=>registerPayouts(records,true,signal),getActivityHistory,recordLightning,quoteRecovery,getRecovery:recovery.get,prepareRecovery:recovery.prepare,repairRecovery:recovery.repair,startRecovery:recovery.start,pauseRecovery:recovery.pause,
+  return {resolve:input=>discovery.resolve(input),markets:()=>discovery.markets(),quote,accept,receive,receiveBitcoin,exitPayout,registerPayouts:(records,signal)=>registerPayouts(records,true,signal),getActivityHistory,recordLightning,quoteRecovery,getRecovery:recovery.get,prepareRecovery:recovery.prepare,repairRecovery:recovery.repair,startRecovery:recovery.start,pauseRecovery:recovery.pause,recoveryRunning:recovery.running,
    onUpdate(listener){for(const update of updates.values())listener(update);listeners.add(listener);return()=>listeners.delete(listener);},[Symbol.asyncDispose]:dispose};
  }catch(error){await dispose();throw error;}
 }

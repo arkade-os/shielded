@@ -20,11 +20,11 @@ import {WATCHDOG_MS,epochCatchUp} from '../src/shielded/epoch-sync.ts';
 import {epochFreshAccount,epochMatchesPool} from '../src/shielded/epoch-checkpoint.ts';
 import {epochTransferBody,type EpochSpendBody} from '../src/shielded/epoch-pool.ts';
 import type {SubmitMember} from '../src/shielded/submit.ts';
-import {poolApiOf,rejected,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
+import {poolApiOf,rejected,type ArkCoin,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
-import {failedSend,historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
+import {errorText,failedSend,historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
-import {lnurlShieldedRail} from '../src/shielded/lightning.ts';
+import {lightningRails,lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
 import {PAUSED_ERROR,payTarget} from '../app/src/rollup-client.ts';
 import {sendTarget} from '../app/src/wallet-assets.ts';
@@ -436,6 +436,43 @@ test('private offline startup retains a saved snapshot when supplied status has 
  try{
   assert.equal(wallet.resumed,true);assert.equal(wallet.account.epochLen,4);assert.equal(wallet.batchCount(),6);
   assert.match(wallet.repositoryError!,/^Opened without the pool, so the saved notes are unchecked/);
+ }finally{await wallet.dispose();}
+});
+
+test('an offline open leaves the notes unchecked, and the tick whose load checks them tells the change listeners',async()=>{
+ const {wallet,pool}=await offlineWallet(),seen:boolean[]=[];
+ try{
+  assert.equal(wallet.unchecked,true);
+  wallet.onShieldedChange(()=>seen.push(wallet.unchecked));
+  pool.down=false;await (wallet as any).tick();
+  assert.deepEqual([wallet.unchecked,seen.includes(false)],[false,true]);
+ }finally{await wallet.dispose();}
+});
+
+test('the note summary reads the notes a payment may choose now apart from held ones, per asset, and is empty, not a throw, until the account can anchor',async()=>{
+ const wallet=await open();
+ try{
+  await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n},{amount:40n,asset:assetFieldOfId(TOKEN)}]);
+  wallet.notes.inFlight.add(wallet.account.notes().find(n=>n.amount===400n)!.nullifier);
+  assert.deepEqual(wallet.noteSummary(),{free:{count:3,largest:300n,topThree:600n,total:600n},all:{count:4,largest:400n,topThree:900n,total:1000n}});
+  assert.deepEqual([wallet.noteSummary(assetFieldOfId(TOKEN)).free,wallet.maxPrivatePayment()],[{count:1,largest:40n,topThree:40n,total:40n},600n]);
+  wallet.account.spendableNotes=()=>{throw new Error('cannot anchor yet');};
+  const none={count:0,largest:0n,topThree:0n,total:0n};
+  assert.deepEqual([wallet.noteSummary(),wallet.maxPrivatePayment()],[{free:none,all:none},0n]);
+ }finally{await wallet.dispose();}
+});
+
+test('the note summary\'s all view leaves out a slow-path note, as a payment cannot choose it either',async()=>{
+ const fake=epochPool(hash,4),{keys,self}=shieldedKeysOf(hash,'11'.repeat(32)),repository=new InMemoryShieldedNoteRepository(),saved=EpochAccount.owning(hash,keys,{epochLen:4});
+ fake.land('spend',[await fake.deposit(self,900n)]);
+ while(fake.state.batchCount<8)fake.land();
+ fake.land('spend',await Promise.all([100n,200n].map(amount=>fake.deposit(self,amount))));
+ await epochCatchUp(saved,fake.api);
+ await repository.saveAccount(TOKEN,{v:2,token:TOKEN,account:saved.snapshot(),sent:{},listings:[],links:[]});
+ const wallet=await open({repository,fetcher:fetcherOf(fake.api)});
+ try{
+  clearTimeout((wallet as any).timer);
+  assert.deepEqual([wallet.account.notes().map(n=>n.amount).sort(),wallet.noteSummary().all],[[100n,200n,900n],{count:2,largest:200n,topThree:300n,total:300n}]);
  }finally{await wallet.dispose();}
 });
 
@@ -906,6 +943,61 @@ test('merge can be asked to consolidate down to a single note, and never past it
  }finally{await wallet.dispose();await lone.dispose();}
 });
 
+test('mergeLargest joins the two largest free notes now, though merge is backing off, and a failed mergeLargest backs merge off',async()=>{
+ const wallet=await open(),seen:string[]=[];
+ try{
+  await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n}]);
+  wallet.prover={prove:async()=>{throw new Error('not proving here');}};
+  wallet.notes.inFlight.add(wallet.account.notes().find(n=>n.amount===400n)!.nullifier);
+  (wallet as any).mergeRetryAt=Date.now()+60_000;
+  assert.equal(await wallet.merge(BTC_ASSET,1),undefined);
+  wallet.onAction(handle=>seen.push(handle.title));
+  const handle=await wallet.mergeLargest(BTC_ASSET);
+  const held=wallet.account.notes().filter(n=>wallet.inFlight.has(n.nullifier)).map(n=>n.amount).sort();
+  assert.deepEqual([handle?.title,held,seen.at(-1)],['Merging two notes',[200n,300n,400n],'Merging two notes']);
+  (wallet as any).mergeRetryAt=0;
+  await assert.rejects(handle!.settled(),/not proving here/);
+  assert.ok((wallet as any).mergeRetryAt>Date.now());
+  await flush();
+  assert.deepEqual(wallet.account.notes().filter(n=>wallet.inFlight.has(n.nullifier)).map(n=>n.amount),[400n],'the failed merge frees both its notes');
+ }finally{await wallet.dispose();}
+});
+
+test('a mergeLargest that lands makes the joined note the largest free note and leaves no note reserved',async()=>{
+ const wallet=await open();
+ try{
+  const pool=await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n}]);
+  (wallet as any).submit=async(members:SubmitMember[])=>{await wallet.account.apply(pool.land('join',members.map(m=>posted(m.built))));return {};};
+  await (await wallet.mergeLargest(BTC_ASSET))!.settled();await flush();
+  assert.deepEqual([wallet.account.notes().map(n=>n.amount).sort(),wallet.noteSummary().free.largest,wallet.inFlight.size],[[100n,200n,700n],700n,0]);
+ }finally{await wallet.dispose();}
+});
+
+for(const method of ['merge','mergeLargest'] as const)for(const reason of ['stopped','too-few-notes'] as const){
+ test(`${method} reports ${reason} once when it cannot start`,async()=>{
+  const wallet=await open(),skips:string[]=[];
+  const skipped=(value:string)=>{skips.push(value);};
+  try{
+   if(reason==='stopped')await wallet.dispose();
+   else await fundPrivate(wallet,[{amount:400n}]);
+   const result=method==='merge'?await wallet.merge(BTC_ASSET,1,skipped):await wallet.mergeLargest(BTC_ASSET,skipped);
+   assert.deepEqual([result,skips],[undefined,[reason]]);
+  }finally{if(reason!=='stopped')await wallet.dispose();}
+ });
+}
+
+test('merge reports cooling once after a failed merge',async()=>{
+ const wallet=await open(),skips:string[]=[];
+ try{
+  await fundPrivate(wallet,[{amount:400n},{amount:500n}]);
+  wallet.prover={prove:async()=>{throw new Error('proof failed');}};
+  const handle=await wallet.merge(BTC_ASSET,1);
+  assert.ok(handle);await assert.rejects(handle.settled(),/proof failed/);
+  const result=await wallet.merge(BTC_ASSET,1,reason=>{skips.push(reason);});
+  assert.deepEqual([result,skips],[undefined,['cooling']]);
+ }finally{await wallet.dispose();}
+});
+
 test('accepting a lower schedule never lowers the one already accepted',async()=>{
  const wallet=await open({depositFee:feeOf(500)});
  try{
@@ -1095,6 +1187,35 @@ test('generic native selection excludes shield inputs and output txids while dis
  }finally{proof.resolve();await finished;await wallet.dispose();}
 });
 
+test('wallet coin expiry excludes payouts and each application reservation',async()=>{
+ const wallet=await open(),now=1_000_000;
+ const due=(byte:string,value:number)=>({...coin(byte.repeat(32),value),expiresAt:now+1});
+ const pending=due('aa',1000),used=due('bb',2000),selfSend=due('cc',4000),payout=due('dd',8000);
+ const coins=[pending,{...pending,vout:1,value:520},used,{...used,vout:1,value:530},selfSend,{...selfSend,vout:1},payout];
+ try{
+  (wallet as any).pendingOutpoints=()=>new Set([`${pending.txid}:0`]);
+  (wallet as any).used.add(`${used.txid}:0`);
+  (wallet as any).usedTxids.add(selfSend.txid);
+  wallet.account.txids.add(payout.txid);
+  assert.deepEqual(wallet.coinExpiry(coins,now),{expiring:1050,pastExpiry:0,swept:0,soonestExpiry:now+1});
+ }finally{await wallet.dispose();}
+});
+
+test('wallet coin expiry leaves the summary empty while its reservation journal cannot be read',async()=>{
+ const wallet=await open(),now=1_000_000;
+ const coins=[{...coin('aa'.repeat(32),1000),expiresAt:now+1}];
+ let unavailable=true;
+ try{
+  (wallet as any).pendingOutpoints=()=>{
+   if(unavailable)throw new Error('The payment journal cannot be read.');
+   return new Set();
+  };
+  assert.deepEqual(wallet.coinExpiry(coins,now),{expiring:0,pastExpiry:0,swept:0});
+  unavailable=false;
+  assert.deepEqual(wallet.coinExpiry(coins,now),{expiring:1000,pastExpiry:0,swept:0,soonestExpiry:now+1});
+ }finally{await wallet.dispose();}
+});
+
 test('overlapping native operations block shielding across coin lookup and keep the guard until both finish',async t=>{
  const wallet=await open(),input=coin(),lookup=deferred<ReturnType<typeof coin>[]>(),sent=deferred<string>(),settled=deferred<string>();
  readyDeposit(wallet);wallet.prover={prove:async()=>{throw new Error('unexpected shield');}};
@@ -1112,6 +1233,77 @@ test('overlapping native operations block shielding across coin lookup and keep 
   assert.deepEqual(sendArgs,[recipient]);assert.deepEqual(settleArgs,[undefined,callback]);
   const handle=await wallet.shield([input]);assert.ok(handle);await assert.rejects(handle.settled(),/unexpected shield/);
  }finally{lookup.resolve([]);sent.resolve('sent');settled.resolve('settled');await Promise.all([sending,settling]);await wallet.dispose();}
+});
+
+for(const method of ['shield','renew'] as const)for(const timing of ['before','after'] as const){
+ test(`${method} reports busy once ${timing} reading coins`,async t=>{
+  const wallet=await open(),lookup=deferred<ArkCoin[]>(),sent=deferred<string>(),skips:string[]=[];
+  let reads=0;
+  wallet.coins=async()=>{reads++;return lookup.promise;};
+  t.mock.method(Wallet.prototype,'send',async()=>sent.promise);
+  const skipped=(reason:string)=>{skips.push(reason);};
+  const start=()=>method==='shield'?wallet.shield(undefined,skipped):wallet.renew(undefined,skipped);
+  const earlier=timing==='after'?start():undefined;
+  const sending=wallet.send({address:POOL_ADDRESS,amount:330});
+  try{
+   const attempt=earlier??start();
+   lookup.resolve([{...coin(),...(method==='renew'?{expiresAt:Date.now()}: {})}]);
+   assert.deepEqual([await attempt,reads,skips],[undefined,timing==='after'?1:0,['busy']]);
+  }finally{lookup.resolve([]);sent.resolve('sent');await sending;await wallet.dispose();}
+ });
+}
+
+const shieldReasons=[
+ ['explicit empty input','nothing-to-shield'],['empty coin discovery','nothing-to-shield'],['automatic payouts','nothing-to-shield'],
+ ['held outpoint','already-moving'],['held transaction','already-moving'],['pending outpoint','already-moving'],
+ ['expiring payout','near-expiry'],['already-expired payout','near-expiry'],['small payout','below-minimum'],
+ ['unlisted asset','unlisted-asset'],['two listed assets','mixed-assets'],
+] as const;
+for(const [input,reason] of shieldReasons){
+ test(`shield reports ${reason} once for ${input}`,async()=>{
+  const wallet=await open(),skips:string[]=[];
+  const candidate:ArkCoin=coin(),otherAsset='bb'.repeat(32);
+  let coins:ArkCoin[]|undefined=[candidate];
+  try{
+   switch(input){
+   case 'explicit empty input':coins=[];break;
+   case 'empty coin discovery':coins=undefined;wallet.coins=async()=>[];break;
+   case 'automatic payouts':coins=undefined;wallet.account.txids.add(candidate.txid);wallet.coins=async()=>[candidate];break;
+   case 'held outpoint':(wallet as any).used.add(`${candidate.txid}:${candidate.vout}`);break;
+   case 'held transaction':(wallet as any).usedTxids.add(candidate.txid);break;
+   case 'pending outpoint':(wallet as any).pendingOutpoints=()=>new Set([`${candidate.txid}:${candidate.vout}`]);break;
+   case 'expiring payout':wallet.account.txids.add(candidate.txid);candidate.expiresAt=Date.now()+24*3600_000;break;
+   case 'already-expired payout':wallet.account.txids.add(candidate.txid);candidate.expiresAt=Date.now()-24*3600_000;candidate.swept=true;break;
+   case 'small payout':wallet.account.txids.add(candidate.txid);candidate.value=329;break;
+   case 'unlisted asset':candidate.assets=[{assetId:TOKEN,amount:1n}];break;
+   case 'two listed assets':
+    wallet.pool.status.pool!.reserves={[TOKEN]:'10',[otherAsset]:'10'};
+    candidate.assets=[{assetId:TOKEN,amount:1n},{assetId:otherAsset,amount:1n}];
+    break;
+   }
+   const result=await wallet.shield(coins,value=>{skips.push(value);});
+   assert.deepEqual([result,skips],[undefined,[reason]]);
+  }finally{await wallet.dispose();}
+ });
+}
+
+test('shield forwards its coins, payout setting and skip callback to the public planner',async()=>{
+ const wallet=await open(),explicit=[coin(undefined,329)],discovered=[coin(undefined,328)];
+ const calls:unknown[][]=[],skips:string[]=[];
+ const skipped=(reason:string)=>{skips.push(reason);};
+ wallet.coins=async()=>discovered;
+ wallet.planFor=(coins,skipPayouts,report?:(reason:'near-expiry')=>void)=>{
+  calls.push([coins,skipPayouts,report&&report===skipped]);
+  report?.('near-expiry');
+  return undefined;
+ };
+ try{
+  assert.equal(await wallet.shield(explicit,skipped),undefined);
+  assert.equal(await wallet.shield(undefined,skipped),undefined);
+  assert.equal(await wallet.shield(explicit),undefined);
+  assert.deepEqual(calls,[[explicit,false,true],[discovered,true,true],[explicit,false,undefined]]);
+  assert.deepEqual(skips,['near-expiry','near-expiry']);
+ }finally{await wallet.dispose();}
 });
 
 test('each native entrypoint releases its guard on failure and forwards explicit arguments unchanged',async t=>{
@@ -1458,14 +1650,23 @@ test('a landed claim whose id a restarted pool no longer knows reads included on
  try{
   await pool.fund(alice,[{amount:500n}]);await (await alice.mintLink(100n)).settled();const [link]=alice.links();
   clearTimeout((bob as any).timer);opened(bob,OPENING);
+  let polled=false;
   bob.api=(async(path:string,body?:{id:string})=>{
    if(path==='/spends'){const answer=await pool.api(path,body);await pool.api(`/spends/${body!.id}`);return answer;}
-   if(path.startsWith('/spends/'))throw Object.assign(new Error('Unknown spend; it may have expired or the server restarted.'),{status:404,instance:RESTARTED});
+   if(path.startsWith('/spends/')){
+    polled=true;
+    throw Object.assign(new Error('Unknown spend; it may have expired or the server restarted.'),{status:404,instance:RESTARTED});
+   }
    return pool.api(path,body);
   }) as PoolApi;
   t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});t.mock.method(performance,'now',()=>Date.now());
-  const handle=await bob.claimLink(link!.token),done=settledOf(handle),began=Date.now();
-  for(let i=0;handle.status==='pending'&&Date.now()-began<NATIVE_GRACE_MS+60_000;i++){for(let j=0;j<8;j++)await setImmediate();t.mock.timers.tick(1000);}
+  const handle=await bob.claimLink(link!.token),done=settledOf(handle),deadline=realNow()+30_000;
+  while(!polled&&handle.status==='pending'&&realNow()<deadline)await setImmediate();
+  if(polled){
+   await setImmediate();
+   t.mock.timers.tick(NATIVE_GRACE_MS+1);
+  }
+  while(handle.status==='pending'&&realNow()<deadline)await setImmediate();
   await flush();
   assert.deepEqual([handle.status==='pending'?'pending':await done,bob.shieldedBalance()],[undefined,100n],'the claim landed, and the account shows its own statement');
  }finally{t.mock.timers.reset();await alice.dispose();await bob.dispose();}
@@ -2574,6 +2775,40 @@ test('a refusal whose cause says the outcome is open stays open, and is never re
  }finally{await wallet.dispose();}
 });
 
+const UNCHECKED_TEXT='Payments from the pool wait until it has checked this wallet\'s notes.';
+const INVOICE='lntbs210n1p4dpvmxpp58d4nqkxz5htt4ctfhyvfqnx0947fyp4uvdyg3g9j6xhahn2dytrqdqqcqzzsxqyz5vqsp5nxkcjl99y7h0uyp34xwgw6cldflucq8r7ssk06vylsjld60lfzps9qxpqysgqrf3yfzavh34pu5t8ee9perqp35z6534k6q3m5v5xckdrm4l869yrxrm4pxslwvqtzql96m69hq7sxwptw5fry9u8h3twyrdenungqxcqafud53';
+const refusedAs=(message:string)=>(error:unknown)=>{assert.deepEqual([errorText(error),(error as {release?:unknown}).release,outcomeUnknown(error,true)],[message,true,false]);return true;};
+
+test('a private payment above the three largest free notes is refused at its quote, released, as held when held notes would cover it, else in the Send form\'s limit line',async()=>{
+ const wallet=await open(),route=(amount:number,units?:bigint)=>wallet.router().route({raw:recipient.address,amount,...(units?{assets:[{assetId:TOKEN,amount:units}]}:{})});
+ try{
+  await fundPrivate(wallet,[{amount:100n},{amount:200n},{amount:300n},{amount:400n},{amount:500n},{amount:9_007_199_254_740_993n,asset:assetFieldOfId(TOKEN)}]);
+  wallet.notes.inFlight.add(wallet.account.notes().find(n=>n.amount===500n)!.nullifier);
+  assert.deepEqual([(await route(900)).railId,(await route(330,9_007_199_254_740_993n)).railId],['shielded','shielded']);
+  for(const amount of [901,1200])await assert.rejects(route(amount),refusedAs(HELD_TEXT),String(amount));
+  await assert.rejects(route(1201),refusedAs('You can send up to 900 sats privately in one payment.'));
+  await assert.rejects(route(330,9_007_199_254_740_994n),refusedAs('Up to 9,007,199,254,740,993 units available privately.'));
+  assert.equal(wallet.inFlight.size,1,'no quote chose a note');
+ }finally{await wallet.dispose();}
+});
+
+test('an unchecked wallet refuses every quote its notes would pay, released, before choosing one; each Lightning rail\'s own quote asks no Lightning-address service first; Arkade coins still pay',async()=>{
+ const {wallet}=await offlineWallet(),decoded=ArkAddress.decode(POOL_ADDRESS),elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode(),btc=bech32.encode('tb',[0,...bech32.toWords(new Uint8Array(20).fill(1))]),asked:string[]=[];
+ const fetchImpl=async(input:string|URL)=>{
+  const url=new URL(String(input)),option=url.searchParams.get('paymentOption');asked.push(url.pathname);
+  return Response.json(url.pathname.endsWith('/bob')?{tag:'payRequest',callback:'https://pay.example/cb',minSendable:1000,maxSendable:100_000_000,metadata:'[["text/plain","bob"]]',paymentOptions:['shielded','arkade','lightning'].map(type=>({id:type,type}))}
+   :option==='lightning'?{pr:INVOICE,routes:[]}:{status:'OK',paymentOption:option,paymentDestination:option==='shielded'?recipient.address:elsewhere});
+ };
+ try{
+  for(const raw of [recipient.address,elsewhere,btc])await assert.rejects(wallet.router().route({raw,amount:400}),refusedAs(UNCHECKED_TEXT),raw);
+  for(const rail of lightningRails(wallet,exitPayouts().swaps!,fetchImpl as typeof fetch))
+   await assert.rejects(rail.quote({raw:rail.id==='lightning'?INVOICE:'bob@pay.example',amount:21},{} as never),refusedAs(UNCHECKED_TEXT),rail.id);
+  assert.deepEqual(asked,[]);
+  wallet.getSpendableVtxos=async()=>[{value:1000}] as never;
+  assert.deepEqual([(await wallet.router().route({raw:POOL_ADDRESS,amount:500})).railId,(await wallet.router().route({raw:btc,amount:600})).railId,wallet.inFlight.size],['ark','onchain',0]);
+ }finally{await wallet.dispose();}
+});
+
 test('the withdrawal\'s own build is marked whatever it says, and a synchronous refusal of the choice is marked too',async()=>{
  const built=await open();
  try{
@@ -2607,5 +2842,51 @@ test('renew says it started only right before it settles, and passes every error
   assert.equal(await wallet.renew(started),'renewed');assert.deepEqual([seen,calls],[1,1]);
   fail=true;
   assert.equal(await wallet.renew(started).catch((error:unknown)=>error),refused);assert.deepEqual([seen,calls],[2,2]);
+ }finally{await wallet.dispose();}
+});
+
+test('renew reports nothing-due once without starting settlement',async()=>{
+ const wallet=await open(),skips:string[]=[];let starts=0;
+ wallet.coins=async()=>[coin()];
+ try{
+  const result=await wallet.renew(()=>{starts++;},reason=>{skips.push(reason);});
+  assert.deepEqual([result,starts,skips],[undefined,0,['nothing-due']]);
+ }finally{await wallet.dispose();}
+});
+
+async function setRenewalVtxos(t:TestContext,wallet:ShieldedWallet,states:readonly {isSwept:boolean;expiresAt?:Date;expiresAtHeight?:number}[]){
+ const script=hex.encode(ArkAddress.decode(await wallet.getAddress()).pkScript),manager=await wallet.getContractManager();
+ const [contract]=await manager.getContracts({script});
+ assert.ok(contract);
+ const vtxos=states.map((state,vout)=>({...coin(),vout,script,createdAt:new Date(1),isSpent:false,isUnrolled:false,isPreconfirmed:true,commitmentTxIds:[],...state}));
+ t.mock.method(manager,'getContractsWithVtxos',async()=>[{contract,vtxos}]);
+}
+
+test('coin discovery keeps swept state even without a timestamp',async t=>{
+ const wallet=await open(),expiry=new Date(1);
+ try{
+  await setRenewalVtxos(t,wallet,[{isSwept:true,expiresAt:expiry},{isSwept:false,expiresAt:expiry},{isSwept:true,expiresAtHeight:123},{isSwept:true}]);
+  assert.deepEqual(await wallet.coins(),[
+   {...coin(),swept:true,expiresAt:1},
+   {...coin(),vout:1,swept:false,expiresAt:1},
+   {...coin(),vout:2,swept:true},
+   {...coin(),vout:3,swept:true},
+  ]);
+ }finally{await wallet.dispose();}
+});
+
+for(const [name,state,shouldRenew] of [
+ ['a swept coin due by timestamp',{isSwept:true,expiresAt:new Date(1)},true],
+ ['a past-expiry unswept coin',{isSwept:false,expiresAt:new Date(1)},true],
+ ['a swept coin with height-only expiry',{isSwept:true,expiresAtHeight:123},false],
+ ['a swept coin without expiry',{isSwept:true},false],
+ ['a swept coin outside the renewal window',{isSwept:true,expiresAt:new Date(Date.now()+26*3600_000)},false],
+] as const)test(`renew ${shouldRenew?'calls settle once with':'leaves alone'} ${name}`,async t=>{
+ const wallet=await open();
+ try{
+  await setRenewalVtxos(t,wallet,[state]);
+  const settle=t.mock.method(wallet,'settle',async()=>'renewed');
+  assert.equal((await wallet.coins()).length,1);
+  assert.deepEqual([await wallet.renew(),settle.mock.calls.map(call=>call.arguments)],shouldRenew?['renewed',[[]]]:[undefined,[]]);
  }finally{await wallet.dispose();}
 });

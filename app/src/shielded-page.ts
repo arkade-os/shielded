@@ -8,7 +8,7 @@ import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {rateLimitHolding,rateLimitHoldingMs} from '../../src/shielded/network-privacy.ts';
 import type {ShieldedWallet} from '../../src/shielded/wallet.ts';
 import {rejected,type ArkCoin} from '../../src/shielded/pool.ts';
-import {bitcoinTarget} from '../../src/shielded/bitcoin-send.ts';
+import {bitcoinTarget} from '../../src/shielded/rails.ts';
 import {isShieldedHandle,watchHandle,type StepState} from '../../src/shielded/handle.ts';
 import {pausedErrorText,satsText} from './rollup-client.ts';
 import {restoreNativeStorage} from './native-storage.ts';
@@ -249,7 +249,7 @@ export async function startPageLightning<C extends {dispose():Promise<void>},S e
    }
   }
  }catch(error){
-  if(!o.signal.aborted&&o.active())o.report(new Error(`Lightning could not start: ${errorText(error)}`));
+  if(!o.signal.aborted&&o.active())o.report(new Error(errorText(error)||'The action failed.'));
   if(o.signal.aborted&&!companion)void o.pairing.then(value=>value.dispose(),()=>{}).catch(()=>{});
   if(o.signal.aborted&&!lnurl)void pendingLnurl?.then(value=>value.dispose(),()=>{}).catch(()=>{});
  }
@@ -433,7 +433,7 @@ export type SheetState=StepState&{unknown?:boolean;retries?:boolean};
 export const AUTO_SHIELD_RAIL='shielded-deposit';
 export function pageSheet(render:(state:SheetState|undefined)=>void){
  type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown,unknown?:boolean,retries?:boolean)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
- let generation=0,active:Owner|undefined,state:SheetState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
+ let generation=0,session=0,active:Owner|undefined,state:SheetState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
  const watched=new WeakMap<PaymentHandle,Owner>(),announced=new WeakMap<PaymentHandle,string>();
  // Only the newest that has not succeeded: a running or failed one is watched (so announce's empty rejection handler is deliberate: a failure stays not-done).
  function flush(){const last=deferred.findLast(entry=>!entry.done);deferred=[];if(last)api.watch(last.handle,last.title,true);}
@@ -455,6 +455,7 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
  }
  const api={
   begin,
+  session(){const mine=session;return ()=>mine===session;},
   /** While a user action owns the sheet, a wallet-announced handle waits: run() watches it if it is its own, release() otherwise. */
   announce(next:PaymentHandle,title:string,userOwned:boolean){
    if(!userOwned){api.watch(next,title,true);return;}
@@ -477,12 +478,11 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
    return selected;
   },
   clear(){active?.dismiss();},
-  stop(){generation++;active?.attach(()=>{});active=undefined;state=undefined;deferred=[];},
+  stop(){generation++;session++;active?.attach(()=>{});active=undefined;state=undefined;deferred=[];},
  };
  return api;
 }
 
-type QuoteFunds={token?:string;notes:readonly {nullifier:bigint;asset:bigint;amount:bigint}[];inFlight:ReadonlySet<bigint>};
 export async function paymentStage(handle:PaymentHandle){
  const settled=handle.settled().then(()=>'settled' as const);
  let timer:ReturnType<typeof setTimeout>|undefined;
@@ -497,11 +497,34 @@ export async function paymentStage(handle:PaymentHandle){
 }
 
 export const readsArkCoins=(rail:string)=>!['shielded','shielded-withdraw','lnurl-shielded','lnurl-arkade','lightning','lnurl-lightning','onchain-swap'].includes(rail);
+export async function runPageAction(sheet:ReturnType<typeof pageSheet>,title:string,start:()=>Promise<PaymentHandle|undefined>,options:{live?:()=>boolean;settled?:()=>void;funded?:()=>void;failed?:(error:unknown)=>void;finished?:()=>void}={}){
+ const current=sheet.session(),live=()=>current()&&(options.live?.()??true);
+ let handle:PaymentHandle|undefined,owner:ReturnType<typeof sheet.begin>|undefined;
+ try{
+  handle=await start();
+  if(!handle||!live())return false;
+  owner=sheet.watch(handle,title);
+  if(await paymentStage(handle)==='funded'){options.funded?.();return false;}
+  options.settled?.();
+  return true;
+ }catch(error){
+  if(live()){
+   (owner??sheet.begin(title)).fail(error,outcomeUnknown(error,!!handle));
+   options.failed?.(error);
+  }
+  return false;
+ }finally{
+  options.finished?.();
+  if(live())sheet.release();
+ }
+}
+
+type QuoteFunds={token?:string;notes:readonly {nullifier:bigint;asset:bigint;amount:bigint}[];inFlight:ReadonlySet<bigint>;unchecked?:boolean};
 export function pageQuoteFunds(read:()=>QuoteFunds,invalidate:()=>void){
  const ordered=(rows:unknown[][])=>rows.map(row=>JSON.stringify(row)).sort();
  const fingerprint=(coins:readonly ArkCoin[])=>{
   const funds=read();
-  return JSON.stringify([funds.token,ordered(funds.notes.map(note=>[String(note.nullifier),String(note.asset),String(note.amount)])),[...funds.inFlight].map(String).sort(),
+  return JSON.stringify([funds.token,!!funds.unchecked,ordered(funds.notes.map(note=>[String(note.nullifier),String(note.asset),String(note.amount)])),[...funds.inFlight].map(String).sort(),
    ordered(coins.map(coin=>[coin.txid,coin.vout,coin.value,coin.expiresAt,ordered((coin.assets??[]).map(asset=>[asset.assetId,String(asset.amount)]))]))]);
  };
  let revision=0,coins:readonly ArkCoin[]=[],key=fingerprint(coins);
@@ -572,8 +595,16 @@ export async function retryReads(o:{sync?:()=>Promise<unknown>;refresh:()=>Promi
 
 // `started` plays the handle's part in run(): before it, nothing of the renewal exists yet.
 export async function renewPageCoins(renew:(started:()=>void)=>Promise<string|undefined>,sheet:ReturnType<typeof pageSheet>){
- const owner=sheet.begin('Renewing your coins');let started=false;
- owner.update(()=>({title:'Renewing your coins',steps:['Join the next batch swap','Renewed'],current:0}));
- try{const txid=await renew(()=>{started=true;});owner.update(s=>({...s,current:1,done:true}));return txid;}
- catch(error){owner.fail(error,outcomeUnknown(error,started));throw error;}
+ const title='Renewing your coins',current=sheet.session();let started=false,owner:ReturnType<typeof sheet.begin>|undefined;
+ const claim=()=>{
+  const claimed=sheet.begin(title);
+  claimed.update(()=>({title,steps:['Join the next batch swap','Renewed'],current:0}));
+  return claimed;
+ };
+ try{
+  const txid=await renew(()=>{started=true;if(current())owner=claim();});
+  if(!txid){owner?.dismiss();return undefined;}
+  if(current())(owner??claim()).update(s=>({...s,current:1,done:true}));
+  return txid;
+ }catch(error){if(current())(owner??claim()).fail(error,outcomeUnknown(error,started));throw error;}
 }

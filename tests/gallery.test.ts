@@ -81,7 +81,9 @@ const EXPECTED:[string,...string[]][]=[
  ['send-result-unknown-own','The pool has not confirmed this yet. It may still go through: check Activity before you try again.'],
  ['send-result-unknown-other','This payment may still go through. The wallet couldn’t confirm it, so check Activity before you send it again.','Details'],
  ['send-result-changed','Not sent','Something changed after you reviewed this payment. Review it again.'],
- ['send-compose-amount','Max','Amount (sats)','You can send up to 184,250 sats privately in one payment.','Your balance is held in separate notes, and one private payment can use three of them. To send more at once, merge the smallest notes, two at a time.','Merge two notes'],
+ ['send-compose-amount','Max','Amount (sats)','You can send up to 184,250 sats privately in one payment.','One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.','Merge two notes'],
+ ['send-combine-stopped','Merge two notes','This wallet has stopped. Reload the page to try again.'],
+ ['send-combine-too-few','Merge two notes',"There aren't two free notes to merge right now."],
  ['send-paste-nothing','Nothing to paste.'],
  ['send-paste-too-long','That text is too long to be an address or an invoice.'],
  ['status-soundbar-active','Step 2 of 5: Prove the payment on this device'],
@@ -102,8 +104,20 @@ const EXPECTED:[string,...string[]][]=[
  ['status-activity-rows-long-amount','+1,234,567,890.12345678 LONGTICKER12 · Unverified','Arkade funding · Alexandra Konstantinopoulou-Vanderbilt'],
  ['status-activity-error','Activity couldn’t be loaded.'],
  ['status-renew-nothing','Nothing changed: none of your sats needed renewing.','Dismiss'],
+ ['status-renew-busy','12,000 unshielded sats start expiring in 2 hours.','Renew','Another wallet task is running. Try again when it finishes.'],
+ ['status-expiry-expiring','12,000 unshielded sats start expiring in 2 hours.','Renew'],
+ ['status-expiry-past','508 unshielded sats expired. Renew brings them back.','Renew'],
+ ['status-expiry-swept','761 unshielded sats expired. Renew brings them back.','Renew'],
+ ['status-expiry-mixed','12,000 unshielded sats start expiring in 2 hours. Another 1,269 sats expired. Renew brings them back.','Renew'],
+ ['status-expiry-private','12,000 unshielded sats start expiring in 2 hours. Another 1,269 sats expired.','Renewing sats needs private networking off.','How to turn it off'],
+ ['status-expiry-dust','1,000 unshielded sats expired. Renew brings them back.','Renew'],
+ ['status-lightning-notice','Lightning hit a problem.','Reload','Dismiss','DetailsA saved Lightning receipt is unavailable; it remains unchanged.'],
+ ['status-lightning-busy','This Lightning payment is running in another tab. It continues there, and this tab takes it over if that tab closes.','Dismiss'],
  ['status-fee-accepted','New fee accepted. Shielding is no longer paused.'],
  ['status-fee-failed','Shielding is paused','Accept the new feeThe new fee couldn’t be accepted.DetailsThe wallet was closed.'],
+ ['status-fee-raised','Shielding is paused','Accept the new fee','You accepted a 100-sat deposit fee. The pool has since raised it.'],
+ ['status-fee-raised-session','Shielding is paused','Accept the new fee','You accepted a 100-sat deposit fee. The pool has since raised it.','Accepted for this session, but it couldn’t be saved.'],
+ ['status-fee-changed','Shielding is paused','Accept the new fee','You accepted a 100-sat deposit fee. The pool has since changed it.'],
  ['status-balance-notice','and 2 more'],
  ['status-balance-notice-masked','Received •••'],
  ['status-update-link','Update available'],
@@ -131,13 +145,26 @@ const EXPECTED:[string,...string[]][]=[
  ['contacts-picker','Bo · tark1qqellv77udfmr20…'],
  ['contacts-save-offer','as a contact?'],
  ['receive-unified','Any Lightning wallet can pay this address.'],
+ ['receive-unified-receiver-failed','Unified address unavailable','Restart private receive','Failed to fetch'],
+ ['receive-unified-receiver-stalled','Unified address unavailable','Restart private receive','Private receive did not finish starting. Use Restart private receive.'],
+ ['receive-unified-saved-receiver-stalled','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Restart private receive','Private receive stopped making progress. Use Restart private receive.'],
+ ['receive-unified-receiver-stalled-invalid-amount','Enter a valid amount to show your payment QR.','Restart private receive','Private receive stopped making progress. Use Restart private receive.'],
+ ['receive-unified-startup-failed','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Lightning couldn’t start.','Try again','DetailsFailed to fetch'],
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
  ['receive-bitcoin','Bitcoin address','Minimum 630 sats.','New Bitcoin address','Privacy and fees','The executor can link this deposit to its Arkade payout.'],
  ['receive-bitcoin-starting','Registering a fresh address…','A fresh address for one Bitcoin payment.'],
- ['receive-arkade-details','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
+ ['receive-arkade-details','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','1,269 sats expired. Renew brings them back.','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
+ ['receive-shield-busy','Shield again','Another wallet task is running. Try again when it finishes.'],
+ ['receive-shield-near-expiry','Shield again',"These sats expire within 25 hours or already have, so they can't move into your private balance."],
+ ['receive-shield-below-minimum','Shield again','This amount is too small to move into your private balance.'],
+ ['receive-shield-already-moving','Shield again','These sats are already moving into your private balance.'],
+ ['receive-shield-unlisted-asset','Shield again',"This asset can't move into your private balance yet."],
+ ['receive-shield-mixed-assets','Shield again',"This coin carries more than one asset, so it can't move into your private balance."],
+ ['receive-arkade-expired','1,269 sats expired. Renew brings them back.','Renew expired sats'],
  ['receive-arkade-expiring','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','Renew expiring sats'],
- ['receive-arkade-private','12,000 sats expire within 25 hours, so they can’t move into your private balance.Renewing expiring sats needs private networking off.How to turn it offTo renew them, turn private networking off: remove shielded-private-transport-v1 from this site\'s local storage, then open this page again without ?private=1 in its address. The wallet\'s requests then go direct, so the services it uses see this browser\'s address.'],
+ ['receive-renew-busy','Renew expiring sats','Another wallet task is running. Try again when it finishes.'],
+ ['receive-arkade-private','12,000 sats expire within 25 hours, so they can’t move into your private balance.','1,269 sats expired.','Renewing sats needs private networking off.How to turn it offTo renew them, turn private networking off: remove shielded-private-transport-v1 from this site\'s local storage, then open this page again without ?private=1 in its address. The wallet\'s requests then go direct, so the services it uses see this browser\'s address.'],
  ['receive-invoice-waiting','Waiting for a payment of 2,123 sats. The Lightning service keeps 23 sats and the deposit fee takes 200 sats.'],
  ['receive-invoice-paid','Paid. Receiving the sats…'],
  ['receive-invoice-received','Received.'],
@@ -147,8 +174,19 @@ const EXPECTED:[string,...string[]][]=[
  ['receive-loading','Preparing your shielded address…'],
  ['receive-invoice-paid-outcome','Paid. Receiving the sats…'],
  ['receive-invoice-swap-failed','The swap failed.'],
+ ['receive-invoice-startup-failed','No invoice to show.','Lightning couldn’t start.','Try again','DetailsFailed to fetch'],
  ['reach-invoice-retrying','Checking invoice limits…','Exact amount'],
  ['reach-claim-reading','Reading the link…'],
+ ['send-limit-up-to','Up to 184,250 sats available privately.'],
+ ['send-limit-held','Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.'],
+ ['send-limit-unchecked','Payments from the pool wait until it has checked this wallet\'s notes.'],
+ ['send-limit-invoice','Lightning pays from one note, fee included. Your largest note holds 90,000 sats.'],
+ ['send-limit-invoice-merge','Lightning pays from one note, fee included. Your largest note holds 90,000 sats.One payment can use up to three notes','Merge two notes'],
+ ['send-limit-bitcoin','A Bitcoin payment leaves the pool from one note, fee included. Your largest note holds 90,000 sats.'],
+ ['send-limit-bitcoin-private','Private networking carries Bitcoin payments only to Taproot addresses, which start with tb1p.'],
+ ['send-limit-arkade','An Arkade payment leaves the pool from one note. Your largest note holds 90,000 sats.'],
+ ['send-limit-invoice-own-amount','Lightning pays from one note, fee included. Your largest note holds 1,500 sats.One payment can use up to three notes','Merge two notes'],
+ ['send-limit-invoice-lightning-off','This server does not carry Lightning payments over private networking yet.'],
 ];
 const text=(html:string)=>html.replace(/<[^>]*>/g,'').replaceAll('&#x27;','\'').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
 
@@ -180,6 +218,126 @@ test('wallet sync with no available balance shows a placeholder instead of a num
  const html=renderState('status-sync-syncing');
  assert.match(html,/<strong aria-hidden="true"><span>···<\/span><\/strong>/);
  assert.doesNotMatch(html,/184,250/);
+});
+
+test('inline press answers in Send and Receive follow their action button',()=>{
+ const missingControl=STATES.filter(({group})=>group==='send'||group==='receive').filter(({id,group})=>{
+  const html=renderState(id);
+  const answer=html.indexOf('<p class="stock-blocked" role="status">');
+  const control=group==='send'?'Merge two notes':'Shield again';
+  return answer!==-1&&!html.slice(0,answer).includes(`>${control}</button>`);
+ }).map(({id})=>id);
+ assert.deepEqual(missingControl,[]);
+});
+
+test('press answer fixtures keep the answer beside its control',()=>{
+ for(const [id,...phrases] of EXPECTED.filter(([id])=>id.startsWith('receive-shield-')||id.startsWith('send-combine-')||id.startsWith('receive-renew-')||id.startsWith('status-fee-')||id==='status-renew-busy')){
+  if(['status-fee-accepted','status-fee-failed'].includes(id))continue;
+  const shown=text(renderState(id));
+  const control=phrases.find(phrase=>/^(Accept the new fee|Renew|Renew expiring sats|Shield again|Merge two notes)$/.test(phrase))!;
+  const answer=phrases[phrases.indexOf(control)+1]!;
+  assert.ok(shown.indexOf(control)>=0&&shown.indexOf(answer)>shown.indexOf(control),id);
+ }
+ assert.doesNotMatch(text(renderState('receive-shield-near-expiry')),/Renew them first|Renew expiring sats/);
+});
+
+test('the waiting invoice encodes the payer amount shown in its description',()=>{
+ const html=renderState('receive-invoice-waiting');
+ const amount=html.match(/<p class="receive-description">Waiting for a payment of ([\d,]+) sats\./)?.[1];
+ assert.ok(amount);
+ const hrp=html.match(/<code>(lntbs\d+[munp]?)1/)?.[1];
+ assert.equal(hrp,`lntbs${Number(amount.replaceAll(',',''))*10}n`);
+});
+
+test('the expand control identifies a full invoice or address',()=>{
+ assert.match(renderState('receive-invoice-waiting'),/<button[^>]*class="receive-address-value"[^>]*title="Show full invoice"/);
+ assert.match(renderState('receive-shielded'),/<button[^>]*class="receive-address-value"[^>]*title="Show full address"/);
+});
+
+test('Unified fixtures include Receive details with the fee and payout terms',()=>{
+ for(const {id} of STATES.filter(state=>state.group==='receive')){
+  const html=renderState(id);
+  if(!/id="receive-tab-unified"[^>]*aria-selected="true"/.test(html))continue;
+  assert.match(html,/<details class="stock-more"><summary>Receive details<\/summary><p class="stock-muted">This pool charges [^<]+<\/p><p class="stock-muted">This Lightning address pays one Arkade payout address at a time, [^<]+Payouts of at least [^<]+<\/p><\/details>/,id);
+ }
+});
+
+for(const [id,message] of [
+ ['receive-unified-receiver-failed','Failed to fetch'],
+ ['receive-unified-receiver-stalled','Private receive did not finish starting. Use Restart private receive.'],
+] as const){
+ test(`${id} shows the receiver alert and restart control`,()=>{
+  const html=renderState(id);
+  assert.match(html,/<div class="receive-empty" role="status">.*?<span>Unified address unavailable<\/span><\/div>/);
+  assert.match(html,/<div class="receive-action"><button type="button" class="stock-primary stock-mini">Restart private receive<\/button><\/div>/);
+  assert.ok(html.includes(`<p class="stock-blocked" role="alert">${message}</p>`));
+  assert.doesNotMatch(html,/class="receive-description"/);
+ });
+}
+
+test('a stalled receiver with a saved name keeps its code and offers restart',()=>{
+ const html=renderState('receive-unified-saved-receiver-stalled');
+ assert.match(html,/<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/);
+ assert.match(html,/<div class="receive-action"><button type="button" class="stock-primary stock-mini">Restart private receive<\/button><\/div>/);
+ assert.match(html,/<p class="receive-description">Any Lightning wallet can pay this address\.<\/p>/);
+});
+
+test('invalid input hides the code while stalled receiver restart stays available',()=>{
+ const html=renderState('receive-unified-receiver-stalled-invalid-amount');
+ assert.match(html,/<input[^>]*aria-invalid="true"[^>]*value="0"/);
+ assert.doesNotMatch(html,/class="receive-qr-control"|<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/);
+ assert.doesNotMatch(html,/class="receive-description"/);
+ assert.match(html,/<div class="receive-action"><button type="button" class="stock-primary stock-mini">Restart private receive<\/button><\/div>/);
+});
+
+for(const [id,code,description] of [
+ ['receive-unified-startup-failed',/<code>k7qm2x9wdj@lnurl\.mutinynet\.arkade\.sh<\/code>/,true],
+ ['receive-invoice-startup-failed',/<div class="receive-empty" role="status">.*?<span>No invoice to show\.<\/span><\/div>/,false],
+] as const){
+ test(`${id} shows the startup alert, reload action and cause in Details`,()=>{
+  const html=renderState(id);
+  assert.match(html,code);
+  assert.match(html,/<section class="stock-warning" role="alert"><span>Lightning couldn’t start\.<\/span><p><button type="button" class="stock-ghost stock-mini">Try again<\/button><\/p><details><summary>Details<\/summary>Failed to fetch<\/details><\/section>/);
+  assert.doesNotMatch(html,/Restart private receive|Lightning is still starting…/);
+  assert.equal(/class="receive-description"/.test(html),description);
+ });
+}
+
+test('the ordinary Lightning notice offers reload, dismiss and details',()=>{
+ assert.match(renderState('status-lightning-notice'),/<section class="stock-warning" role="status"><span>Lightning hit a problem\.<\/span><p><button type="button" class="stock-ghost stock-mini">Reload<\/button><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><details><summary>Details<\/summary>A saved Lightning receipt is unavailable; it remains unchanged\.<\/details><\/section>/);
+});
+
+test('the busy Lightning notice offers only dismissal',()=>{
+ assert.match(renderState('status-lightning-busy'),/<section class="stock-warning" role="status"><span>This Lightning payment is running in another tab\. It continues there, and this tab takes it over if that tab closes\.<\/span><p><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><\/section>/);
+});
+
+for(const kind of ['expiring','past','swept','mixed','private','dust']){
+ test(`Home expiry shows one persistent notice for ${kind}`,()=>{
+  const notices=renderState(`status-expiry-${kind}`).match(/<section class="stock-warning" role="status">.*?<\/section>/g)??[];
+  assert.equal(notices.length,1);
+  assert.doesNotMatch(notices[0]!,/Dismiss/);
+  assert.equal((notices[0]!.match(/ sats expired\./g)??[]).length,kind==='expiring'?0:1);
+  assert.equal((notices[0]!.match(/Renew brings them back\./g)??[]).length,kind==='expiring'||kind==='private'?0:1);
+  assert.equal((notices[0]!.match(/<button[^>]*>Renew<\/button>/g)??[]).length,kind==='private'?0:1);
+ });
+}
+
+test('private Arkade Receive shows how to turn private networking off without a Renew button or promise',()=>{
+ const html=renderState('receive-arkade-private');
+ assert.match(html,/<summary>How to turn it off<\/summary>/);
+ assert.doesNotMatch(html,/<button[^>]*>Renew(?: expir(?:ed|ing) sats)?<\/button>|Renew brings them back\./);
+});
+
+test('expired-only Arkade Receive names the sats its Renew button is for',()=>{
+ const html=renderState('receive-arkade-expired');
+ assert.match(html,/<button[^>]*>Renew expired sats<\/button>/);
+ assert.doesNotMatch(html,/sats expire within/);
+});
+
+test('the native sync error fixture puts the compact connection and Lock in the header controls',()=>{
+ const header=renderState('status-sync-error-native').match(/<header class="stock-header">[\s\S]*?<\/header>/)?.[0]??'';
+ assert.match(header,/<div class="app-header-status"><div class="native-wallet-controls"><div class="native-tor-health"[^>]*data-compact="true"[^>]*><button\b[^>]*class="native-tor-trigger"/);
+ assert.match(header,/<button class="native-wallet-lock" type="button" aria-label="Lock wallet">[\s\S]*?<\/button><\/div><button\b[^>]*aria-label="Settings"/);
 });
 
 test('paid invoice states show their outcome without an invoice description',()=>{
@@ -317,3 +475,35 @@ test('the phone-size Max button has a separate grid column from the amount field
  assert.match(phoneDeclarations('.stock-card button.stock-max'),/\bgrid-column:2\b/);
  assert.match(phoneDeclarations('.stock-amount:has(> .stock-max)>label'),/\bgrid-column:1\b/);
 });
+
+const reachDeclarations=(selector:string)=>phoneRules
+ .filter(([,selectors])=>selectors!.split(',').some(value=>value.trim()===selector))
+ .flatMap(([,,body])=>body!.split(';'));
+
+for(const [name,selector,required] of [
+ ['See all','.stock-page .stock-recent-head button',['min-width:44px']],
+ ['passkey checkbox label','.wallet-onboarding-options>label',['padding-block:13px','margin-block:-9px']],
+ ['passkey Options disclosure','.wallet-onboarding-options[open]>summary',['inset-block-start:-9px','padding-block-start:18px']],
+] as const){
+ test(`the phone-size ${name} has its touch sizing`,()=>{
+  for(const declaration of required)assert.ok(reachDeclarations(selector).includes(declaration),`${selector} needs ${declaration}`);
+ });
+}
+
+type TouchExtender=[name:string,selector:string,inset:string,clip?:string];
+for(const [name,selector,inset,clip] of [
+ ['About your privacy','.wallet-onboarding-privacy>summary','0 0 -14px'],
+ ['soundbar steps','.stock-page .stock-soundbar button.stock-soundbar-toggle','-5px'],
+ ['soundbar dismiss','.stock-page .stock-soundbar button.stock-soundbar-dismiss','-7px 0'],
+ ['balance notice dismiss','.stock-page .wallet-balance-notice>button','-10px','inset(0 round 0 20px 20px 0)'],
+ ['browser explorer link','.stock-page .tx-sheet>p.stock-muted>a','-13px 0 -14px'],
+ ['unknown send Details','.stock-page .stock-review>.stock-caution+details>summary','-25px 0 0'],
+] satisfies TouchExtender[]){
+ test(`the phone-size ${name} extends touch reach beyond its painted box`,()=>{
+  const declarations=reachDeclarations(`${selector}::after`);
+  const required=["content:''",'position:absolute','background:transparent',`inset:${inset}`];
+  if(clip)required.push(`clip-path:${clip}`);
+  for(const declaration of required)assert.ok(declarations.includes(declaration),`${selector}::after needs ${declaration}`);
+  if(name!=='soundbar steps')assert.ok(reachDeclarations(selector).includes('position:relative'),selector);
+ });
+}
