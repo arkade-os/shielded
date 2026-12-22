@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = resolve(root, 'node_modules/@tauri-apps/cli/tauri.js');
+export const WINDOWS_UPDATE_FORMAT = '-update-setup.exe';
+const PARKED_SUFFIX = '.full';
+// A merge-patch null drops the offline installer's silent flag, which the skip mode does not accept.
+const WINDOWS_UPDATE_CONFIG = { bundle: { windows: { webviewInstallMode: { type: 'skip', silent: null } } } };
 
 export function androidVersionCode(env = process.env) {
   if (!env.GITHUB_RUN_NUMBER && env.GITHUB_ACTIONS !== 'true') return undefined;
@@ -43,6 +47,26 @@ export function protectAndroidManifest(source) {
 function run(args, cwd = root) {
   const result = spawnSync(process.execPath, [cli, ...args], { cwd, shell: false, stdio: 'inherit' });
   if (result.error || result.status !== 0) throw new Error(`Tauri command failed (exit ${result.status ?? 'unavailable'})`);
+}
+
+/** Puts back a full installer that an interrupted update run left parked. Must run before anything else writes that name: a later full build would otherwise lose to the older file. */
+export function restoreParkedInstaller(projectRoot = root, args = []) {
+  const nsis = resolve(projectRoot, 'src-tauri/target', args.includes('--debug') ? 'debug' : 'release', 'bundle/nsis'), bundle = resolve(nsis, '..');
+  for (const name of existsSync(bundle) ? readdirSync(bundle).filter(name => name.endsWith(`-setup.exe${PARKED_SUFFIX}`)) : []) renameSync(resolve(bundle, name), resolve(nsis, name.slice(0, -PARKED_SUFFIX.length)));
+  return { nsis, bundle };
+}
+
+/** Packages the already compiled program a second time without the offline browser runtime, for apps that already draw a window with one. */
+export function bundleWindowsUpdate(projectRoot = root, args = [], execute = run) {
+  const { nsis, bundle } = restoreParkedInstaller(projectRoot, args);
+  const installers = existsSync(nsis) ? readdirSync(nsis).filter(name => name.endsWith('-setup.exe') && !name.endsWith(WINDOWS_UPDATE_FORMAT)) : [];
+  if (installers.length !== 1) throw new Error('Build the full Windows installer before its update package');
+  const installer = resolve(nsis, installers[0]), parked = resolve(bundle, `${installers[0]}${PARKED_SUFFIX}`);
+  renameSync(installer, parked);
+  try {
+    execute(['bundle', '--bundles', 'nsis', ...args, '--config', JSON.stringify(WINDOWS_UPDATE_CONFIG)], projectRoot);
+    renameSync(installer, resolve(nsis, installers[0].replace(/-setup\.exe$/, WINDOWS_UPDATE_FORMAT)));
+  } finally { renameSync(parked, installer); }
 }
 
 export function prepareIcons(projectRoot = root) {
@@ -114,8 +138,10 @@ export function prepareApplePasskeys(projectRoot = root, env = process.env, exec
   if (result.error || result.status !== 0) throw new Error('Apple entitlement preparation failed');
 }
 
-export function main([platform = 'desktop', action = 'dev', ...args] = process.argv.slice(2)) {
+export function main([platform = 'desktop', ...rest] = process.argv.slice(2)) {
   if (platform === 'icons') { prepareIcons(); return; }
+  if (platform === 'windows-update') { bundleWindowsUpdate(root, rest); return; }
+  const [action = 'dev', ...args] = rest;
   if (args[0] === '--') args.shift();
   const command = nativeArguments(platform, action, args);
   if (args.some(arg => ['--help', '-h'].includes(arg))) { run(command); return; }
@@ -142,6 +168,7 @@ export function main([platform = 'desktop', action = 'dev', ...args] = process.a
     prepareIcons();
     if (action === 'prepare') return;
   }
+  if (platform === 'desktop' && action === 'build') restoreParkedInstaller(root, args);
   run(command);
 }
 

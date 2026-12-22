@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NATIVE_PACKAGE_MAX_BYTES, parseNativeRelease } from '../src/native-release.ts';
-import { androidUpdateFixture, nativeReleaseFixture as release } from './fixtures/native-release.ts';
+import { androidUpdateFixture, nativeReleaseFixture as release, windowsUpdateFixture } from './fixtures/native-release.ts';
 
 test('native manifest accepts complete immutable Mutinynet downloads and strips unknown data', () => {
   const input = { ...release(), unknown: 'ignored' }, parsed = parseNativeRelease(input);
   assert.equal(parsed.packages.length, 9);
   assert.equal(parsed.commit, input.commit);
   assert.equal('unknown' in parsed, false);
+});
+
+test('native manifest accepts a Windows update package beside the full installer and releases published without one', () => {
+  const input = release(), update = windowsUpdateFixture(input);
+  const both = parseNativeRelease({ ...input, packages: [...input.packages, update] });
+  assert.equal(both.packages.length, 10);
+  assert.deepEqual(both.packages.filter(item => item.file.endsWith('-update-setup.exe')), [update]);
+  assert.equal(parseNativeRelease(input).packages.length, 9);
 });
 
 test('native manifest keeps the last published release installable before reproducibility metadata existed', () => {

@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { ANDROID_UPDATE_MAX_BYTES, DESKTOP_UPDATE_FORMATS, DESKTOP_UPDATE_MAX_BYTES, NATIVE_PACKAGE_MAX_BYTES, NATIVE_PLATFORMS, NATIVE_RELEASE_ORIGIN, parseNativeRelease, type AndroidUpdatePackage, type NativePlatform, type NativeRelease, type NativeReleasePackage } from '../src/native-release.ts';
+import { ANDROID_UPDATE_MAX_BYTES, DESKTOP_UPDATE_FORMATS, DESKTOP_UPDATE_MAX_BYTES, NATIVE_PACKAGE_MAX_BYTES, NATIVE_PLATFORMS, NATIVE_RELEASE_ORIGIN, parseNativeRelease, WINDOWS_UPDATE_FORMAT, type AndroidUpdatePackage, type NativePlatform, type NativeRelease, type NativeReleasePackage } from '../src/native-release.ts';
 import androidSigning from '../src-tauri/android-signing.json' with {type:'json'};
 import updateSigning from '../src-tauri/update-signing.json' with {type:'json'};
 
@@ -109,7 +109,8 @@ export async function prepareNativeRelease(input: string, output: string, identi
       packages.push({ platform, file, profile: item.profile, requiresSigning: item.requiresSigning, bytes: item.bytes, sha256: item.sha256, url: `https://github.com/${repository}/releases/download/${tag}/${file}` } as NativeReleasePackage);
     }
   }
-  for (const [platform, suffix] of Object.entries(DESKTOP_UPDATE_FORMATS)) {
+  // Windows signs the update package alone: a running app already has a browser runtime, a first installation may not.
+  for (const [platform, suffix] of Object.entries({ ...DESKTOP_UPDATE_FORMATS, 'windows-x86_64': WINDOWS_UPDATE_FORMAT })) {
     const installable = packages.filter(item => item.platform === platform && item.file.endsWith(suffix));
     if (installable.length !== 1) throw new Error(`Expected exactly one in-app ${platform} update package`);
     if (installable[0].bytes > DESKTOP_UPDATE_MAX_BYTES[platform as NativePlatform]!) {
@@ -118,6 +119,7 @@ export async function prepareNativeRelease(input: string, output: string, identi
     }
     installable[0].signature = Buffer.from(ed25519.sign(Buffer.from(desktopUpdateMessage({ channel, network: 'mutinynet', commit: identity.commit, buildNumber: identity.buildNumber }, installable[0])), signingKey)).toString('base64');
   }
+  if (packages.filter(item => item.platform === 'windows-x86_64' && item.file.endsWith(DESKTOP_UPDATE_FORMATS['windows-x86_64']!) && !item.file.endsWith(WINDOWS_UPDATE_FORMAT)).length !== 1) throw new Error('Expected exactly one windows-x86_64 full installer');
   if (environments.some(environment => JSON.stringify(environment) !== JSON.stringify(environments[0]))) throw new Error('Native platforms used different reproduction environments');
   let androidUpdate: AndroidUpdatePackage | undefined;
   if (selected.androidUpdate) {
@@ -180,7 +182,7 @@ export class GitHubNativeReleases {
     return response.status === 404 ? null : await response.json() as Release;
   }
   async create(tag: string, commit: string, draft: boolean): Promise<Release> {
-    return await (await this.request('/releases', { method: 'POST', body: JSON.stringify({ tag_name: tag, target_commitish: commit, name: `Shielded native Mutinynet — ${commit.slice(0, 12)}`, draft, prerelease: true, make_latest: 'false', body: 'Mutinynet test funds only. The signed Android release APK supports in-place updates from the same permanent signing identity. Separate unsigned and legacy debug APKs remain available; older debug keys may be incompatible, so keep the existing installation and wallet data if Android refuses an update. macOS builds are not notarized. iPhone IPAs require your own signing and provisioning. iOS simulator archives do not install on a phone. See https://shielded.mutinynet.arkade.sh/#download for installation instructions.' }) })).json() as Release;
+    return await (await this.request('/releases', { method: 'POST', body: JSON.stringify({ tag_name: tag, target_commitish: commit, name: `Shielded native Mutinynet — ${commit.slice(0, 12)}`, draft, prerelease: true, make_latest: 'false', body: 'Mutinynet test funds only. On Windows, install the `-setup.exe`: it carries the offline WebView2 runtime. The `-update-setup.exe` is the in-app update for an installation that already has that runtime; do not use it for a first installation, because Shielded does not open on a computer without the runtime. The signed Android release APK supports in-place updates from the same permanent signing identity. Separate unsigned and legacy debug APKs remain available; older debug keys may be incompatible, so keep the existing installation and wallet data if Android refuses an update. macOS builds are not notarized. iPhone IPAs require your own signing and provisioning. iOS simulator archives do not install on a phone. See https://shielded.mutinynet.arkade.sh/#download for installation instructions.' }) })).json() as Release;
   }
   async uploadFile(release: Release, name: string, path: string): Promise<Asset> {
     return await (await this.request(`https://uploads.github.com/repos/${repository}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(lstatSync(path).size) }, body: createReadStream(path) as unknown as BodyInit, duplex: 'half' } as RequestInit)).json() as Asset;

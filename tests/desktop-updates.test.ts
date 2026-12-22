@@ -7,7 +7,7 @@ import type {NativeStatus} from '../src/native/transport.ts';
 import {createUpdateController} from '../app/src/android-updates.ts';
 import {DesktopUpdateNotice} from '../app/src/AppUpdates.tsx';
 import {desktopUpdateBackend,desktopUpdatePackage,desktopUpdatePolicy,type DesktopStagedUpdate,type DesktopUpdateBackend,type DesktopUpdateInfo,type DesktopUpdatePackage} from '../app/src/desktop-updates.ts';
-import {nativeReleaseFixture} from './fixtures/native-release.ts';
+import {nativeReleaseFixture,windowsUpdateFixture} from './fixtures/native-release.ts';
 
 const signature=Buffer.alloc(64,9).toString('base64');
 const release=(signed=true)=>{const raw=nativeReleaseFixture();if(signed)for(const item of raw.packages)Object.assign(item,{signature});return parseNativeRelease(raw);};
@@ -19,6 +19,15 @@ test('each desktop host picks only its own signed in-app installer',()=>{
  assert.match(desktopUpdatePackage(signed,'macos-universal')!.file,/-release-Shielded\.app\.zip$/);
  for(const platform of ['android-arm64','ios','freebsd'])assert.equal(desktopUpdatePackage(signed,platform),undefined,platform);
  assert.equal(desktopUpdatePackage(release(false),'windows-x86_64'),undefined);
+});
+
+test('an installed Windows app takes the signed update package whatever its place in the release',()=>{
+ const raw=nativeReleaseFixture(),update={...windowsUpdateFixture(raw),signature};
+ for(const packages of [[...raw.packages,update],[update,...raw.packages]]){
+  const parsed=parseNativeRelease({...raw,packages});
+  assert.equal(desktopUpdatePackage(parsed,'windows-x86_64')!.file,update.file);
+  assert.equal(desktopUpdatePackage(parsed,'windows-x86_64')!.bytes,update.bytes);
+ }
 });
 
 test('a download sends the host exactly the signed fields it accepts',async()=>{

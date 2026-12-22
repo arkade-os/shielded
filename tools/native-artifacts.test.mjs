@@ -31,16 +31,30 @@ test('native artifact collection refuses a different compiled network policy', t
 test('artifact manifests hash actual packages and retain network, source and profile', t => {
   const f = fixture(t), bytes = 'actual installer contents';
   f.put('src-tauri/target/release/bundle/nsis/Shielded-setup.exe', bytes);
+  f.put('src-tauri/target/release/bundle/nsis/Shielded-update-setup.exe', 'actual update contents');
   f.put('src-tauri/target/debug/bundle/nsis/Old-debug.exe', 'wrong profile');
   const output = collectNativeArtifacts(f.directory, 'windows-x86_64', 'release', commit);
   const manifest = JSON.parse(readFileSync(join(output, 'manifest.json')));
   assert.equal(manifest.network, 'mutinynet'); assert.equal(manifest.commit, commit);
-  assert.equal(manifest.packages.length, 1); assert.equal(manifest.packages[0].profile, 'release');
+  assert.equal(manifest.packages.length, 2); assert.equal(manifest.packages[0].profile, 'release');
   assert.equal(manifest.packages[0].sha256, createHash('sha256').update(bytes).digest('hex'));
   assert.equal(readFileSync(join(output, manifest.packages[0].file), 'utf8'), bytes);
   assert.match(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), new RegExp(manifest.packages[0].sha256));
   assert.match(readFileSync(join(output, 'README.txt'), 'utf8'), /CRLF\/CR normalized to LF/);
   assert.throws(() => collectNativeArtifacts(f.directory, 'windows-x86_64', 'release', commit), /must be empty/);
+});
+
+test('Windows collection requires the full installer and the update package that carries no browser runtime', t => {
+  const nsis = 'src-tauri/target/release/bundle/nsis', full = `${nsis}/Shielded_0.1.0_x64-setup.exe`, update = `${nsis}/Shielded_0.1.0_x64-update-setup.exe`;
+  const f = fixture(t); f.put(full, 'full installer');
+  assert.throws(() => collectNativeArtifacts(f.directory, 'windows-x86_64', 'release', commit), /Missing release -update-setup\.exe/);
+  f.put(update, 'update');
+  const output = collectNativeArtifacts(f.directory, 'windows-x86_64', 'release', commit);
+  const packages = JSON.parse(readFileSync(join(output, 'manifest.json'))).packages;
+  assert.deepEqual(packages.map(item => item.file), ['mutinynet-release-Shielded_0.1.0_x64-setup.exe', 'mutinynet-release-Shielded_0.1.0_x64-update-setup.exe']);
+  assert.match(readFileSync(join(output, 'README.txt'), 'utf8'), /two installers: install the -setup\.exe/);
+  const g = fixture(t); g.put(update, 'update');
+  assert.throws(() => collectNativeArtifacts(g.directory, 'windows-x86_64', 'release', commit), /Missing release -setup\.exe/);
 });
 
 test('lockfile hashes are stable across LF and Windows CRLF checkouts',()=>{

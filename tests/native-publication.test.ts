@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { DESKTOP_UPDATE_FORMATS, DESKTOP_UPDATE_MAX_BYTES, NATIVE_PLATFORMS, NATIVE_RELEASE_ORIGIN, parseNativeRelease, type NativePlatform, type NativeRelease } from '../src/native-release.ts';
-import { nativeReleaseFixture } from './fixtures/native-release.ts';
+import { DESKTOP_UPDATE_FORMATS, DESKTOP_UPDATE_MAX_BYTES, NATIVE_PLATFORMS, NATIVE_RELEASE_ORIGIN, parseNativeRelease, WINDOWS_UPDATE_FORMAT, type NativePlatform, type NativeRelease } from '../src/native-release.ts';
+import { nativeReleaseFixture, windowsUpdateFixture } from './fixtures/native-release.ts';
 import androidSigning from '../src-tauri/android-signing.json' with {type:'json'};
 import { assertNativeReleaseAdvancement, desktopUpdateMessage, extractNativeLinuxArchive, GitHubNativeReleases, nativePublicationIdentity, nativeUpdateSigningKey, prepareNativeRelease, publishNativeRelease, selectNativeArtifactDirectories, type NativeReleaseIndex, type PreparedNativeRelease } from '../tools/publish-native-release.ts';
 
@@ -20,6 +20,7 @@ function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'shielded-native-publish-'));
   t.after(() => { assert.equal(dirname(directory), resolve(tmpdir())); rmSync(directory, { recursive: true, force: true }); });
   const input = join(directory, 'input'), output = join(directory, 'output'), original = nativeReleaseFixture();
+  original.packages.push(windowsUpdateFixture(original));
   const artifact = (platform: NativePlatform, attempt = 1) => join(input, artifactName(platform, attempt));
   const add = (platform: NativePlatform, attempt: number) => {
     const selected = artifact(platform, attempt); mkdirSync(selected, { recursive: true });
@@ -53,7 +54,7 @@ function fakeGitHub(prepared: PreparedNativeRelease, options: { noChannel?: bool
     release: async (tag: string) => releases.get(tag) ?? null,
     create: async (tag: string, _commit: string, draft: boolean) => { events.push(`create:${tag}`); const release = { id: nextId++, tag_name: tag, draft, prerelease: true, assets: [] }; releases.set(tag, release); return release; },
     uploadFile: async (release: Release, name: string, path: string) => { events.push(`upload:${name}`); const asset = { id: nextId++, name, size: readFileSync(path).length }; release.assets.push(asset); return asset; },
-    publish: async (release: Release) => { events.push('publish:build'); assert.equal(release.assets.length, 11 + Number(!!prepared.manifest.androidUpdate)); release.draft = false; },
+    publish: async (release: Release) => { events.push('publish:build'); assert.equal(release.assets.length, 12 + Number(!!prepared.manifest.androidUpdate)); release.draft = false; },
     readIndex: async () => index,
     advanceIndex: async (expected: NativeReleaseIndex | null, manifest: NativeRelease) => {
       events.push('index:write');
@@ -74,18 +75,50 @@ test('native publication trusts only primary branch pushes or dispatch and safe 
 
 test('native preparation validates all actual hashes and writes complete unified immutable links', async t => {
   const f = fixture(t), prepared = await f.prepare();
-  assert.equal(prepared.manifest.packages.length, 9);
-  assert.equal(prepared.files.size, 9);
+  assert.equal(prepared.manifest.packages.length, 10);
+  assert.equal(prepared.files.size, 10);
   assert.match(prepared.manifest.releaseUrl, /native-mutinynet-aaaaaaaaaaaa-run999-attempt1$/);
-  assert.equal(readFileSync(prepared.sumsPath, 'utf8').trim().split('\n').length, 10);
+  assert.equal(readFileSync(prepared.sumsPath, 'utf8').trim().split('\n').length, 11);
   assert.equal(parseNativeRelease(JSON.parse(readFileSync(prepared.manifestPath, 'utf8'))).buildNumber, 124);
 });
 
 test('publication signs exactly the in-app desktop installers and the channel parser keeps the signatures', async t => {
   const prepared = await fixture(t).prepare(), signed = prepared.manifest.packages.filter(item => item.signature);
-  assert.deepEqual(signed.map(item => `${item.platform} ${item.file.split('-mutinynet-release-').at(-1)}`), ['windows-x86_64 Shielded_0.1.0_x64-setup.exe', 'linux-x86_64 Shielded.AppImage', 'macos-universal Shielded.app.zip']);
+  assert.deepEqual(signed.map(item => `${item.platform} ${item.file.split('-mutinynet-release-').at(-1)}`), ['windows-x86_64 Shielded_0.1.0_x64-update-setup.exe', 'linux-x86_64 Shielded.AppImage', 'macos-universal Shielded.app.zip']);
   for (const item of signed) assert.ok(ed25519.verify(Buffer.from(item.signature!, 'base64'), Buffer.from(desktopUpdateMessage(prepared.manifest, item)), ed25519.getPublicKey(signingKey)), item.file);
   assert.deepEqual(parseNativeRelease(JSON.parse(readFileSync(prepared.manifestPath, 'utf8'))).packages, prepared.manifest.packages);
+});
+
+test('publication signs the Windows update package alone, bound to its own name, size and digest', async t => {
+  const prepared = await fixture(t).prepare();
+  const full = prepared.manifest.packages.find(item => item.file.endsWith('x64-setup.exe'))!;
+  const update = prepared.manifest.packages.find(item => item.file.endsWith('-update-setup.exe'))!;
+  assert.equal(full.signature, undefined);
+  assert.ok(ed25519.verify(Buffer.from(update.signature!, 'base64'), Buffer.from(desktopUpdateMessage(prepared.manifest, update)), ed25519.getPublicKey(signingKey)));
+  for (const change of [{ file: full.file }, { bytes: update.bytes + 1 }, { sha256: 'f'.repeat(64) }]) {
+    assert.equal(ed25519.verify(Buffer.from(update.signature!, 'base64'), Buffer.from(desktopUpdateMessage(prepared.manifest, { ...update, ...change })), ed25519.getPublicKey(signingKey)), false, JSON.stringify(change));
+  }
+});
+
+test('publication stops rather than ship a Windows release without its update package', async t => {
+  const f = fixture(t), path = join(f.artifact('windows-x86_64'), 'manifest.json'), original = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...original, packages: original.packages.filter((item: { file: string }) => !item.file.endsWith('-update-setup.exe')) }));
+  await assert.rejects(f.prepare(), /one in-app windows-x86_64 update package/);
+});
+
+test('publication stops rather than ship a Windows release without its full installer', async t => {
+  const f = fixture(t), path = join(f.artifact('windows-x86_64'), 'manifest.json'), original = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...original, packages: original.packages.filter((item: { file: string }) => !item.file.endsWith('x64-setup.exe') || item.file.endsWith('-update-setup.exe')) }));
+  await assert.rejects(f.prepare(), /one windows-x86_64 full installer/);
+});
+
+test('publication stops rather than ship a Windows release holding two full installers', async t => {
+  const f = fixture(t), directory = f.artifact('windows-x86_64'), path = join(directory, 'manifest.json'), original = JSON.parse(readFileSync(path, 'utf8'));
+  const full = original.packages.find((item: { file: string }) => item.file.endsWith('x64-setup.exe') && !item.file.endsWith('-update-setup.exe'));
+  const second = { ...full, file: full.file.replace('Shielded_0.1.0', 'Shielded_0.1.1') };
+  writeFileSync(join(directory, second.file), readFileSync(join(directory, full.file)));
+  writeFileSync(path, JSON.stringify({ ...original, packages: [...original.packages, second] }));
+  await assert.rejects(f.prepare(), /one windows-x86_64 full installer/);
 });
 
 test('publication fails rather than ship a desktop platform without its signed in-app installer', async t => {
@@ -100,8 +133,14 @@ test('an installer above the host cap is published unsigned with a warning inste
   DESKTOP_UPDATE_MAX_BYTES['linux-x86_64'] = 10; t.after(() => { DESKTOP_UPDATE_MAX_BYTES['linux-x86_64'] = cap; });
   const packages = (await fixture(t).prepare()).manifest.packages;
   assert.equal(packages.find(item => item.file.endsWith('.AppImage'))!.signature, undefined);
-  assert.ok(packages.find(item => item.file.endsWith('-setup.exe'))!.signature);
+  assert.ok(packages.find(item => item.file.endsWith('-update-setup.exe'))!.signature);
   assert.match(warnings.join('\n'), /^::warning::.*AppImage.*publishing it unsigned/);
+});
+
+test('the build tool and the channel agree on the Windows update package name', () => {
+  const tool = readFileSync(new URL('../tools/native-build.mjs', import.meta.url), 'utf8');
+  assert.match(tool, new RegExp(`WINDOWS_UPDATE_FORMAT = '${WINDOWS_UPDATE_FORMAT.replaceAll('.', '\\.')}'`));
+  assert.ok(WINDOWS_UPDATE_FORMAT.endsWith(DESKTOP_UPDATE_FORMATS['windows-x86_64']!), 'an installed app selects it by the suffix its host accepts');
 });
 
 test('publication caps each desktop installer exactly as the host transport does', () => {
@@ -130,7 +169,7 @@ test('the desktop update message and signature match the vector pinned in the Ru
 
 test('signed Android artifact is published separately without changing legacy packages', async t => {
   const f = fixture(t); f.addSigned(); const prepared = await f.prepare(), update = prepared.manifest.androidUpdate!;
-  assert.equal(prepared.manifest.packages.length, 9); assert.equal(prepared.files.size, 10);
+  assert.equal(prepared.manifest.packages.length, 10); assert.equal(prepared.files.size, 11);
   assert.equal(update.file, 'shielded-mutinynet-android-arm64-aaaaaaaaaaaa-run999-attempt1-mutinynet-release-signed.apk');
   assert.equal(update.versionCode, 100124); assert.equal(update.signerSha256, androidSigning.certificateSha256);
   assert.equal(prepared.files.get(update.file), join(f.signed(), 'mutinynet-release-signed.apk'));
@@ -169,13 +208,13 @@ test('signed artifact preparation refuses altered bytes, signing identity and An
 test('reruns select the newest available attempt independently for every platform within the current source run', async t => {
   const f = fixture(t); f.add('windows-x86_64', 3); f.add('android-arm64', 2);
   const prepared = await f.prepare(3);
-  assert.equal(prepared.manifest.packages.length, 9);
+  assert.equal(prepared.manifest.packages.length, 10);
   for (const item of prepared.manifest.packages) {
     const attempt = item.platform === 'windows-x86_64' ? 3 : item.platform === 'android-arm64' ? 2 : 1;
     assert.ok(prepared.files.get(item.file)!.startsWith(f.artifact(item.platform, attempt)));
   }
   const single = fixture(t); single.add('ios', 2);
-  assert.equal((await single.prepare(2)).manifest.packages.length, 9);
+  assert.equal((await single.prepare(2)).manifest.packages.length, 10);
 });
 
 test('artifact selection rejects missing platforms, duplicate attempts, malformed names and foreign sources', () => {
@@ -266,6 +305,18 @@ test('idempotent retries still require the current source head and reject older 
   await assert.rejects(() => publishNativeRelease(older, github), /downgrade/);
   const wrongHead = { ...github, currentHead: async () => 'b'.repeat(40) };
   await assert.rejects(() => publishNativeRelease(prepared, wrongHead), /head/);
+});
+
+test('the release text tells a first installation apart from the in-app Windows update', async () => {
+  let body = '';
+  const github = new GitHubNativeReleases('test', async (_url, options) => {
+    body = JSON.parse(String(options?.body)).body as string;
+    return Response.json({ id: 1, tag_name: 'tag', draft: true, prerelease: true, assets: [] });
+  });
+  await github.create('native-mutinynet-aaaaaaaaaaaa-run999-attempt1', env.GITHUB_SHA, true);
+  assert.match(body, /-update-setup\.exe/);
+  assert.match(body, /`-setup\.exe`/);
+  assert.match(body, /do not use it for a first installation, because Shielded does not open/);
 });
 
 test('ordinary Checks polling requires a successful latest exact-source push run and is bounded', async () => {

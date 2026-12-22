@@ -5,7 +5,7 @@ import {test} from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import decodeQR from 'qr/decode.js';
-import {nativeDownloadUrl,parseNativeRelease,type NativePlatform,type NativeReleasePackage} from '../src/native-release.ts';
+import {nativeDownloadUrl,parseNativeRelease,WINDOWS_UPDATE_FORMAT,type NativePlatform,type NativeReleasePackage} from '../src/native-release.ts';
 import type {NativeDownloadsState} from '../app/src/NativeDownloads.tsx';
 import {androidUpdateFixture,nativeReleaseFixture} from './fixtures/native-release.ts';
 
@@ -17,6 +17,7 @@ const formats:[NativePlatform,string,'release'|'debug',boolean][]=[
  ['windows-x86_64','.exe','release',false],['linux-x86_64','.deb','release',false],['linux-x86_64','.AppImage','release',false],
  ['macos-universal','.dmg','release',false],['macos-universal','.app.zip','release',false],
  ['android-arm64','.apk','release',true],['android-arm64','.apk','debug',false],['ios','.ipa','release',true],['ios','-simulator.app.zip','release',false],
+ ['windows-x86_64','-update-setup.exe','release',false],
 ];
 const packages:NativeReleasePackage[]=formats.map(([platform,extension,profile,requiresSigning],index)=>{
  const file=`shielded-mutinynet-${platform}-${profile}-${requiresSigning?'unsigned-':''}${commit.slice(0,12)}${extension}`;
@@ -64,16 +65,27 @@ test('public packages keep their signing requirements and exact build identity v
  assert.match(rows[3]!,/Unsigned release APK/);assert.match(rows[3]!,/development key can change/);assert.match(rows[3]!,/Keep the existing installation and its data/);
  assert.match(rows[3]!.match(/<div class="nd-platform-heading">[\s\S]*?<p>([\s\S]*?)<\/p>/)![1]!,/Android app for ARM64 phones/);
  assert.match(rows[4]!,/Device IPA \(signing required\)/);assert.match(rows[4]!,/Simulator ZIP/);assert.match(rows[4]!,/unsigned and cannot be tapped to install/);
- for(const item of packages.filter(item=>item.profile!=='debug')){assert.ok(html.includes(nativeDownloadUrl(release,item)),item.file);assert.ok(!html.includes(item.url),item.file);assert.ok(html.includes(`SHA-256 ${item.sha256}`),item.file);}
+ for(const item of packages.filter(item=>item.profile!=='debug'&&!item.file.endsWith(WINDOWS_UPDATE_FORMAT))){assert.ok(html.includes(nativeDownloadUrl(release,item)),item.file);assert.ok(!html.includes(item.url),item.file);assert.ok(html.includes(`SHA-256 ${item.sha256}`),item.file);}
  assert.equal([...html.matchAll(/>Source<\/a>/g)].length,8);
  assert.doesNotMatch(html,/href=""|\/actions\/|releases\/latest|uninstall|disable Gatekeeper|xattr/);
+});
+
+test('the download page never offers the Windows package without the browser runtime',()=>{
+ const update=release.packages.find(item=>item.file.endsWith(WINDOWS_UPDATE_FORMAT))!,full=release.packages.find(item=>item.platform==='windows-x86_64'&&item!==update)!;
+ for(const html of [render(release),renderToStaticMarkup(createElement(NativeDownloadsContent,{release,platform:'windows-x86_64'}))]){
+  assert.ok(!html.includes(update.file));assert.ok(!html.includes(update.sha256));assert.ok(!html.includes(nativeDownloadUrl(release,update)));
+  const windows=[...html.matchAll(/<article class="nd-platform"[\s\S]*?<\/article>/g)][0]![0];
+  assert.ok(windows.includes(nativeDownloadUrl(release,full))&&windows.includes(`SHA-256 ${full.sha256}`));
+  assert.equal([...windows.matchAll(/class="nd-download"/g)].length,1);
+  assert.equal([...windows.matchAll(/class="nd-qr-button"/g)].length,2);
+ }
 });
 
 test('a legacy release remains downloadable and says its reproducibility metadata predates the current channel',()=>{
   const {environment:_,...legacy}=release, parsed=parseNativeRelease({...legacy,buildNumber:37}), html=render(parsed);
   assert.match(html,/This older release predates reproducible build metadata/);
   assert.match(html,/class="nd-download"/);
-  for(const item of parsed.packages.filter(item=>item.profile!=='debug'))assert.ok(html.includes(`SHA-256 ${item.sha256}`),item.file);
+  for(const item of parsed.packages.filter(item=>item.profile!=='debug'&&!item.file.endsWith(WINDOWS_UPDATE_FORMAT)))assert.ok(html.includes(`SHA-256 ${item.sha256}`),item.file);
   assert.doesNotMatch(html,/Downloads are unavailable right now/);
 });
 

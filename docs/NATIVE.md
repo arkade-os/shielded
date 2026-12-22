@@ -86,6 +86,8 @@ The wrapper generates the platform icons from `src-tauri/icon.svg` when needed. 
 
 Windows packages bundle the offline WebView2 installer. Setup does not download the browser runtime directly before Tor is available. This increases the package size; build-time dependency downloads and Tor's own relay/bootstrap connections are outside the wallet request tunnel.
 
+`node tools/native-build.mjs windows-update` then packages the same compiled program a second time with the runtime skipped, as `-update-setup.exe`; the Windows job runs it after the build, and collecting Windows artifacts needs both packages. A running app already draws its window with a runtime, so its update needs none, which matters over Tor because an interrupted download starts again from zero. Only this package is signed, so every installed app takes it; the download page and its checksums offer the full installer alone, because a first installation may have no runtime. Publication waits for the ordinary Checks run, not for the site deploy, so confirm the download page is serving this build once the first release that holds both packages is out, and never roll the site back behind it: a page from before this change lists both packages as a Windows installer. The build fails if the update package is missing, if it has grown past 100 MB, or if the full installer is below that.
+
 For Android, install the Android SDK/NDK, set `ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME`, and install the Rust Android target. The initializer retains an existing generated project and disables app backup and device transfer before each build.
 
 ```sh
@@ -179,7 +181,7 @@ Successful release runs on the default `main` or `master` branch publish all fiv
 
 | Platform | Downloads |
 | --- | --- |
-| Windows x86_64 | NSIS `.exe` installer with offline WebView2 |
+| Windows x86_64 | NSIS `-setup.exe` installer with offline WebView2, and a `-update-setup.exe` of the same program without it |
 | Linux x86_64 | `.deb` and `.AppImage` inside a `.tar.gz` that preserves executable permissions |
 | macOS Intel and Apple Silicon | Universal `.app.zip` and `.dmg`; CI verifies both architecture slices |
 | Android ARM64 | Debug APK for PRs; permanently signed release APK, unsigned release APK and a legacy debug APK for release runs |
@@ -205,7 +207,7 @@ The sideload plugin declares `REQUEST_INSTALL_PACKAGES` in both debug and releas
 
 ### Desktop update signing
 
-Publication signs each desktop package that can replace an installation in place (the Windows `-setup.exe`, the Linux `.AppImage` and the macOS `.app.zip`) with an ed25519 release key. The signature covers the channel, network, platform, file name, size, SHA-256, commit and build number. The 32-byte seed is the repository secret `SHIELDED_UPDATE_SIGNING_KEY`, passed only to the publish step, and publication fails unless it derives the public key pinned in `src-tauri/update-signing.json`. Each desktop build installs only a newer package that verifies against the key it was built with. An installer above the app's download cap for its format (512 MiB on Windows, 256 MiB otherwise) is published unsigned with a warning, so apps offer the downloads page instead of failing the download.
+Publication signs each desktop package that can replace an installation in place (the Windows `-update-setup.exe`, the Linux `.AppImage` and the macOS `.app.zip`) with an ed25519 release key. A release holds exactly one signed Windows package and publication stops without it; the full installer is published unsigned, so no app offers it as an update. The signature covers the channel, network, platform, file name, size, SHA-256, commit and build number. The 32-byte seed is the repository secret `SHIELDED_UPDATE_SIGNING_KEY`, passed only to the publish step, and publication fails unless it derives the public key pinned in `src-tauri/update-signing.json`. Each desktop build installs only a newer package that verifies against the key it was built with. An installer above the app's download cap for its format (512 MiB on Windows, 256 MiB otherwise) is published unsigned with a warning, so apps offer the downloads page instead of failing the download.
 
 Rotating the key takes two releases: publish a build that pins the new key while the old key still signs it, then switch the secret once installations have taken that build. Publication refuses a secret that does not derive the pinned key, so the transition release also needs the publisher to check the old key instead; that publisher change does not exist yet. An installation that skips the transition build needs one manual install from the downloads page, as does every installation if the seed is lost. A leaked key cannot be revoked: an installation that still pins it accepts packages signed with it until it installs a build pinning a new key.
 

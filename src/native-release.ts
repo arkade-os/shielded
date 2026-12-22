@@ -63,8 +63,10 @@ const formats: Record<NativePlatform, readonly string[]> = {
   'macos-universal': ['.dmg', '.app.zip'], 'android-arm64': ['release.apk', 'debug.apk'],
   ios: ['.ipa', '-simulator.app.zip'],
 };
-/** The package each desktop host installs in place of itself; publication signs exactly these. */
+/** The package each desktop host installs in place of itself. */
 export const DESKTOP_UPDATE_FORMATS: Partial<Record<NativePlatform, string>> = { 'windows-x86_64': '-setup.exe', 'linux-x86_64': '.AppImage', 'macos-universal': '.app.zip' };
+/** The Windows package without the bundled browser runtime: the download page never offers it, and publication signs it in place of the full installer. */
+export const WINDOWS_UPDATE_FORMAT = '-update-setup.exe';
 /** The host's download cap per installer (`transport/update.rs`); a larger one is published unsigned. */
 export const DESKTOP_UPDATE_MAX_BYTES: Partial<Record<NativePlatform, number>> = { 'windows-x86_64': 512 * 1024 * 1024, 'linux-x86_64': 256 * 1024 * 1024, 'macos-universal': 256 * 1024 * 1024 };
 
