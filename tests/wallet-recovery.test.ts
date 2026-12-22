@@ -9,13 +9,14 @@ class MemoryStorage {
  removeItem(key:string){this.values.delete(key);}
 }
 
-test('a stalled private receive activates one automatic restart per cooldown',()=>{
+test('a stalled private receive activates one automatic restart until the guard is cleared',()=>{
  const storage=new MemoryStorage();
  assert.equal(claimPrivateReceiveRestart(storage,1_000),true);
  assert.equal(claimPrivateReceiveRestart(storage,2_000),false);
- assert.equal(claimPrivateReceiveRestart(storage,121_000),true);
+ assert.equal(claimPrivateReceiveRestart(storage,121_000),false);
+ assert.equal(claimPrivateReceiveRestart(storage,3_600_000),false);
  storage.setItem(PRIVATE_RECEIVE_RESTART_KEY,'200000');
- assert.equal(claimPrivateReceiveRestart(storage,1000),true);
+ assert.equal(claimPrivateReceiveRestart(storage,1000),false);
  clearPrivateReceiveRestart(storage);
  assert.equal(claimPrivateReceiveRestart(storage,122_000),true);
 });

@@ -373,21 +373,23 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   }catch(error){if(current())setInvoiceError(noSwapErrorText(error)??errorText(error));}
   finally{if(mounted.current){invoiceBusyRef.current=false;setInvoiceBusy(false);}}
  };
+ // The saved address shows at every launch, so only a landed bind may spend the one automatic restart.
+ const clearReceiveRestart=()=>{const storage=receiveRecoveryStorage();if(storage)clearPrivateReceiveRestart(storage);};
  // A nameless receiver is never shown: the activation that registered it names it before it resolves.
- const showReceiver=(service:LnurlService,receiver:LnurlReceiver)=>{const address=receiver.lightningAddress;if(address&&receiveCurrent(service)){const storage=receiveRecoveryStorage();if(storage)clearPrivateReceiveRestart(storage);unifiedAddressRef.current=address;setUnifiedAddress(address);unifiedStalledRef.current=false;setUnifiedStalled(false);setUnifiedStage('Unified address ready');setReceiverError('');}};
+ const showReceiver=(service:LnurlService,receiver:LnurlReceiver)=>{const address=receiver.lightningAddress;if(address&&receiveCurrent(service)){unifiedAddressRef.current=address;setUnifiedAddress(address);unifiedStalledRef.current=false;setUnifiedStalled(false);setUnifiedStage('Unified address ready');setReceiverError('');}};
  // An activation rejects with a method error only after its bind has landed, so the address exists and is shown.
  const bound=async(service:LnurlService|undefined,action:(service:LnurlService)=>Promise<void>)=>{
   if(!service)throw new Error('The wallet is still loading.');
   try{await action(service);}
   catch(error){
-   if(methodsFailure(error)&&receiveCurrent(service)){const owned=await service.current();if(owned)showReceiver(service,owned);}
+   if(methodsFailure(error)&&receiveCurrent(service)){clearReceiveRestart();const owned=await service.current();if(owned)showReceiver(service,owned);}
    throw error;
   }
  };
  const retryUnified=()=>{
-  if(unifiedStalledRef.current){const storage=receiveRecoveryStorage();if(storage)clearPrivateReceiveRestart(storage);unifiedStalledRef.current=false;setUnifiedStalled(false);setReceiverError('');setUnifiedStage('Restarting private receive');reload();return Promise.resolve();}
+  if(unifiedStalledRef.current){clearReceiveRestart();unifiedStalledRef.current=false;setUnifiedStalled(false);setReceiverError('');setUnifiedStage('Restarting private receive');reload();return Promise.resolve();}
   return lightning(service=>bound(service,async service=>{
-   showReceiver(service,await service.claimName({privately:true}));
+   const owned=await service.claimName({privately:true});clearReceiveRestart();showReceiver(service,owned);
   }));
  };
  const lightningReloadDisabled=(target=wallet)=>busyRef.current||handleBusy.current||actions.current!.busy||invoiceBusyRef.current||lnBusyRef.current||target?.swaps?.recoveryRunning()===true;
@@ -524,10 +526,11 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
       if(!receiveCurrent(service))return;
       try{
        const owned=await service.claimName({privately:true});
-       activationWatchdog.stop();
+       activationWatchdog.stop();clearReceiveRestart();
        if(current())showReceiver(service,owned);
       }catch(error){
        if(methodsFailure(error)&&receiveCurrent(service)){
+        clearReceiveRestart();
         const owned=await service.current().catch(()=>undefined);
         if(owned&&current())showReceiver(service,owned);
        }
