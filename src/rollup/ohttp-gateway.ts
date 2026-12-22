@@ -7,18 +7,29 @@ export type OhttpOutcome={kind:'sealed';bytes:Uint8Array}|{kind:'busy';status:42
 export type OhttpOpen=(sealed:Uint8Array,options?:{maxAnswer?:number;signal?:AbortSignal;room?:()=>boolean})=>Promise<OhttpOutcome>;
 
 const MAX_RESPONSE=4<<20,REMEMBERED=100_000;
+/** Requests a second across every caller. The one setting: the slots, the burst, the carrier's outbound budget and its status cap all follow it. */
+export const OHTTP_RATE=20;
+// A wallet opening sends about 30 requests at once, 21 of them in the private browser, so the bucket holds that many however low the rate is.
+const WALLET_OPEN=30;
+/** Derived from `rate`, so there is one setting: the slots carry a second of it, and the carrier publishes two events for the smallest answer. An answer of many events, or an upstream slower than a second, still reaches the outbound budget or the slots before the rate. */
+export const gatewayLimits=(rate:number)=>{
+ const burst=Math.max(rate,WALLET_OPEN);
+ return {burst,slots:Math.max(32,burst),publications:Math.max(64,2*rate),publicationBurst:Math.max(64,2*burst),statuses:Math.max(1,Math.round(rate/4)),statusBurst:burst};
+};
 const STREAMS=['/v1/txs','/v1/batch/events','/v1/indexer/script/subscription','/v1/indexer/subscription'];
+// The one path outside /api/rollup/ a sealed caller reaches, so an app asks for its updates without showing its address. Matched raw and without a query, which is what its own handler compares originalUrl against, so nothing passes here that it would answer 404.
+const RELEASES='/api/native/releases';
 const copied=(from:Headers,names:string[])=>{const kept=new Headers();for(const name of names){const value=from.get(name);if(value!==null)kept.set(name,value);}return kept;};
 
-export function createOhttpGateway({key,upstreams,poolOrigin,poolLoopback,gatewayToken,rate=20,maxInFlight=32,timeoutMs=30_000,http=true,fetch:send=fetch,now=()=>performance.now(),clock=()=>Date.now(),windowMs=90_000}:{key:OhttpGatewayKey;upstreams:OhttpUpstream[];poolOrigin:string;poolLoopback:string;gatewayToken:string;rate?:number;maxInFlight?:number;timeoutMs?:number;http?:boolean;fetch?:typeof fetch;now?:()=>number;clock?:()=>number;windowMs?:number}){
- if(![rate,maxInFlight].every(count=>Number.isSafeInteger(count)&&count>=1))throw new Error('The Oblivious HTTP rate and in-flight cap are whole numbers of at least 1.');
+export function createOhttpGateway({key,upstreams,poolOrigin,poolLoopback,gatewayToken,rate=OHTTP_RATE,burst=gatewayLimits(rate).burst,maxInFlight=gatewayLimits(rate).slots,timeoutMs=30_000,http=true,fetch:send=fetch,now=()=>performance.now(),clock=()=>Date.now(),windowMs=90_000}:{key:OhttpGatewayKey;upstreams:OhttpUpstream[];poolOrigin:string;poolLoopback:string;gatewayToken:string;rate?:number;burst?:number;maxInFlight?:number;timeoutMs?:number;http?:boolean;fetch?:typeof fetch;now?:()=>number;clock?:()=>number;windowMs?:number}){
+ if(![rate,burst,maxInFlight].every(count=>Number.isSafeInteger(count)&&count>=1))throw new Error('The Oblivious HTTP rate, burst and in-flight cap are whole numbers of at least 1.');
  const allowed=upstreams.map(({origin,prefix,methods=[],headers=[],permits})=>{
   const url=new URL(origin);if(url.protocol!=='https:'||!prefix.startsWith('/')||!prefix.endsWith('/'))throw new Error(`An Oblivious HTTP upstream is https with a path prefix that starts and ends with /, not ${origin} ${prefix}.`);
   if(!methods.every(method=>/^[A-Z]+$/.test(method))||!headers.every(header=>/^[a-z][a-z0-9-]*$/.test(header)))throw new Error(`An Oblivious HTTP upstream's extra methods are upper case and its extra headers lower case, not ${methods} ${headers}.`);
   return {origin:url.origin,prefix,methods,headers,permits};
  });
  const pool=new URL(poolOrigin).origin,loopback=new URL(poolLoopback).origin,tally=new Map<string,number>(),seen=new Set<string>();
- let since=now(),second=0,used=0,inFlight=0,startedAt=clock();
+ let since=now(),tokens=burst,filled=now(),inFlight=0,startedAt=clock();
  const note=(kind:string)=>{tally.set(kind,(tally.get(kind)??0)+1);if(now()-since<60_000)return;console.log(`[ohttp] ${[...tally].map(([name,count])=>`${name} ${count}`).join(', ')}`);tally.clear();since=now();};
  const answer=(status:number,kind:string)=>{note(kind);return new Response(null,{status});};
  const forward=async(request:Request,gone:AbortSignal,cap:number)=>{
@@ -26,7 +37,7 @@ export function createOhttpGateway({key,upstreams,poolOrigin,poolLoopback,gatewa
   // The checks read the path decoded once, as the upstream routes it (arkd serves /v1/tx%73 as its stream); an encoded slash or an empty segment is refused raw.
   // Express routes ignore case and a trailing slash, so the pool route matches any case: /OHTTP/ or /api/ROLLUP/ohttp would reach this gateway again.
   let routed:string;try{routed=decodeURIComponent(path);}catch{return answer(403,'refused');}
-  const lower=routed.toLowerCase(),toPool=url.origin===pool&&lower.startsWith('/api/rollup/'),entry=toPool?undefined:allowed.filter(entry=>entry.origin===url.origin&&routed.startsWith(entry.prefix)).reduce<typeof allowed[number]|undefined>((best,entry)=>best&&best.prefix.length>=entry.prefix.length?best:entry,undefined),listed=toPool?!lower.startsWith('/api/rollup/ohttp'):!!entry;
+  const lower=routed.toLowerCase(),releases=url.origin===pool&&path===RELEASES&&url.search==='',toPool=releases||url.origin===pool&&lower.startsWith('/api/rollup/'),entry=toPool?undefined:allowed.filter(entry=>entry.origin===url.origin&&routed.startsWith(entry.prefix)).reduce<typeof allowed[number]|undefined>((best,entry)=>best&&best.prefix.length>=entry.prefix.length?best:entry,undefined),listed=releases?request.method==='GET':toPool?!lower.startsWith('/api/rollup/ohttp'):!!entry;
   if(!listed||entry?.permits&&!entry.permits(url,request.method)||!['GET','POST',...entry?.methods??[]].includes(request.method)||/%2f|%5c/i.test(path)||path.includes('//'))return answer(403,'refused');
   if(/text\/event-stream/i.test(request.headers.get('accept')??'')||STREAMS.some(stream=>lower.startsWith(stream)))return answer(400,'stream');
   const headers=copied(request.headers,['content-type','accept','x-digest',...entry?.headers??[]]),timeout=AbortSignal.timeout(timeoutMs),signal=AbortSignal.any([timeout,gone]);
@@ -42,9 +53,10 @@ export function createOhttpGateway({key,upstreams,poolOrigin,poolLoopback,gatewa
  // Shed before the rate check and before opening, so the retry is neither over the rate nor a replay.
  const admit=():{status:429|503;retryAfter:number}|undefined=>{
   if(inFlight>=maxInFlight){note('shed');return {status:503,retryAfter:1};}
-  // One budget for everyone: every request arrives from a relay, so an address says nothing.
-  const at=now();if(at-second>=1000){second=at;used=0;} // ponytail: fixed window, so a burst across a boundary reaches twice the rate; a token bucket if that matters
-  if(++used>rate){note('busy');return {status:429,retryAfter:1};}
+  // One budget for everyone: every request arrives from a relay, so an address says nothing. A bucket, not a window: a wallet opening spends its burst at once and a boundary passes no more than the rate.
+  const at=now();tokens=Math.min(burst,tokens+(at-filled)*rate/1000);filled=at;
+  if(tokens<1){note('busy');return {status:429,retryAfter:1};}
+  tokens--;
  };
  // ohttp-ts keeps no replay state (RFC 9458 section 6.5). Each sealing draws a fresh HPKE enc: the 32 bytes after the key id and suite.
  const encOf=(body:Uint8Array)=>Buffer.from(body.subarray(7,39)).toString('hex');

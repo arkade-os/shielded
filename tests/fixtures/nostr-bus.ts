@@ -2,10 +2,10 @@ import {matchFilter,matchFilters,type Filter} from 'nostr-tools/filter';
 import {verifyEvent,type Event} from 'nostr-tools/pure';
 import type {CarrierPool,RelayPool} from '../../src/rollup/nostr-carrier.ts';
 
-/** An in-memory relay network shaped like nostr-tools' pool: each URL is a channel, and a relay misbehaves as its options say. `unfiltered` makes it deliver everything. `stores` keeps what it delivers and hands a new subscription what matches, since included, except under limit:0, which `ignoresLimit` disregards. `okGate` holds back a pool publish's OK or rejection until it settles, never its delivery. */
+/** An in-memory relay network shaped like nostr-tools' pool: each URL is a channel, and a relay misbehaves as its options say. `unfiltered` makes it deliver everything. `stores` keeps what it delivers and hands a new subscription what matches, since included, except under limit:0, which `ignoresLimit` disregards. `okGate` holds back a pool publish's OK or rejection until it settles, never its delivery. `attempted` holds every event a relay was handed, refused ones included. */
 export function createNostrBus(){
  type Sub={url:string;filters:Filter[];onevent:(event:Event)=>void;onclose:(reason:string)=>void};
- const relays=new Map<string,{accept:boolean;refusal?:string;deliver:boolean;delayMs:number;okGate?:Promise<unknown>;unfiltered:boolean;unreachable:boolean;timesOut:boolean;refusesButDelivers:boolean;claimsUnreachable:boolean;stores:boolean;ignoresLimit:boolean}>(),live=new Set<Sub>(),links=new Map<string,{alive:boolean}>(),published:Event[]=[],stored=new Map<string,Event[]>(),unhandled:Error[]=[];
+ const relays=new Map<string,{accept:boolean;refusal?:string;deliver:boolean;delayMs:number;okGate?:Promise<unknown>;unfiltered:boolean;unreachable:boolean;timesOut:boolean;refusesButDelivers:boolean;claimsUnreachable:boolean;stores:boolean;ignoresLimit:boolean}>(),live=new Set<Sub>(),links=new Map<string,{alive:boolean}>(),published:Event[]=[],attempted:{url:string;event:Event}[]=[],stored=new Map<string,Event[]>(),unhandled:Error[]=[];
  const relay=(url:string)=>{
   if(!relays.has(url))relays.set(url,{accept:true,deliver:true,delayMs:0,unfiltered:false,unreachable:false,timesOut:false,refusesButDelivers:false,claimsUnreachable:false,stores:false,ignoresLimit:false});
   return relays.get(url)!;
@@ -23,6 +23,7 @@ export function createNostrBus(){
  /** A relay taking an event: it throws where the library's publish rejects, and a timed-out OK still delivers. */
  const take=(url:string,event:Event)=>{
   const {accept,refusal='blocked: this relay takes nothing',deliver,delayMs,unfiltered,timesOut,refusesButDelivers,claimsUnreachable,stores}=relay(url);
+  attempted.push({url,event});
   if(!accept)throw new Error(refusal);
   if(!verifyEvent(event))throw new Error('invalid: bad signature');
   if(!published.some(sent=>sent.id===event.id))published.push(event);
@@ -66,5 +67,5 @@ export function createNostrBus(){
   },
   destroy:()=>drop(undefined,'relay connection closed by us'),
  };
- return {pool,relay,drop,published,unhandled,openSubscriptions:()=>live.size};
+ return {pool,relay,drop,published,attempted,unhandled,openSubscriptions:()=>live.size};
 }
