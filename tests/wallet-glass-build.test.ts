@@ -99,3 +99,22 @@ test('a failed status line in an open sheet wraps instead of truncating',async()
  const clip=glass.indexOf('.stock-page .stock-sheet-status>span:nth-child(2){'),wrap=glass.indexOf('.stock-page .stock-sheet-status-dot.is-failed+span{white-space:normal;overflow:visible}');
  assert.ok(clip>0&&wrap>clip,'same specificity, so it must come after the one-line rule');
 });
+test('the built CSS registers the sheet drag, so a finger move restyles the sheet and not the page under it',async()=>{
+ const {readdirSync}=await import('node:fs');
+ const dir=new URL('../app/src/',import.meta.url);
+ const result=await build({
+  configFile:false,
+  logLevel:'silent',
+  build:{write:false,emptyOutDir:false,rollupOptions:{input:readdirSync(dir).filter(name=>name.endsWith('.css')).map(name=>fileURLToPath(new URL(name,dir)))}},
+ });
+ let css='';
+ for(const bundle of Array.isArray(result)?result:[result]){
+  assert.ok('output' in bundle,'a production build emits assets');
+  for(const asset of bundle.output){if(asset.type!=='asset'||!asset.fileName.endsWith('.css'))continue;css+=(typeof asset.source==='string'?asset.source:new TextDecoder().decode(asset.source))+'\n';}
+ }
+ const rule=/@property --wallet-sheet-drag\s*\{([^}]*)\}/.exec(css);
+ assert.ok(rule,'a stylesheet the app loads registers the drag its open sheet reads');
+ assert.match(rule[1]!,/inherits:\s*false/,'an inherited drag restyles every element inside the sheet on each finger move');
+ assert.match(rule[1]!,/syntax:\s*['"]<length>['"]/);
+ assert.match(rule[1]!,/initial-value:\s*0(px)?/);
+});
