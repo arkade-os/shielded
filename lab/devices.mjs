@@ -94,6 +94,8 @@ export function pc(kept, note) {
     powershell,
     async prepare() {
       note(`Windows ${await powershell('[Environment]::OSVersion.Version.ToString()')}`);
+      // The runner's user is an administrator, and WebView2 takes no WEBVIEW2_* variable from an elevated program.
+      await sh('reg', ['add', 'HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments', '/v', 'app.exe', '/t', 'REG_SZ', '/d', '--remote-debugging-port=9333', '/f']);
       // The rule is only worth something if it stops a program, so a copy of curl goes first.
       const probe = resolve(kept, 'probe.exe'), ask = () => sh(probe, ['-s', '-o', 'NUL', '-m', '10', '-w', '%{http_code}', 'http://www.msftconnecttest.com/connecttest.txt']).catch(error => `none (${error.code})`);
       copyFileSync('C:\\Windows\\System32\\curl.exe', probe);
@@ -103,7 +105,7 @@ export function pc(kept, note) {
       note(`a program reaches the network: ${before}; with the rule: ${during}; after it: ${await ask()}`);
     },
     async launch() {
-      child = spawn(app, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(app, [], { stdio: ['ignore', 'pipe', 'pipe'] });
       for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { printed = (printed + data).slice(-1500); });
       child.on('error', error => note(`the app did not start: ${error.message}`));
     },
@@ -140,7 +142,5 @@ export function pc(kept, note) {
       const port = await powershell('(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object LocalPort -eq 9333 | Measure-Object).Count').catch(error => error.message);
       return `process ${await this.alive() || `ended with ${child?.exitCode ?? child?.signalCode}`}; listeners on the port ${port}; it printed "${printed.trim()}"; processes:\n${views}`;
     },
-    // The whole screen, for when the page itself cannot be asked.
-    screen: file => powershell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${resolve(file)}')`),
   };
 }

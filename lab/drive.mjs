@@ -158,7 +158,7 @@ async function again() { await device.end(); await sleep(3000); return launch();
 async function paints(step, from) {
   for (let asked = false; !paint && now() < from + LIMIT * 1000;) {
     await pump();
-    if (!paint && !asked && now() > from + 30_000) { asked = true; note(`${step}: no page after 30 s: ${trouble}; ${await device.why()}`); await device.screen?.(join(out, 'no-page.png')).catch(() => {}); }
+    if (!paint && !asked && now() > from + 30_000) { asked = true; note(`${step}: no page after 30 s: ${trouble}; ${await device.why()}`); }
     if (!paint) await sleep(100);
   }
   record(step, 'the page paints', { from, to: paint && Math.max(paint, from), ...(!paint && { picture: await shot(`${step} paints`) }) });
@@ -335,12 +335,11 @@ async function lineCheck(step) {
   const time = async name => {
     const took = [];
     for (let i = 0; i < 4; i++) {
-      const asked = now(), said = await device.shell(`printf 'HEAD /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | nc -w 15 142.250.80.99 80 | head -1`).catch(error => `failed ${error.output ?? error.message}`);
+      const asked = now(), said = await device.shell(`printf 'HEAD /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | nc -w 5 connectivitycheck.gstatic.com 80 | head -1`).catch(error => `failed ${error.output ?? error.message}`);
       took.push(`${now() - asked} ms ${said.trim()}`);
     }
     note(`${step} ${name}: to connect and get an answer: ${took.join(' | ')}`);
   };
-  await say('cmd clipboard help');
   await say('dumpsys connectivity | grep -m1 "Active default network"');
   await time('Wi-Fi, no delay');
   note(`emulator: ${await device.emulator('network', 'delay', '600')} ${await device.emulator('network', 'status')}`);

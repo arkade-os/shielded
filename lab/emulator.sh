@@ -5,11 +5,17 @@ export ANDROID_AVD_HOME="$RUNNER_TEMP/lab-avd"
 tools="$ANDROID_HOME/cmdline-tools/latest/bin"
 adb="$ANDROID_HOME/platform-tools/adb"
 image='system-images;android-35;google_apis;x86_64'
+gpu="$(echo swiftshader_indirect swangle_indirect guest lavapipe | cut -d' ' -f"${1:-1}")"
 "$tools/sdkmanager" 'platform-tools' 'emulator' "$image" > "$RUNNER_TEMP/sdkmanager.log" || { tail -n 40 "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
 mkdir -p "$ANDROID_AVD_HOME"
 echo no | "$tools/avdmanager" create avd --name NativeLab --package "$image" --device pixel_6
 sudo chmod 666 /dev/kvm
-"$ANDROID_HOME/emulator/emulator" -avd NativeLab -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+(
+  code=0
+  "$ANDROID_HOME/emulator/emulator" -avd NativeLab -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu "$gpu" -memory 4096 -cores 4 || code=$?
+  echo "the emulator ended with $code at $(date -u +%T)"
+  sudo dmesg | tail -n 12
+) > "$RUNNER_TEMP/emulator.log" 2>&1 &
 timeout 300 "$adb" -s emulator-5554 wait-for-device
 for _ in $(seq 1 150); do
   [[ "$("$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && break

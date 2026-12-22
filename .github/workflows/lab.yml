@@ -107,13 +107,13 @@ jobs:
       - name: Start the phone
         if: matrix.platform == 'android'
         shell: bash
-        run: bash lab/emulator.sh
+        run: bash lab/emulator.sh ${{ matrix.repeat }}
       - name: Drive the app
         shell: bash
         run: node lab/drive.mjs ${{ matrix.platform }} ${{ matrix.mode }} ${{ matrix.repeat }} ${{ matrix.version }} kept out ${{ needs.plan.outputs.steps }}
       - if: ${{ always() && matrix.platform == 'android' }}
         shell: bash
-        run: mkdir -p out && cp "$RUNNER_TEMP/emulator.log" out/
+        run: mkdir -p out && grep -vi 'pubkey\|public key' "$RUNNER_TEMP/emulator.log" > out/emulator.log
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

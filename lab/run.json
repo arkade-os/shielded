@@ -1,6 +1,5 @@
 {
-  "platforms": ["android", "windows"],
-  "tor": 1,
-  "direct": 0,
+  "android": { "tor": 4, "direct": 0 },
+  "windows": { "tor": 1, "direct": 0 },
   "steps": "line-check,first-start,new-wallet"
 }
