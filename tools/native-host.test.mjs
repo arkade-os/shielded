@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { androidVersionCode, bundleWindowsUpdate, nativeArguments, prepareAndroid, protectAndroidManifest, WINDOWS_UPDATE_FORMAT } from './native-build.mjs';
+import { androidVersionCode, bundleWindowsUpdate, nativeArguments, prepareAndroid, protectAndroidManifest, restoreParkedInstaller, WINDOWS_UPDATE_FORMAT } from './native-build.mjs';
 import * as nativeBuild from './native-build.mjs';
 
 const root = new URL('../src-tauri/', import.meta.url);
@@ -125,6 +125,11 @@ test('a Windows update run that left the full installer parked puts it back befo
       assert.equal(readFileSync(resolve(nsis, `Shielded_0.1.0_x64${WINDOWS_UPDATE_FORMAT}`), 'utf8'), 'update installer');
       assert.deepEqual(readdirSync(resolve(nsis, '..')), ['nsis']);
     }
+    park();
+    restoreParkedInstaller(workspace);
+    writeFileSync(resolve(nsis, full), 'a later full build');
+    bundleWindowsUpdate(workspace, [], execute);
+    assert.equal(readFileSync(resolve(nsis, full), 'utf8'), 'a later full build');
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 

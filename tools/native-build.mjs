@@ -49,11 +49,16 @@ function run(args, cwd = root) {
   if (result.error || result.status !== 0) throw new Error(`Tauri command failed (exit ${result.status ?? 'unavailable'})`);
 }
 
+/** Puts back a full installer that an interrupted update run left parked. Must run before anything else writes that name: a later full build would otherwise lose to the older file. */
+export function restoreParkedInstaller(projectRoot = root, args = []) {
+  const nsis = resolve(projectRoot, 'src-tauri/target', args.includes('--debug') ? 'debug' : 'release', 'bundle/nsis'), bundle = resolve(nsis, '..');
+  for (const name of existsSync(bundle) ? readdirSync(bundle).filter(name => name.endsWith(`-setup.exe${PARKED_SUFFIX}`)) : []) renameSync(resolve(bundle, name), resolve(nsis, name.slice(0, -PARKED_SUFFIX.length)));
+  return { nsis, bundle };
+}
+
 /** Packages the already compiled program a second time without the offline browser runtime, for apps that already draw a window with one. */
 export function bundleWindowsUpdate(projectRoot = root, args = [], execute = run) {
-  const nsis = resolve(projectRoot, 'src-tauri/target', args.includes('--debug') ? 'debug' : 'release', 'bundle/nsis'), bundle = resolve(nsis, '..');
-  // A parked installer is a run that never restored it; put it back before this one can park the package that took its name.
-  for (const name of existsSync(bundle) ? readdirSync(bundle).filter(name => name.endsWith(`-setup.exe${PARKED_SUFFIX}`)) : []) renameSync(resolve(bundle, name), resolve(nsis, name.slice(0, -PARKED_SUFFIX.length)));
+  const { nsis, bundle } = restoreParkedInstaller(projectRoot, args);
   const installers = existsSync(nsis) ? readdirSync(nsis).filter(name => name.endsWith('-setup.exe') && !name.endsWith(WINDOWS_UPDATE_FORMAT)) : [];
   if (installers.length !== 1) throw new Error('Build the full Windows installer before its update package');
   const installer = resolve(nsis, installers[0]), parked = resolve(bundle, `${installers[0]}${PARKED_SUFFIX}`);
@@ -163,6 +168,7 @@ export function main([platform = 'desktop', ...rest] = process.argv.slice(2)) {
     prepareIcons();
     if (action === 'prepare') return;
   }
+  if (platform === 'desktop' && action === 'build') restoreParkedInstaller(root, args);
   run(command);
 }
 
