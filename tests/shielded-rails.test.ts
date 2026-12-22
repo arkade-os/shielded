@@ -8,7 +8,8 @@ import {parseRollupAddress,rollupAddressOf,rollupRecipientOf} from '../packages/
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
 import {lightningRails,lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {markSealedFetch} from '../src/shielded/network-privacy.ts';
-import {ASSET_CARRIER_SHORT,ASSET_CARRIER_SHORT_BARE,SHIELDED_PRIORITY,assetCarrierShortfall,poolFundedExit,shieldedRail,shieldedTargetOf,shieldedWithdrawRail,unshieldedAssetRail} from '../src/shielded/rails.ts';
+import {ASSET_CARRIER_SHORT,ASSET_CARRIER_SHORT_BARE,POOL_FLOOR_LINE,SHIELDED_PRIORITY,assetCarrierShortfall,bitcoinTarget,poolFundedExit,shieldedRail,shieldedTargetOf,shieldedWithdrawRail,unshieldedAssetRail} from '../src/shielded/rails.ts';
+import {HELD_NOTES,UNCHECKED_NOTES} from '../src/shielded/pool.ts';
 import {ShieldedWallet} from '../src/shielded/wallet.ts';
 import {assetRecipientError,sendTarget} from '../app/src/wallet-assets.ts';
 import {payTarget,sendKind} from '../app/src/rollup-client.ts';
@@ -568,6 +569,15 @@ test(`discarding the ${rail} review during reservation checks skips the solver r
  assert.equal(requests,0);
 });
 
+test('a Bitcoin link the pool pays itself asks the swap registry nothing',async()=>{
+ let reads=0;const wallet=fake();
+ Object.assign(wallet,{swaps:{...lnurlSwaps(),markets:async()=>{reads++;return [];}}});
+ const router=ShieldedWallet.prototype.router.call(wallet);
+ const link=`bitcoin:tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd?shielded=${SHROL}`;
+ assert.deepEqual([(await router.route(req(link,2000))).railId,reads],['shielded',0]);
+ assert.deepEqual([(await router.route(req(`bitcoin:tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd?ark=${ELSEWHERE}`,2000))).railId,reads],['shielded-withdraw',0]);
+});
+
 test('one review shares the Lightning address lookup across all rails but each quote gets a new callback',async()=>{
  const service=lnurlService([SHIELDED_OPTION,ARKADE_OPTION,LIGHTNING_OPTION]),wallet=fake();
  const router=routerWith(wallet,lightningRails(wallet,lnurlSwaps(),service.fetchImpl as typeof fetch));
@@ -632,10 +642,12 @@ test('sealed, lnurl-foreign does not claim a payment link whose shielded leg is 
 
 const BTC='tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l';
 const YOUNG_FEE={intentFee:{offchainInput:"inputType == 'vtxo' && now() - birth < 86400.0 ? amount * 0.002 : 0.0"},txFeeRate:'0'};
-const exitWallet=(o:{covers:boolean;arkade?:number[];privately?:boolean})=>{
+const exitWallet=(o:{covers:boolean;arkade?:number[];privately?:boolean;held?:number;heldTotal?:number;checked?:boolean})=>{
  const exits:{sats:number;title:string;dest:{to:string;sats:number}}[]=[],filters:unknown[]=[],settled:unknown[]=[],payout={txid:'cd'.repeat(32),vout:1,value:20_041,createdAt:new Date(),isSwept:false};
  const view={getAddress:async()=>ELSEWHERE,settle:async(params:unknown)=>{settled.push(params);return 'ef'.repeat(32);}};
- const wallet={canWithdraw:()=>o.covers,canExitPrivately:()=>o.privately??true,assertBatchSwaps:()=>{},assertChecked:()=>{},
+ const note=(value:number)=>({count:value?1:0,largest:BigInt(value),topThree:BigInt(value),total:BigInt(value)});
+ const wallet={canWithdraw:()=>o.covers,canExitPrivately:()=>o.privately??true,assertBatchSwaps:()=>{},assertChecked:()=>{if(o.checked===false)throw new Error(UNCHECKED_NOTES);},
+  noteSummary:()=>({free:note(0),all:{...note(o.held??0),total:BigInt(o.heldTotal??o.held??0)}}),
   getSpendableVtxos:async(filter:unknown)=>{filters.push(filter);return (o.arkade??[]).map(value=>({value}));},
   exitFromPool:(sats:number,title:string,exit:(coin:unknown,view:unknown)=>Promise<unknown>,dest:{to:string;sats:number})=>{exits.push({sats,title,dest});return exit(payout,view);}} as unknown as ShieldedWallet;
  return {wallet,exits,filters,payout,view,settled};
@@ -668,13 +680,26 @@ test('an on-chain send no single pool note covers falls back to the Arkade balan
  assert.deepEqual(rich.filters,[{withRecoverable:true,withUnrolled:false,genericallySpendableOnly:true}],'the coins the SDK exit itself would spend');
  const poor=exitWallet({covers:false,arkade:[500]});
  await assert.rejects(poolFundedExit(poor.wallet,base,async()=>YOUNG_FEE).quote(req(BTC,20_000),ark),/No single unreserved pool note covers the 20,041 sats this exit needs, and your Arkade balance holds only 500 sats/);
+ const exit=(o:Parameters<typeof exitWallet>[0],amount:number)=>poolFundedExit(exitWallet(o).wallet,base,async()=>YOUNG_FEE).quote(req(BTC,amount),ark);
+ await assert.rejects(exit({covers:false,arkade:[100]},329),{message:POOL_FLOOR_LINE},'below the pool minimum, not a missing note');
+ await assert.rejects(exit({covers:false,arkade:[500],checked:false},20_000),{message:UNCHECKED_NOTES},'the pool has not checked this wallet, and its Arkade balance cannot pay either');
+ await assert.rejects(exit({covers:false,arkade:[500],held:20_041},20_000),{message:HELD_NOTES},'a note that would cover it is held by an earlier payment');
+ const shortOfFee=/No single unreserved pool note covers the 20,041 sats this exit needs/;
+ await assert.rejects(exit({covers:false,arkade:[500],held:20_020},20_000),shortOfFee,'a held note short of the operator fee would not cover this exit');
+ await assert.rejects(exit({covers:false,arkade:[500],held:10_000,heldTotal:40_000},20_000),shortOfFee,'nor would several held notes, which no payment joins');
 });
 
 test('the Send form classes the destination sendTarget leaves in the router\'s order, so a unified link above the private limit is an Arkade payment',()=>{
  const unified=`bitcoin:${BTC}?ark=${ELSEWHERE}&shielded=${SHROL}&lightning=${INVOICE}`,TAPROOT='tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd';
  assert.deepEqual(['',SHROL,unified,ELSEWHERE,`bitcoin:${BTC}?ark=${ELSEWHERE}&lightning=${INVOICE}`,INVOICE,`lightning:${INVOICE}`,`bitcoin:${BTC}?lightning=${INVOICE}`,BTC,ALICE].map(raw=>sendKind(raw)),
-  ['private','private','private','arkade','arkade','invoice','invoice','invoice','bitcoin','other']);
+  ['private','private','private','arkade','arkade','invoice','invoice','invoice','bitcoin','lnaddress']);
+ // The address rails' own exception: a link holding an '@' is paid by the leg it names, never resolved at that parameter's domain.
+ assert.deepEqual([` ${ALICE} `,`lightning:${ALICE}`,ALICE.toUpperCase(),`bitcoin:${BTC}?lightning=${ALICE}`,`bitcoin:?lightning=${ALICE}`].map(raw=>sendKind(raw)),
+  ['lnaddress','lnaddress','lnaddress','bitcoin','other']);
  assert.deepEqual([TAPROOT,TAPROOT.toUpperCase(),`bitcoin:${TAPROOT}?amount=0.0001`,`bitcoin:${TAPROOT}?ark=${ELSEWHERE}`,`bitcoin:${TAPROOT}?shielded=${SHROL}`].map(raw=>sendKind(raw)),['swap','swap','swap','arkade','private'],'a swap pays a Taproot address');
  assert.deepEqual([5000n,5001n].map(amount=>sendKind(sendTarget(undefined,unified,amount,5000n))),['private','arkade']);
  assert.deepEqual([SHROL,ELSEWHERE,INVOICE,BTC,TAPROOT].map(raw=>sendKind(raw,true)),['private','arkade','other','other','other'],'an asset leaves the pool only to an Arkade address');
+ // The swap note asks the class, not bitcoinTarget: each of these carries a Taproot address that nothing asks a solver about.
+ for(const raw of [`bitcoin:${TAPROOT}?ark=${ELSEWHERE}`,`bitcoin:${TAPROOT}?shielded=${SHROL}`])assert.ok(bitcoinTarget(raw)&&sendKind(raw)!=='swap',raw);
+ assert.ok(bitcoinTarget(TAPROOT)&&sendKind(TAPROOT,true)==='other');
 });

@@ -4,7 +4,7 @@ import type {NoteView} from '../../src/shielded/wallet.ts';
 import {decodeClaimToken} from '../../packages/protocol/src/rollup/bearer.ts';
 import {CARRIER_FREE_SATS,acceptsDepositFee,type DepositFeeSchedule} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import type {EpochHistoryEntry} from '../../packages/protocol/src/rollup/epoch-account.ts';
-import {arkTarget,btcTarget,invoiceTarget} from '@arkade-os/sdk';
+import {arkTarget,btcTarget,invoiceTarget,isLnurl} from '@arkade-os/sdk';
 import type {Market} from '@arkade-os/swap';
 import {UNVERIFIED,formatAssetAmount} from './wallet-assets.ts';
 
@@ -70,9 +70,11 @@ export function payTarget(raw:string):{to:string;amount?:number;asset?:{assetId:
  return {to:plain(to),...(btc&&/^\d+(\.\d{1,8})?$/.test(btc)?{amount:Number(whole)*1e8+Number(fraction.padEnd(8,'0'))}:{})};
 }
 
+/** Activity carries the row from the moment the funding is stored, so the sentence names the status that follows the last step, not the row. */
+export const SWAP_LAST_STEP='This wallet makes the last step itself, so keep it open until Activity says Confirmed. If it stays closed for about an hour the payment does not happen and the sats come back later.';
 export const routeCopy=(railId:string)=>railId==='shielded'?{title:'Private payment',detail:'The amount and both parties stay private.'}
  :railId==='shielded-withdraw'?{title:'Withdraw from the pool',detail:'The amount and the destination become public.'}
- :railId==='onchain-swap'?{title:'Bitcoin swap',detail:'One private note funds the swap. The address and amount are public on Bitcoin. The solver can link them to the swap. Confirmation takes time.'}
+ :railId==='onchain-swap'?{title:'Bitcoin swap',detail:`One private note funds the swap. The address and amount are public on Bitcoin. The solver can link them to the swap. ${SWAP_LAST_STEP}`}
  :railId==='shielded-exit'?{title:'Withdraw on-chain',detail:'Leaves the pool to a fresh key used only for this exit, then a batch swap sends it on-chain; the amount and the destination become public, but not linked to your deposit address.'}
  :railId==='onchain'?{title:'On-chain exit',detail:'From your unshielded Arkade funds, to the Bitcoin chain.'}
  :railId==='ark'||railId==='ark-asset'?{title:'Arkade payment',detail:'From your unshielded Arkade funds; the amount is public.'}
@@ -85,23 +87,28 @@ const grouped=(n:number|bigint)=>n.toLocaleString('en-US');
 export const satsText=(n:number|bigint)=>`${grouped(n)} ${Number(n)===1?'sat':'sats'}`;
 export const sendLimitLine=(max:bigint,unit:string,capped:boolean,decimals=0)=>privateLimitLine(`${formatAssetAmount(max,decimals)} ${unit}`,capped);
 export const COMBINE_LINE='One payment can use up to three notes, or one note for Lightning invoices, Bitcoin and Arkade payments. Merging your two largest notes into one raises the limit.';
-export type SendKind='private'|'invoice'|'swap'|'bitcoin'|'arkade'|'other';
+export type SendKind='private'|'invoice'|'swap'|'bitcoin'|'arkade'|'lnaddress'|'other';
+// The rails' own recogniser and its exception for links: isLnurl matches any payment link holding an '@', which the address rails never claim.
+const lnAddress=(to:string)=>!/^(?:lightning:)?(?:bitcoin|arkade):/i.test(to)&&isLnurl(to);
 /** In the router's order: a shielded leg pays privately before an Arkade leg, an invoice or a Bitcoin address, and a swap pays a Taproot one. */
 export const sendKind=(raw:string,asset=false):SendKind=>{
  const to=raw.trim();
- return !to||shieldedTargetOf(to)!==undefined?'private':arkTarget(to)?'arkade':asset?'other':invoiceTarget(to)?'invoice':bitcoinTarget(to)?'swap':btcTarget(to)?'bitcoin':'other';
+ return !to||shieldedTargetOf(to)!==undefined?'private':arkTarget(to)?'arkade':asset?'other':invoiceTarget(to)?'invoice':bitcoinTarget(to)?'swap':btcTarget(to)?'bitcoin':lnAddress(to)?'lnaddress':'other';
 };
 const BITCOIN_NOTE='A Bitcoin payment leaves the pool from one note, fee included.';
 const ONE_NOTE={invoice:'Lightning pays from one note, fee included.',swap:BITCOIN_NOTE,bitcoin:BITCOIN_NOTE,arkade:'An Arkade payment leaves the pool from one note.'};
 /** The Send form's limit line for one destination class, whether Review may ask for a quote, and whether Merge would make room. */
-export function sendLimitFor({kind,amount,free,all,unchecked,privateBrowser,lightning,unit,decimals=0}:{kind:SendKind;amount?:bigint;free:NoteView;all:NoteView;unchecked:boolean;privateBrowser:boolean;lightning:boolean;unit:string;decimals?:number}){
+export function sendLimitFor({kind,amount,needs,free,all,unchecked,privateBrowser,lightning,unit,decimals=0}:{kind:SendKind;amount?:bigint;needs?:bigint;free:NoteView;all:NoteView;unchecked:boolean;privateBrowser:boolean;lightning:boolean;unit:string;decimals?:number}){
  if(privateBrowser&&(kind==='bitcoin'||kind==='swap'&&!lightning))return {line:lightning?'Private networking carries Bitcoin payments only to Taproot addresses, which start with tb1p.':'Private networking does not carry Bitcoin payments yet.',reviewable:false,combine:false};
- if(kind==='invoice'&&!lightning)return {line:'This server does not carry Lightning payments over private networking yet.',reviewable:false,combine:false};
+ if((kind==='invoice'||kind==='lnaddress')&&!lightning)return {line:'This server does not carry Lightning payments over private networking yet.',reviewable:false,combine:false};
  // Every Lightning rail and every swap is pool-funded; only these two can fall back to unshielded coins.
  const coins=kind==='bitcoin'||kind==='arkade';
  if(unchecked)return {line:UNCHECKED_NOTES,reviewable:coins,combine:false};
- const one=kind==='private'||kind==='other'?undefined:kind,capped=noteCapped(free.topThree,free.total,free.count);
+ // A Lightning address keeps the three-note limit: a service that takes shielded payments is paid from three notes.
+ const one=kind==='private'||kind==='other'||kind==='lnaddress'?undefined:kind,capped=noteCapped(free.topThree,free.total,free.count);
  const line=one?`${ONE_NOTE[one]} Your largest note holds ${formatAssetAmount(free.largest,decimals)} ${one==='arkade'?unit:'sats'}.`:sendLimitLine(free.topThree,unit,capped,decimals);
+ // A quoted total that no free note covers is answered for one note, whatever the class: that total is what one merged note must hold.
+ if(needs!==undefined&&needs>free.largest)return needs<=all.largest?{line:HELD_NOTES,reviewable:false,combine:false}:{line,reviewable:false,combine:needs<=free.total};
  if(amount===undefined)return {line,reviewable:true,combine:!one&&capped};
  if(kind==='other'||amount<=(one?free.largest:free.topThree))return {line,reviewable:true,combine:false};
  if(amount<=(one?all.largest:all.topThree))return {line:HELD_NOTES,reviewable:coins,combine:false};
@@ -199,6 +206,21 @@ export const invoiceInRange=(bounds:InvoiceBounds|undefined,amount:bigint)=>!bou
 export const NO_SWAP_LINE='No Lightning swap is taking this amount right now.',INVOICES_OFF='Lightning invoices aren’t available right now.';
 /** A receive no market serves reads in the page's words, not the SDK's route text; swap names the class, as its own isSwapError does. */
 export const noSwapErrorText=(error:unknown)=>error instanceof Error&&error.name==='UnsupportedRoute'?NO_SWAP_LINE:undefined;
+export const REFUNDED_LINE='The payment did not happen. The sats came back and move into your private balance next.';
+/** Only a refund the swap completed is a verdict: one still running is reported before the lock is read, so that payment may have been made. */
+export const swapRefundText=(error:unknown)=>{
+ const outcome=error instanceof Error&&error.name==='SwapPaymentFailedError'?(error as {outcome?:unknown}).outcome:undefined;
+ return outcome==='refunded'?REFUNDED_LINE:undefined;
+};
+export const NO_RAIL_LINE='This wallet can’t pay that destination. Check the address, or ask the payee for a Lightning invoice.';
+export const NO_LIGHTNING_LINE='Lightning payments aren’t available right now. Try again.';
+export const NO_LN_ADDRESS_LINE='This Lightning address couldn’t be paid right now. Try again, or ask the payee for a Lightning invoice.';
+/** The router names a missing rail by echoing the request back. A destination whose own rails declined is not one this wallet cannot pay, so it reads by class. */
+export const noRailErrorText=(error:unknown)=>{
+ if(!(error instanceof Error)||!error.message.startsWith('no rail for: '))return undefined;
+ const kind=sendKind(error.message.slice('no rail for: '.length));
+ return kind==='invoice'?NO_LIGHTNING_LINE:kind==='lnaddress'?NO_LN_ADDRESS_LINE:NO_RAIL_LINE;
+};
 
 /** Why a token cannot be a claim link, read before any network call; '' when it can be. */
 export const claimTokenError=(token:string)=>{try{decodeClaimToken(token);return '';}catch(error){return error instanceof Error?error.message:'Not a claim link.';}};

@@ -9,11 +9,13 @@ import {ArkAddress,FetchError,PaymentRouter,arkRail,invoiceTarget} from '@arkade
 import {buildPoseidon} from 'circomlibjs';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
-import {SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
+import {HELD_NOTES} from '../src/shielded/pool.ts';
+import {NoteShortfall,SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
 import type {ShieldedWallet} from '../src/shielded/wallet.ts';
-import {LINK_LINE,LinkReview,MEMO_FOLD,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
+import {LINK_LINE,LinkReview,MEMO_FOLD,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,swapEnded,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
+import {NO_LIGHTNING_LINE,NO_LN_ADDRESS_LINE,NO_RAIL_LINE,REFUNDED_LINE,SWAP_LAST_STEP,noRailErrorText,sendLimitFor} from '../app/src/rollup-client.ts';
 import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pageQuotes,pageRefresh,pageSheet,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
@@ -157,6 +159,12 @@ test('the compose words: Review, Checking…, Send as a link, and the payment se
  assert.ok(form.includes('<summary>Where each kind of payment goes</summary>'));
 });
 
+test('the swap note shows for a swap this form would review, and for nothing else',()=>{
+ // lightningOn false implies a private browser, where sendLimitFor already refuses a swap, so the class and the limit answer it alone.
+ assert.ok(compose().includes(`{sendClass==='swap'&&sendLimit?.reviewable!==false&&<p className="stock-muted">Review requests a Bitcoin swap quote.`),
+  'not bitcoinTarget(to), which also matches a link paid privately, on Arkade, or carrying an asset');
+});
+
 test('an expired quote stays readable as expired, while read, confirm and send behave as before',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
  let renders=0,clock=0;
@@ -169,6 +177,46 @@ test('an expired quote stays readable as expired, while read, confirm and send b
  assert.deepEqual([read.quote,read.error,read.expired],[undefined,'The fee and total have expired. Review again for current ones.',expiring]);
  clock=10_000;assert.equal(quotes.confirmable(context),false);
  await assert.rejects(quotes.send(context,expiring),/Something changed after you reviewed this payment/);
+});
+
+test('a destination no rail can pay reads in the page\'s words, with no part of what was typed',()=>{
+ const typed='alice@pay.example',line=(raw:string)=>noRailErrorText(new Error(`no rail for: ${raw}`));
+ assert.equal(line('shrol1qqqq'),NO_RAIL_LINE);
+ assert.equal(errorText(new Error('no rail for: shrol1qqqq')),NO_RAIL_LINE,'every page message goes through errorText');
+ for(const shown of [NO_RAIL_LINE,NO_LN_ADDRESS_LINE,NO_LIGHTNING_LINE])assert.doesNotMatch(shown,new RegExp(`${typed}|rail`,'i'));
+ // A rail that matched the destination and then declined says so: the wallet does pay these, and today it could not.
+ assert.equal(line(typed),NO_LN_ADDRESS_LINE);
+ assert.equal(line(invoiceWith('x')),NO_LIGHTNING_LINE,'nobody holding an invoice is told to ask for one');
+ for(const other of [new Error('No rail for: x'),new Error('plain'),'no rail for: x',undefined,null])assert.equal(noRailErrorText(other),undefined);
+});
+
+test('a refusal that no free note covers carries its total to the form, and no other refusal does',async()=>{
+ const quotes=pageQuotes(()=>{}),context={wallet:{},revision:0,key:'k'},settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+ quotes.load(context,async()=>{throw new NoteShortfall(50_625,50_000);});await settle();
+ const short=quotes.read(context);
+ assert.deepEqual([short.needs,short.error],[50_625,'This payment needs 50,625 sats with its fee. Your largest free note holds 50,000 sats.']);
+ assert.deepEqual(quotes.read({...context,revision:1}),{},'a merge moves the revision, so the refusal no longer answers');
+ const other={...context,key:'other'};
+ quotes.load(other,async()=>{throw new Error('Could not get a Bitcoin swap quote. Check the amount and try again.');});await settle();
+ assert.deepEqual([quotes.read(other).needs,quotes.read(other).error],[undefined,'Could not get a Bitcoin swap quote. Check the amount and try again.']);
+});
+
+test('a payment only its fee puts out of reach: the form refuses with the total, offers Merge, and Review returns once the notes move',async()=>{
+ const two={count:2,largest:50_000n,topThree:100_000n,total:100_000n},one={count:1,largest:100_000n,topThree:100_000n,total:100_000n};
+ const limitOf=(free:typeof two,needs?:bigint)=>sendLimitFor({kind:'swap',amount:50_000n,needs,free,all:free,unchecked:false,privateBrowser:false,lightning:true,unit:'sats'});
+ let renders=0;const quotes=pageQuotes(()=>{renders++;}),context={wallet:{},revision:0,key:'tb1p:50000'};
+ assert.deepEqual([limitOf(two).reviewable,limitOf(two).combine],[true,false],'50,000 sats look payable before the fee is quoted');
+ quotes.load(context,async()=>{throw new NoteShortfall(50_625,50_000);});await new Promise(resolve=>setTimeout(resolve,0));
+ const refused=quotes.read(context),shown=limitOf(two,BigInt(refused.needs!));
+ assert.deepEqual([refused.error,shown.reviewable,shown.combine],
+  ['This payment needs 50,625 sats with its fee. Your largest free note holds 50,000 sats.',false,true]);
+ assert.ok(renders>=2,'the refusal reaches the form');
+ const held={count:3,largest:100_000n,topThree:200_000n,total:200_000n};
+ const waiting=sendLimitFor({kind:'swap',amount:50_000n,needs:50_625n,free:two,all:held,unchecked:false,privateBrowser:false,lightning:true,unit:'sats'});
+ assert.deepEqual([waiting.line,waiting.reviewable,waiting.combine],[HELD_NOTES,false,false],'a held note that would cover the total is the reason, and merging is not the way out');
+ quotes.invalidate(context,true);
+ assert.equal(quotes.read(context).needs,50_625,'Review stays off while the amount, the destination and the notes are unchanged');
+ assert.deepEqual([quotes.read({...context,revision:1}).needs,limitOf(one).reviewable],[undefined,true],'a merge moves the revision, so Review is on again');
 });
 
 test('a sent payment says what went where, then offers Done and Send another',()=>{
@@ -210,6 +258,21 @@ test('Not sent needs proof: after the handle only a released verdict says nothin
  assert.deepEqual(failedSend(new Error('Something changed after you reviewed this payment. Review it again.'),false),{unknown:false,error:'Something changed after you reviewed this payment. Review it again.'});
 });
 
+test('a Bitcoin swap that ended without paying says where the sats are, in the panel and in the bar alike',async()=>{
+ const {SwapPaymentFailedError}=await import('@arkade-os/swap');
+ const ended=(outcome:string)=>new SwapPaymentFailedError('onchain-swap',outcome as never,{id:'swap-1'} as never);
+ assert.deepEqual(failedSend(ended('refunded'),true),{unknown:false,error:REFUNDED_LINE});
+ for(const outcome of ['refunding','lapsed','cancelled','failed']){
+  const result=failedSend(ended(outcome),true);
+  assert.equal(result.unknown,true,outcome);
+  assert.match(result.error,/^onchain-swap: swap swap-1 ended /,'the money may still be out, so the SDK words stay');
+ }
+ const sheet=(error:unknown)=>{let state;const page=pageSheet(next=>{state=next;}),owner=page.begin('Bitcoin payment');owner.fail(error,outcomeUnknown(error,true));return soundbarItem({sheet:state,recovering:false,inFlight:false,recoveryLine:''});};
+ assert.deepEqual(sheet(ended('refunded')),{title:'Bitcoin payment didn’t go through.',line:REFUNDED_LINE,state:'failed',steps:{title:'Bitcoin payment',steps:['Start','Done'],current:0,error:REFUNDED_LINE,unknown:false}});
+ assert.equal(sheet(ended('lapsed'))!.title,'Not confirmed yet');
+ assert.equal(sheet(ended('refunding'))!.title,'Not confirmed yet','a refund the SDK has only begun leaves the bar undecided too');
+});
+
 test('a payment that changed after its review is refused before anything is sent, so it reads Not sent',async()=>{
  const CHANGED='Something changed after you reviewed this payment. Review it again.';
  let sent=0;const quotes=pageQuotes(()=>{}),context={wallet:{},revision:1,key:'k'},shown={railId:'shielded',send:async()=>{sent++;}} as never;
@@ -225,7 +288,7 @@ test('the result shows only while Send stays open on this payment, and every way
  assert.match(wallet,/runPageAction\(sheetOwner,title,start,\{[\s\S]*?failed:error=>\{handleBusy.current=false;failed\?\.\(error\);\}/,'the helper sends the sheet failure to the panel callback');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});'),'the snapshot is taken only once run() has accepted the payment');
  assert.ok(wallet.includes(',routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);},()=>{')&&wallet.includes('}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'a panel that shows the outcome takes it off the status row');
- assert.match(wallet,/let started=false,owns=false;const dest=to\.trim\(\);void run\(/);
+ assert.match(wallet,/let started=false,owns=false,made:PaymentHandle\|undefined;const dest=to\.trim\(\);[\s\S]*?void run\(/);
  assert.match(wallet,/const handle=await quotes\.send\([^;]*\);started=true;/,'started from the moment quotes.send returned');
  assert.ok(wallet.includes('sendShown.current=sendVisible;draft.current={to,amount,assetId,withSats};useEffect(()=>{if(!sendVisible){setSent(undefined);setLinkReview(undefined);}},[sendVisible]);useEffect(()=>{setLinkReview(undefined);},[wallet]);useEffect(()=>{if(!busy)setSent(s=>s?.result?s:undefined);},[busy]);'));
  assert.ok(wallet.includes("sendVisible=tab==='send'&&(!docked||sheetOpen)"));
@@ -284,7 +347,7 @@ test('To is the leg the quoted route pays, not the link that carried it',async()
 test('on phones Bitcoin shows its funding result and other sheets close only after the handle exists',()=>{
  const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
  assert.doesNotMatch(submit,/finally\{[^}]*setSheetOpen/,'a throw no longer closes the sheet');
- assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);started=true;if\(mounted\.current&&quote\.railId!=='onchain-swap'\)setSheetOpen\(false\);setSent\(s=>s&&\{\.\.\.s,started:true\}\);return handle;/);
+ assert.match(submit,/const handle=await quotes\.send\(\{\.\.\.quoteContext,revision:funds\.watch\.update\(currentCoins\)\},quote\);started=true;made=handle;if\(mounted\.current&&quote\.railId!=='onchain-swap'\)setSheetOpen\(false\);setSent\(s=>s&&\{\.\.\.s,started:true\}\);return handle;/);
  assert.equal(submit.match(/setSheetOpen\(false\)/g)?.length,1);
 });
 
@@ -311,7 +374,7 @@ test('the review says Preparing… until the payment exists and Sending… after
  assert.equal(preparing?.[1],'Preparing…');assert.match(preparing![0],/disabled=""/);
  assert.equal(sending?.[1],'Sending…');assert.match(sending![0],/disabled=""/);
  const wallet=page();
- assert.ok(wallet.includes("started=true;if(mounted.current&&quote.railId!=='onchain-swap')setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;"));
+ assert.ok(wallet.includes("started=true;made=handle;if(mounted.current&&quote.railId!=='onchain-swap')setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;"));
  assert.ok(wallet.includes('<SendReview review={shownReview} started={!!sent?.started} '));
 });
 
@@ -321,7 +384,7 @@ test('a scan, paste or payment link clears a shown result, and a payment it repl
  for(const caller of ['if(text.trim())fill(text);','fill(pendingLink.code,pendingLink.replace)','fill(paymentRequest.uri,true)','setScanning(false);fill(code);'])assert.ok(wallet.includes(caller),caller);
  assert.equal(wallet.match(/[^.\w]fill\(/g)?.length,4,'those four callers and no other');
  assert.ok(wallet.includes('void run(async()=>{setSent(review&&{review});payment.current=review;'));
- assert.equal(wallet.match(/resultTakesPanel\(sendShown\.current,payment\.current,review,from,draft\.current\)/g)?.length,3,'success, failure and pending each check the payment still on screen');
+ assert.equal(wallet.match(/resultTakesPanel\(sendShown\.current,payment\.current,review,from,draft\.current\)/g)?.length,3,'success, failure and funded each check the payment still on screen');
 });
 
 test('Send as a link opens a review; only its Create link mints, after the settle guard, and Edit keeps the fields',()=>{
@@ -439,6 +502,27 @@ test('a funded swap never offers a repeat payment or a success checkmark',()=>{
  const html=renderToStaticMarkup(createElement(SendResult,{review,funded:true,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
  assert.match(html,/Swap funded.*Open Activity/);
  assert.doesNotMatch(html,/stock-result-mark|>Sent<|Send another|Back to payment/);
+ for(const place of [view({review}),html])assert.ok(place.includes(SWAP_LAST_STEP),'the review and the funded panel both say who finishes the payment');
+ assert.match(SWAP_LAST_STEP,/until Activity says Confirmed/,'the row appears while the last step is still to come, so the sentence names the status that follows it');
+ assert.match(page(),/outcome==='claimed'\?'Confirmed'/,'and that is the status Activity gives a swap this wallet has paid');
+ assert.doesNotMatch(html,/keep using your wallet/,'nothing invites closing the wallet while the last step is still this wallet’s');
+});
+
+test('a funded swap is remembered like a paid one, and its panel still takes how the swap ended',()=>{
+ const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
+ assert.ok(submit.includes('const remember=()=>{recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);};'));
+ assert.equal(submit.match(/remember\(\);/g)?.length,2,'a funded swap records the payee and offers the contact, as a settled payment does');
+ assert.ok(submit.includes('const show=(result:{error?:string;unknown?:boolean;own?:boolean})=>setSent(s=>review?swapEnded(s,review,result):s);'));
+ assert.ok(submit.includes('if(made)void made.settled().then(()=>show({}),error=>show(failedSend(error,true)));'),'the shown funded panel becomes the sent or the not-sent result');
+ const review={railId:'onchain-swap'} as never,shown={review,result:{funded:true}};
+ assert.deepEqual(swapEnded(shown,review,{}),{review,result:{}},'the funded panel of this payment takes its end');
+ assert.deepEqual(swapEnded(shown,{railId:'onchain-swap'} as never,{}),shown,'another payment’s does not');
+ const already={review,result:{error:'x'}};
+ assert.deepEqual(swapEnded(already,review,{}),already,'a panel that already said how it ended is left alone');
+ assert.equal(swapEnded(undefined,review,{}),undefined,'and a dismissed panel does not come back');
+ assert.ok(submit.indexOf('if(sameDraft(from,draft.current))setAmount(\'\');')<submit.indexOf('if(made)void'),'the amount does not stay in the form, which is also why the draft cannot guard the swap’s end');
+ assert.ok(submit.includes('setSent({review,result:{funded:true}})')&&!submit.includes('result:{funded:true,'),'the funded result says funded and nothing more');
+ assert.ok(wallet.includes('funded:()=>{handleBusy.current=false;if(mounted.current&&!restoring.current)funded?.();},'),'run passes the funded callback on');
 });
 
 test('a long memo is measured once while folded, and shown plain when its two lines already hold it',()=>{
@@ -457,7 +541,7 @@ test('a settling payment takes the Send panel only while Send shows, it still ow
  assert.equal(resultTakesPanel(true,undefined,payment,sent,sent),false,'a fill dropped the owner');
  assert.equal(resultTakesPanel(true,payment,payment,sent,{...sent,amount:'1000'}),true,'the same text typed back');
  const wallet=page(),submit=wallet.slice(wallet.indexOf('const submit=()=>'),wallet.indexOf('const shownQuote='));
- assert.ok(submit.includes('return;const from=draft.current;let started=false,owns=false;'),'the draft is captured in submit before the send');
+ assert.ok(submit.includes('return;const from=draft.current;let started=false,owns=false,made:PaymentHandle|undefined;'),'the draft is captured in submit before the send');
  assert.ok(submit.includes('error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}}'),'the failure goes through it');
  assert.ok(submit.includes(',()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);},()=>{')&&submit.includes('}).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}'),'the success is decided through it at settle, and the callback refuses the amount reset exactly when the draft changed');
  assert.ok(wallet.includes('draft.current={to,amount,assetId,withSats};'),'written during render, like sendShown');

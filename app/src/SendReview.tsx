@@ -3,7 +3,7 @@ import {useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
 import {invoiceDescription} from '../../src/shielded/lightning-receipt.ts';
 import {shieldedTargetOf} from '../../src/shielded/rails.ts';
 import {Icon} from './components.tsx';
-import {invoiceCarriesAmount,isInvoice,routeCopy} from './rollup-client.ts';
+import {SWAP_LAST_STEP,invoiceCarriesAmount,isInvoice,routeCopy} from './rollup-client.ts';
 import {formatAssetAmount,type HeldAsset} from './wallet-assets.ts';
 
 const sats=(value:bigint|number)=>Number(value).toLocaleString('en-US'),shortTo=(to:string)=>{const bare=to.replace(/^lightning:/i,'');return bare.length>13?`${bare.slice(0,8)}…${bare.slice(-4)}`:bare;};
@@ -27,6 +27,8 @@ export const LINK_LINE='Anyone with this link can claim it until it is claimed; 
 export type SendDraft={to:string;amount:string;assetId:string;withSats:string};
 export const sameDraft=(a:SendDraft,b:SendDraft)=>a.to===b.to&&a.amount===b.amount&&a.assetId===b.assetId&&a.withSats===b.withSats;
 export const resultTakesPanel=(shown:boolean,owner:unknown,payment:unknown,sent:SendDraft,now:SendDraft)=>shown&&owner===payment&&sameDraft(sent,now);
+/** Only the funded panel of this very payment takes how its swap ended: every other way out of the panel has already dropped the result, and the draft cannot say so — the funding itself clears the amount. */
+export const swapEnded=<R,S extends {review:R;result?:{funded?:boolean;error?:string}}>(shown:S|undefined,review:R,result:{error?:string;unknown?:boolean;own?:boolean})=>shown?.review===review&&shown.result?.funded?{review,result}:shown;
 export type LinkChoice={amount:string;key:string};
 /** A link review lives only while the form still yields the amount it opened for, text and atomic value alike, so it never reopens without a new press. */
 export const keptLinkReview=<T extends LinkChoice>(review:T|undefined,now:LinkChoice|undefined):T|undefined=>review&&now&&review.amount===now.amount&&review.key===now.key?review:undefined;
@@ -81,7 +83,7 @@ export function SendResult({review,error,funded,unknown,own,onDone,onAnother,onB
  if(funded)return <div className="stock-send stock-review" style={amountFit(review.amount)}>
   <span className="stock-pending-mark" aria-hidden="true"><Icon name="clock" size={22}/></span>
   <h3 tabIndex={-1} ref={focusOnMount}>Swap funded</h3><p className="stock-review-amount">{review.amount}</p>
-  <p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">Check Activity for Bitcoin confirmation. You can keep using your wallet.</p>
+  <p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">Check Activity for Bitcoin confirmation. {SWAP_LAST_STEP}</p>
   <button type="button" className="stock-primary" onClick={onActivity}>Open Activity</button>
   <button type="button" className="stock-ghost" onClick={onDone}>Done</button></div>;
  if(error===undefined)return <div className="stock-send stock-review" style={amountFit(review.amount)}><span className="stock-result-mark" aria-hidden="true"><Icon name="check" size={22}/></span><h3 tabIndex={-1} ref={focusOnMount}>Sent</h3><p className="stock-review-amount">{review.amount}</p><p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">{routeCopy(review.railId).title}</p>

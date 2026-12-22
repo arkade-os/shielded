@@ -3,10 +3,33 @@ import {hex} from '@scure/base';
 import {Address,TEST_NETWORK} from '@scure/btc-signer';
 import {assetFieldOfId} from '../../packages/protocol/src/rollup/notes.ts';
 import {parseRollupAddress} from '../../packages/protocol/src/rollup/wallet.ts';
-import {DUST} from './pool.ts';
+import {DUST,HELD_NOTES} from './pool.ts';
 import type {ShieldedWallet} from './wallet.ts';
 
 export const SHIELDED_PRIORITY=['shielded','shielded-withdraw','lnurl-shielded','ark','ark-asset','lnurl-arkade','lightning','lnurl-lightning','onchain-swap','onchain'];
+/** A pool payment no free note covers. The total rides along, so the form can show what one merged note would have to hold. */
+export class NoteShortfall extends Error{
+ readonly total:number;
+ /** `quoted` false where the fee is not known yet, so the total named is the bare amount and the payment needs more than it. */
+ constructor(total:number,largest:number,quoted=true){
+  super(`This payment needs ${quoted?'':'more than '}${total.toLocaleString('en-US')} sats with its fee. Your largest free note holds ${largest.toLocaleString('en-US')} sats.`);
+  this.name='NoteShortfall';this.total=total;
+ }
+}
+export const POOL_FLOOR_LINE=`Payments from the pool start at ${DUST} sats.`;
+const grouped=(value:number)=>value.toLocaleString('en-US');
+/** A link that names its own amount is paid at that amount or not at all, whatever rail would carry it. An asset link's amount is units, not sats. */
+export function linkAmountRefusal(raw:string,amount:number|undefined,assets=0):Error|undefined{
+ const asked=assets?undefined:tryResolveSendAmount(raw);
+ return asked!==undefined&&amount!==undefined&&asked!==amount
+  ?new Error(`This payment link asks for ${grouped(asked)} sats, not the ${grouped(amount)} sats typed. Set the amount to ${grouped(asked)} sats to pay it.`):undefined;
+}
+/** Why no pool note funds this payment: `amount` is what the payee would get, `needed` what one note must hold. An unchecked wallet hears the pool's own check. */
+export function noteRefusal(wallet:Pick<ShieldedWallet,'assertChecked'|'noteSummary'>,amount:number,needed:number,fallback:string):Error{
+ if(amount<DUST)return new Error(POOL_FLOOR_LINE);
+ wallet.assertChecked();
+ return new Error(wallet.noteSummary().all.largest>=BigInt(needed)?HELD_NOTES:fallback);
+}
 export function shieldedTargetOf(raw:string):string|undefined{
  try{
   let target=raw.trim();
@@ -103,7 +126,7 @@ export function poolFundedExit(wallet:ShieldedWallet,rail:PaymentRail,feeInfo:()
   const gross=freshPayoutFor(quote.total,await feeInfo());
   if(!wallet.canWithdraw(BigInt(gross))){
    const have=(await wallet.getSpendableVtxos({withRecoverable:true,withUnrolled:false,genericallySpendableOnly:true})).reduce((sum,v)=>sum+v.value,0);
-   if(have<quote.total)throw new Error(`No single unreserved pool note covers the ${sats(gross)} sats this exit needs, and your Arkade balance holds only ${sats(have)} sats.`);
+   if(have<quote.total)throw noteRefusal(wallet,quote.amount,gross,`No single unreserved pool note covers the ${sats(gross)} sats this exit needs, and your Arkade balance holds only ${sats(have)} sats.`);
    return quote;
   }
   wallet.assertChecked();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {ASSET_DETAILS_PENDING,ASSET_LINK_TYPED,KIND_TEXT,NOT_HELD_ASSET,UNSHIELDED_ASSET_RECIPIENT,assetAmountError,assetLinkFill,assetMetadata,markedUnit,assetRecipientError,heldAssets,holdingKind,requestAssets,unshieldedLimitLine,assetMetaOf,assetText,assetTitle,assetUnit,formatAssetAmount,parseAssetAmount} from '../app/src/wallet-assets.ts';
+import {ASSET_DETAILS_PENDING,ASSET_LINK_TYPED,KIND_TEXT,NOT_HELD_ASSET,POOL_ASSET_RECIPIENT,UNSHIELDED_ASSET_RECIPIENT,assetAmountError,assetLinkFill,assetMetadata,markedUnit,assetRecipientError,heldAssets,holdingKind,requestAssets,unshieldedLimitLine,assetMetaOf,assetText,assetTitle,assetUnit,formatAssetAmount,parseAssetAmount} from '../app/src/wallet-assets.ts';
+import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 
 const id='1e291e28'.padEnd(64,'0')+'0000';
 const tether={name:'Tether USD',ticker:'USDT',decimals:6};
@@ -127,7 +128,7 @@ test('a storage that refuses writes keeps the metadata for this page',async()=>{
  h.cache.want([id]);await settle();assert.equal(h.calls.length,1);
 });
 
-const SHROL_ADDR='shrol21'+'q'.repeat(60);
+const SHROL_ADDR='shrol21'+'q'.repeat(60),SHROL=rollupAddressOf({owner:1n,viewPublic:new Uint8Array(32).fill(7)});
 const ARK='tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf84ckejct66mcfz88xtqfr9pxprckm7tkha23m0d0tnqzpw0r8gqtwfz8ete';
 const coin=(assets:{assetId:string;amount:bigint}[])=>({txid:'a'.repeat(64),vout:0,value:330,assets});
 const held=(shielded:bigint,unshielded:bigint)=>({assetId:'a',shielded,unshielded});
@@ -158,9 +159,18 @@ test('the receive picker offers held assets on Arkade and pool reserves on Shiel
 
 test('an asset outside the pool can be sent only to an Arkade address',()=>{
  const out=held(0n,4n);
- for(const to of [SHROL_ADDR,'alice@lnurl.example','tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx','lnbc1500n1pj9abcdefghijklmnop'])assert.equal(assetRecipientError(out,to),UNSHIELDED_ASSET_RECIPIENT);
+ for(const to of [SHROL,SHROL_ADDR,'alice@lnurl.example','tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx','lnbc1500n1pj9abcdefghijklmnop'])assert.equal(assetRecipientError(out,to),UNSHIELDED_ASSET_RECIPIENT);
  for(const to of [ARK,`bitcoin:?ark=${ARK}`,'',' '])assert.equal(assetRecipientError(out,to),'');
- for(const a of [held(2n,4n),held(2n,0n),undefined])assert.equal(assetRecipientError(a,SHROL_ADDR),'');
+ for(const a of [held(2n,4n),held(2n,0n)])assert.equal(assetRecipientError(a,SHROL),'');
+ assert.equal(assetRecipientError(undefined,SHROL_ADDR),'');
+});
+
+test('an asset held in the pool can be sent only to a shielded or an Arkade address',()=>{
+ const pool=held(7n,0n),both=held(7n,4n);
+ for(const a of [pool,both])for(const to of ['alice@lnurl.example','tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx','lnbc1500n1pj9abcdefghijklmnop','tb1p7qr2rr2k20zwmafe3n9mzt6khzvjjxfj2a54mfy2a2eu2jvtwqnsa2n5ddj'])
+  assert.equal(assetRecipientError(a,to),POOL_ASSET_RECIPIENT);
+ for(const a of [pool,both])for(const to of [SHROL,ARK,`bitcoin:?ark=${ARK}`,`bitcoin:?shielded=${SHROL}`,'',' '])assert.equal(assetRecipientError(a,to),'');
+ assert.equal(assetRecipientError(undefined,'alice@lnurl.example'),'','Bitcoin picked');
 });
 
 test('a typed link that asks for another asset, or for any asset while Bitcoin is picked, is refused until Paste or Scan fills it',()=>{

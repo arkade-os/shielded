@@ -1,10 +1,10 @@
 import {assertNoAssets,assertNoSelection,resolveSendAmount,tryResolveSendAmount,type PaymentRail} from '@arkade-os/sdk';
-import {btcOn,ONCHAIN_SWAP_RAIL,receiverExact,swapHandle,UnsupportedRoute,type CorridorSwapRecord,type Quote,type SwapRailClient} from '@arkade-os/swap';
+import {btcOn,ONCHAIN_SWAP_RAIL,receiverExact,swapHandle,UnsupportedRoute,type CorridorSwapRecord,type Quote,type QuoteInput,type SwapClient,type SwapRailClient} from '@arkade-os/swap';
 import {Address,OutScript,TEST_NETWORK} from '@scure/btc-signer';
 import {hex} from '@scure/base';
 import {sha256} from '@noble/hashes/sha2.js';
 import {DUST} from './pool.ts';
-import {bitcoinTarget} from './rails.ts';
+import {NoteShortfall,bitcoinTarget,linkAmountRefusal} from './rails.ts';
 import type {ShieldedWallet} from './wallet.ts';
 
 const id=ONCHAIN_SWAP_RAIL,arkade=btcOn('arkade','mutinynet'),bitcoin=btcOn('bitcoin','mutinynet');
@@ -21,13 +21,18 @@ export function bitcoinTerms(q:Quote|CorridorSwapRecord){
  return {to,amount,total,binding};
 }
 
-export function bitcoinSendRail(wallet:ShieldedWallet,swaps:SwapRailClient,assertReviewCurrent?:()=>void):PaymentRail{
+/** The swap service as the send rails use it: its quote takes the review check and runs it where the request goes out. */
+export type SendSwapClient=SwapRailClient&Pick<SwapClient,'markets'>&{quote(input:QuoteInput,assertCurrent?:()=>void):Promise<Quote>};
+
+export function bitcoinSendRail(wallet:ShieldedWallet,swaps:SendSwapClient,assertReviewCurrent?:()=>void):PaymentRail{
  return {
   id,match:req=>!!bitcoinTarget(req.raw),
   available:req=>!req.assets?.length&&req.selectedVtxos===undefined,
   quote:async req=>{
    assertNoAssets(id,req);assertNoSelection(id,req);wallet.assertChecked();
    const raw=req.raw.trim(),to=bitcoinTarget(raw),amount=resolveSendAmount(id,raw,req.amount),requested=tryResolveSendAmount(raw);
+   const asksAnother=Number.isSafeInteger(amount)?linkAmountRefusal(raw,amount,req.assets?.length):undefined;
+   if(asksAnother)throw asksAnother;
    if(!to||!Number.isSafeInteger(amount)||amount<DUST||requested!==undefined&&requested!==amount)throw new Error(`Check the Bitcoin address and amount. A swap needs at least ${DUST} sats.`);
    const check=async(total:number)=>{
     await wallet.restoreLightningSpends();
@@ -35,8 +40,9 @@ export function bitcoinSendRail(wallet:ShieldedWallet,swaps:SwapRailClient,asser
    };
    await check(amount);assertReviewCurrent?.();
    // Swap 0.1.24 already budgets the miner fee on a take pin. Its higher-level rail adds a second claim fee.
-   const q=await swaps.quote({to,amount:BigInt(amount),amountOn:'take'}).catch(error=>{
+   const q=await swaps.quote({to,amount:BigInt(amount),amountOn:'take'},assertReviewCurrent).catch(error=>{
     if(error instanceof UnsupportedRoute)throw new Error('No Bitcoin swap is available for this amount right now.');
+    if(error instanceof NoteShortfall)throw error;
     throw new Error('Could not get a Bitcoin swap quote. Check the amount and try again.');
    });
    const terms=bitcoinTerms(q);
