@@ -46,7 +46,6 @@ function bounded<R extends StockJournalReceipt>(accepted:Record<string,Accepted<
 function validatePin(pin:StockReleasePin):void {
  if(!pin||pin.version!==1||!['mutinynet','local-stock'].includes(pin.network))throw new Error('Unsupported stock release pin.');
  for(const name of ['descriptorProfileId','programsHash','artifactsHash','checkpointHash','genesisTxid','serverKey','emulatorKey'] as const)if(!/^[0-9a-f]{64}$/.test(pin[name]))throw new Error('Invalid stock release '+name+'.');
- if(pin.serverKey===pin.emulatorKey)throw new Error('The platform signer keys must be distinct.');
 }
 
 export async function openStockJournal<A,P,R extends StockJournalReceipt>(directory:string,pin:StockReleasePin,initialArchive:A,hooks:StockJournalHooks<A,P,R>){
