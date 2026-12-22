@@ -94,7 +94,7 @@ const artifactEnded=(artifact:LightningArtifact)=>artifact.state==='ended';
 const biggestNote=(wallet:ShieldedWallet)=>Number(wallet.noteSummary().free.largest);
 /** An exit's payout came from a pool batch, so it owes no fee unless `charged` (see feeRefused). */
 const feeOn=(wallet:ShieldedWallet,sats:bigint,coin?:{txid:string},charged=false)=>{const fee=wallet.depositFee;return fee&&(charged||!(coin&&wallet.isPoolPayout(coin)))?depositFeeOf(fee,sats):0n;};
-export class LightningSessionBusy extends Error {constructor(){super('This Lightning payment is running in another tab. It continues there, and this tab takes it over if that tab closes.');}}
+export class LightningSessionBusy extends Error {constructor(){super('This payment is running in another tab. It continues there, and this tab takes it over if that tab closes.');}}
 export async function acquireLightningSession(name:string):Promise<()=>Promise<void>>{
  if(typeof navigator==='undefined'||!navigator.locks)throw new Error('Private Lightning requires browser locking to protect active payments');
  let release!:()=>void,done!:Promise<void>;
@@ -166,6 +166,9 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  const freshResolve=async(input:Parameters<SwapClient['resolve']>[0])=>{const client=clientFactory({...config,wallet:marketWallet,repository:discoveryRepository,policy:{drive:'readonly'}});try{await client.markets();return await client.resolve(input);}finally{await client[Symbol.asyncDispose]();}};
  const forward=(update:SwapUpdate)=>{updates.set(update.swap.id,update);for(const listener of listeners)try{listener(update);}catch{}};
  const report=(error:unknown)=>{try{onError?.(error instanceof Error?error:new Error(String(error)));}catch{}};
+ // A pass runs every 20 s over the same coins, so a notice the page already carried is not news again.
+ const reported=new Set<string>();
+ const reportOnce=(outpoint:string,error:unknown)=>{const seen=`${outpoint}\n${error instanceof Error?error.message:String(error)}`;if(reported.has(seen))return;reported.add(seen);report(error);};
  const repairReceipt=async(artifact:LightningArtifact,repository:AssetSwapRepository)=>{
   if(artifact.kind!=='send'||!artifact.quoteId)return;
   try{
@@ -257,11 +260,15 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(incoming&&!shielding.has(outpoint)&&!coin.assets?.length&&!isVtxoSpent(coin)){
     incoming.received.abort();
     const task=(async()=>{
-     const release=await acquireSession(`${namespace}-boarding-${outpoint}`);
+     const release=await acquireSession(`${namespace}-boarding-${outpoint}`).catch(error=>{
+      if(error instanceof LightningSessionBusy)return undefined;
+      throw error;
+     });
+     if(!release)return;
      try{await forwardBitcoin(companion,coin,incoming,journal,owner,pool,operations.signal);}finally{await release();}
     })();
     shielding.set(outpoint,task);
-    void task.catch(report).finally(()=>{shielding.delete(outpoint);if(!stopped)wallet.changed();});
+    void task.catch(error=>reportOnce(outpoint,error)).finally(()=>{shielding.delete(outpoint);if(!stopped)wallet.changed();});
     continue;
    }
    if(!payout||coin.assets?.length||exiting.has(coin.script)||shielding.has(outpoint)||await recovery.held(outpoint))continue;
@@ -270,7 +277,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    const fee=feeOn(wallet,BigInt(coin.value),coin,feeRefused(attempts,outpoint)),below=BigInt(coin.value)-fee<BigInt(DUST);
    // A saved attempt goes on regardless, since only the pool's verdict frees its payout. A new one waits out a pause unreported: the page's banner says why.
    if((below||tooLate(coin,Date.now())||wallet.depositFeePaused)&&!attempts.some(r=>r.state==='prepared')){
-    if(below)report(new Error(`This individual Lightning payout is below the pool minimum of ${DUST} sats${fee?` after its ${fee}-sat deposit fee`:''} and cannot be shielded alone.`));
+    if(below)reportOnce(outpoint,new Error(`This individual Lightning payout is below the pool minimum of ${DUST} sats${fee?` after its ${fee}-sat deposit fee`:''} and cannot be shielded alone.`));
     continue;
    }
    const reserved=exitScripts.has(coin.script)?await acquireSession(exitReservation(owner,coin.script)).catch(()=>undefined):async()=>{};
@@ -381,10 +388,10 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   return {id:artifact.id,descriptor:artifact.descriptor,address:artifact.address,script:artifact.script};
  };
  const trackBitcoin=async(artifact:LightningArtifact)=>{
+  bitcoinPayouts.add(artifact.script!);
   if(artifactDescriptor(companion,artifact,8)!==artifact.descriptor)throw new Error('The saved Bitcoin receive key changed.');
   const row=await waitForStartup(watchBitcoin(companion,artifact,artifactDescriptor(companion,artifact,9)));
   if(!boarding.has(row.script))boarding.set(row.script,{...row,received:new AbortController()});
-  bitcoinPayouts.add(artifact.script!);
   return boarding.get(row.script)!;
  };
  const watchArtifact=async(artifact:LightningArtifact,startupSignal?:AbortSignal)=>{
@@ -580,7 +587,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(artifact.kind==='exit'||unopenable.has(artifact.id))continue;
    await waitForStartup(endStale(artifact));
    // A swap a sibling started after this tab did, even one that has ended, has no payout watch here yet, so its payout would never be shielded.
-    if(artifact.descriptor&&!payouts.has(artifact.script!))try{await waitForStartup(registerPayouts([await waitForStartup(watchArtifact(artifact,signal))],false,signal));}catch(error){if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}continue;}
+    if(artifact.descriptor&&(!payouts.has(artifact.script!)||unwatched.has(artifact.id)))try{await waitForStartup(registerPayouts([await waitForStartup(watchArtifact(artifact,signal))],false,signal));unwatched.delete(artifact.id);}catch(error){if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}continue;}
    if(artifact.state!=='accepted'||sessions.has(artifact.id))continue;
     const pendingOpen=open(artifact),session=await waitForStartup(pendingOpen).catch(error=>{if(signal?.aborted)void pendingOpen.then(opened=>close(opened),()=>{}).catch(()=>{});const busy=error instanceof LightningSessionBusy;if(!busy)unopenable.add(artifact.id);if(!busy||startup)report(error);});
    if(!session)continue;
@@ -595,9 +602,11 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    // Rebuild every contract, including Bitcoin watches. Only exact duplicates can skip a second validation and watch update.
    const savedById=new Map(restoredPayouts.map(payout=>[payout.id,payout]));
    for(const artifact of artifacts)if(artifact.descriptor){
-    const payout=await watchArtifact(artifact,signal),saved=savedById.get(payout.id);
+    const payout=await watchPayout(artifact,signal),saved=savedById.get(payout.id);
     if(!saved||saved.script!==payout.script||saved.address!==payout.address||saved.descriptor!==payout.descriptor)restoredPayouts.push(payout);
     if(artifact.kind==='exit')exitScripts.add(artifact.script!);
+    // A Bitcoin watch the SDK can no longer rebuild is reported once and skipped, so the rest of the start still finishes; every later pass tries it again.
+    if(artifact.kind==='bitcoin')try{await trackBitcoin(artifact);}catch(error){if(signal?.aborted)throw error;if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}}
    }
    await waitForStartup(registerPayouts(restoredPayouts,true,signal));void retire();
    taking=takeOver(true);await waitForStartup(taking);

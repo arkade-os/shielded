@@ -318,12 +318,12 @@ test('ReceivePortal gets the description decided by the wallet invoice descripti
 });
 
 for(const [writer,line] of [
- ['receiver failure', "if(methodsFailure(error))setTick(t=>t+1);else setReceiveError(source,noSwapErrorText(error)??errorText(error));"],
+ ['receiver failure', "if(methodsFailure(error))setTick(t=>t+1);else setReceiveError(source,noSwapErrorText(error)??readErrorText(error));"],
  ['hidden watchdog', 'if(document.hidden){setReceiverError(`${message} Return to Shielded and restart private receive.`);return;}'],
  ['manual watchdog restart', 'if(!storage||!claimPrivateReceiveRestart(storage)){setReceiverError(`${message} Use Restart private receive.`);return;}'],
  ['automatic watchdog restart', 'setReceiverError(`${message} Restarting private receive automatically once.`);'],
  ['deferred watchdog restart', "setUnifiedStage('Private receive stalled');\n      setReceiverError(`${message} Use Restart private receive.`);"],
- ['activation retry', 'setReceiverError(`${errorText(error)} Retrying privately…`);'],
+ ['activation retry', 'setReceiverError(`${readErrorText(error)} Retrying privately…`);'],
 ] as const){
  test(`the ${writer} writes the receiver error`,()=>{
   assert.ok(walletPage().includes(line),line);
@@ -332,18 +332,29 @@ for(const [writer,line] of [
 
 for(const [clear,pattern] of [
  ['manual retry', /lnBusyRef\.current=true;setLnBusy\(true\);setReceiverError\(''\);/],
- ['stalled restart', /if\(unifiedStalledRef\.current\)\{[^\r\n]*setReceiverError\(''\);setUnifiedStage\('Restarting private receive'\);reload\(\);/],
+ ['stalled restart', /if\(receiveStalled\(\)\)\{[^\r\n]*setReceiverError\(''\);setUnifiedStage\('Restarting private receive'\);reload\(\);/],
 ] as const){
  test(`the ${clear} clears the receiver error`,()=>{
   assert.ok(pattern.test(walletPage()),String(pattern));
  });
 }
 
-test('Lightning startup failure disarms both watchdogs and the queued restart',()=>{
+test('a swap service that never arrives offers the restart without taking it, and a late one takes the offer back',()=>{
+ const wallet=walletPage(),watchdog=/const swapsWatchdog=createProgressWatchdog\(PRIVATE_RECEIVE_STALL_MS,\(\)=>\{([\s\S]*?)\n   \}\);/.exec(wallet)?.[1]??'';
+ assert.ok(watchdog.includes('setReceiverError(SWAPS_STALLED);'),'the swap service has a watchdog of its own, since the address service can be up without it');
+ assert.doesNotMatch(watchdog,/restartStalled|reload|claimPrivateReceiveRestart/,'a landed bind clears the restart stamp, so an automatic reload here would repeat for ever');
+ assert.ok(watchdog.includes('swapsStalledRef.current=true;if(unifiedStalledRef.current)return;'),'it is marked even while the address is stalled too, and leaves the address its own text');
+ assert.match(wallet,/const showReceiver=[^\r\n]*unifiedStalledRef\.current=false;setUnifiedStalled\(swapsStalledRef\.current\);[^\r\n]*setReceiverError\(swapsStalledRef\.current\?SWAPS_STALLED:''\);\}\};/,'an address that lands keeps the notice of a swap service that has not');
+ assert.ok(wallet.includes('const receiveStalled=()=>unifiedStalledRef.current||swapsStalledRef.current;'),'either mark lets the button restart');
+ assert.ok(wallet.includes('startupWatchdog.arm();swapsWatchdog.arm();'),'it is armed with the start');
+ assert.ok(wallet.includes("handOver:parts=>{swapsWatchdog.stop();if(swapsStalledRef.current&&!unifiedStalledRef.current){setUnifiedStalled(false);setReceiverError('');}swapsStalledRef.current=false;"),'the hand-over disarms it and clears its own mark, never one the missing address left');
+});
+
+test('Lightning startup failure disarms every watchdog and the queued restart',()=>{
  const wallet=walletPage();
  assert.match(wallet,/const reportLightningStartError=\(error:unknown\)=>\{\s*if\(session\.active\(\)&&!restoring\.current&&mounted\.current\)\{\s*lightningStartupFailed=true;stopReceiveRestarts\(\);setLightningStartError\(errorText\(error\)\);/,'an active terminal failure stops the restart machinery before recording the error');
  assert.match(wallet,/const stopReceiveRestarts=\(\)=>\{\s*stopReceiveWatchdogs\(\);if\(autoRestartTimer!==undefined\)clearTimeout\(autoRestartTimer\);autoRestartTimer=undefined;/,'stopping restarts also cancels the queued reload');
- assert.ok(wallet.includes('stopReceiveWatchdogs=()=>{startupWatchdog.stop();activationWatchdog.stop();};'),'both watchdogs disarm');
+ assert.ok(wallet.includes('stopReceiveWatchdogs=()=>{startupWatchdog.stop();activationWatchdog.stop();swapsWatchdog.stop();};'),'every watchdog disarms');
  assert.ok(/handOver:[^\r\n]*,report:reportLightningStartError,/.test(wallet),'Lightning startup receives the startup callback');
 });
 
@@ -364,7 +375,7 @@ test('Lightning runtime reports write only the notice and retain whether the ses
 test('publishing a receiver leaves maintenance and state-read errors intact',()=>{
  const wallet=walletPage(),showReceiver=wallet.split('\n').find(line=>line.includes('const showReceiver='))??'';
  assert.match(wallet,/const setReceiverError=\(message:string\)=>setReceiveError\('receiver',message\);/);
- assert.match(showReceiver,/setUnifiedStage\('Unified address ready'\);setReceiverError\(''\);/);
+ assert.match(showReceiver,/setUnifiedStage\('Unified address ready'\);setReceiverError\(swapsStalledRef\.current\?SWAPS_STALLED:''\);/);
  assert.doesNotMatch(showReceiver,/setLightning(?:StartError|Notice)\(/);
 });
 
@@ -450,12 +461,21 @@ test('Receive gets the helper decisions for both code areas and all error contro
  const wallet=walletPage(),portal=/<ReceivePortal\b[\s\S]*?<\/ReceivePortal>/.exec(wallet)?.[0]??'';
  assert.ok(wallet.includes('const receiveStatus=showReceiveStatus(receivePayload,{receiverError:!!receiverError,lightningStartError:!!lightningStartError,unifiedStalled,unifiedAddress:!!unifiedAddress,swaps:!!wallet?.swaps,startupError:!!startupError});'),'the helper receives the active payload, Receive errors, and wallet readiness');
  assert.match(wallet,/const receiveAction=receiveBlocked\?undefined:receivePayload==='bitcoin'[^\n]+\n  :receivePayload==='bitcoin'[^\n]+\n  :receiveStatus\.showRestart\?/,'the helper controls the Restart action');
- assert.ok(/:receivePayload==='invoice'\?receiveStatus\.invoiceStartupStatus\?\?/.test(wallet),'the helper controls the invoice startup line');
+ assert.ok(/:receivePayload==='invoice'\?receiveStatus\.startupStatus\?\?/.test(wallet),'the helper controls the invoice startup line');
+ assert.ok(/:bitcoin\.error\?\?receiveStatus\.startupStatus\?\?/.test(wallet),'the same helper controls the Bitcoin startup line');
  assert.ok(/:receiveStatus\.addressUnavailable\?'Unified address unavailable':/.test(wallet),'the helper controls the unavailable address line');
  assert.ok(/\bloading=\{receiveLoading\}[^\r\n]*\baction=\{receiveAction\}/.test(portal),'ReceivePortal receives the computed loading line and action');
- assert.ok(/\{receiveStatus\.showStartupFailure&&<section className="stock-warning" role="alert">/.test(portal),'the helper controls the startup failure alert');
- assert.ok(portal.includes('{receiveStatus.showReceiverError&&<p className="stock-blocked" role="alert">{receiverError}</p>}'),'the helper controls the receiver alert');
+ assert.ok(/\{!receiveBlocked&&receiveStatus\.showStartupFailure&&<section className="stock-warning" role="alert">/.test(portal),'the helper controls the startup failure alert');
+ assert.ok(portal.includes('{!receiveBlocked&&receiveStatus.showReceiverError&&<p className="stock-blocked" role="alert">{receiverError}</p>}'),'the helper controls the receiver alert');
+ assert.match(portal,/\{privateNotice&&<p className="stock-blocked" role="alert">\{privateNotice\}<\/p>\}\s*<\/>\}\s*\{!receiveBlocked&&receiveStatus\.showStartupFailure/,'both alerts sit outside the unified-only part, so the Bitcoin view reaches them');
  assert.doesNotMatch(portal,/\blightningNotice\b/);
+});
+
+test('the Bitcoin line, the code and the reopen sentence all follow the helper and the request',()=>{
+ const wallet=walletPage();
+ assert.ok(wallet.includes('const bitcoinLine=showBitcoinDescription({paused:!!feePaused,received:!!bitcoin.received,terms:!!bitcoinTerms,tooSmall:!!bitcoinTerms?.tooSmall,error:!!bitcoin.error,unavailable:receiveStatus.bitcoinUnavailable});'),'every state the line depends on reaches the helper');
+ assert.ok(wallet.includes(":receivePayload==='bitcoin'?!bitcoinLine?undefined:bitcoin.received?`Your private balance updates after confirmation, boarding and shielding. ${REOPEN_LINE}`:bitcoin.value&&bitcoinAllowed?`Use once on Mutinynet. Minimum ${satsText(bitcoinTerms.minSats)}. The executor can charge up to ${satsText(bitcoin.value.maxFee)}. ${REOPEN_LINE}`:'A fresh address for one Bitcoin payment.'"),'the page obeys the helper, says Payment detected once, and asks in both states for the wallet to be opened again');
+ assert.ok(wallet.includes(":receivePayload==='bitcoin'?bitcoinAllowed?bitcoin.value?.address??'':''"),'no code, QR or payment link while the typed amount is below the minimum');
 });
 
 test('invoice updates replace the prior failure with the latest snapshot failure',()=>{
@@ -526,7 +546,7 @@ test('private receive restart focuses the Receive code area on the in-place path
  const retry=/const retryPrivateReceive=\(\):boolean=>\{([\s\S]*?)\n \};/.exec(page)?.[1];
  assert.equal(retry,`
   if(busyRef.current||handleBusy.current||actions.current!.busy)return false;
-  if(unifiedStalledRef.current){if(!lightningReloadDisabled())void retryUnified();return false;}
+  if(receiveStalled()){if(!lightningReloadDisabled())void retryUnified();return false;}
   if(wallet?.swaps&&lnurlRef.current){unifiedRetry.current??=retryUnified().finally(()=>{unifiedRetry.current=undefined;});void unifiedRetry.current;return true;}
   if(startupError||receiverError)reloadLightning();
   return false;`);

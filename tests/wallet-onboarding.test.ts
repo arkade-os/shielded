@@ -133,10 +133,10 @@ test('a native wallet whose vault lost its key offers Try again, restore and era
  assert.doesNotMatch(html,/Create wallet|Use a passkey instead|Create with a passkey|I already have a wallet|<textarea/);
  buttons(props)['Try again']!();assert.equal(retried,1);
  const restoring=flow(props,['Restore with recovery phrase']);
- assert.ok(restoring.includes('This replaces the missing wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning payments still in progress on this device may need the old data.'));assert.doesNotMatch(restoring,/<textarea/);
+ assert.ok(restoring.includes('This replaces the missing wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning or Bitcoin payments still in progress on this device may need the old data.'));assert.doesNotMatch(restoring,/<textarea/);
  assert.match(flow(props,['Restore with recovery phrase','Enter recovery phrase']),/<textarea[^>]*placeholder="Enter your recovery phrase"[\s\S]*>Restore wallet<\/button>/);
  const erasing=flow(props,['Erase this device’s wallet data']);
- assert.ok(erasing.includes('Without the recovery phrase this wallet cannot be recovered, and Lightning payments still in progress on this device are lost.'));
+ assert.ok(erasing.includes('Without the recovery phrase this wallet cannot be recovered, and Lightning or Bitcoin payments still in progress on this device are lost.'));
  assert.match(erasing,/<button class="wallet-onboarding-primary" type="button" autofocus="">Keep wallet data<\/button>/,'a second Enter keeps the data');
  assert.match(flow(props,['Erase this device’s wallet data','Keep wallet data']),/>Try again<\/button>/);assert.equal(erased,0);
  flow(props,['Erase this device’s wallet data','Erase wallet data']);assert.equal(erased,1);assert.equal(retried,1);
@@ -325,7 +325,7 @@ test('a busy button names its action instead of "Please wait…"',()=>{
 test('replacing a locked or missing wallet promises what the phrase restores, not that every fund is safe',()=>{
  const html=render({unlock:{label:'Shielded wallet',onUnlock(){},onUsePhrase(){}}});
  assert.doesNotMatch(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8'),/Your funds are safe/);
- assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('{`This replaces the ${unlock?\'locked\':\'missing\'} wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning payments still in progress on this device may need the old data.`}'));
+ assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('{`This replaces the ${unlock?\'locked\':\'missing\'} wallet on this device. If this is the wallet’s recovery phrase, it restores your balance. Lightning or Bitcoin payments still in progress on this device may need the old data.`}'));
  assert.match(html,/Use recovery phrase instead/);
 });
 
@@ -339,6 +339,6 @@ test('"A wallet already exists in this browser. Reload to open it." comes with R
 
 test('the restore warning and an unfinished setup speak of payments in progress, not swaps or vault storage',()=>{
  const source=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
- assert.ok(source.includes('>If a Lightning payment is still in progress, keep the data on the device that started it: the phrase alone can’t finish it.</p>'));
+ assert.ok(source.includes('>If a Lightning or Bitcoin payment is still in progress, keep the data on the device that started it: the phrase alone can’t finish it.</p>'));
  assert.ok(render({pendingSetup:true}).includes('A wallet setup isn’t finished. Finish it with the same passkey or recovery phrase.'));
 });

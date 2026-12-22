@@ -842,6 +842,26 @@ test('payout shielding waits quietly for its lock and reports other task failure
  }finally{await service[Symbol.asyncDispose]();}
 });
 
+test('a payout below the pool minimum is reported once per cause, not on every pass',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});
+  const payout=(await journal.payouts(await lightningOwner(f.base),pool))[0]!,coin=payoutCoin(payout.script,200);
+  f.base.getVtxos=async()=>[coin] as never;
+  Object.assign(f.wallet,{isPoolPayout:()=>false});
+  await service.registerPayouts([payout]);await flushTasks();
+  assert.equal(errors.length,1);assert.match(errors[0]!.message,/below the pool minimum of 330 sats and cannot be shielded alone/);
+  await service.registerPayouts([payout]);await flushTasks();
+  assert.equal(errors.length,1,'the same payout on the next pass is not news');
+  Object.assign(f.wallet,{depositFee:{fixedSats:50,bps:0}});
+  await service.registerPayouts([payout]);await flushTasks();
+  assert.equal(errors.length,2,'a new cause for the same payout is news');
+  assert.match(errors[1]!.message,/after its 50-sat deposit fee/);
+  assert.equal(f.shielded.length,0);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
 test('payout shielding reports a failed lock acquisition and leaves the payout untouched',async()=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
  const ownerKey=await lightningOwner(f.base),coin={txid:'ab'.repeat(32),vout:0,value:1000};
@@ -1731,6 +1751,138 @@ test('Bitcoin receive registers one fresh child per request, survives restart an
    assert.equal(received!.intent?.label,'Received on-chain');assert.equal(received!.intent?.metadata?.rail,'bitcoin');
   }finally{await reopened[Symbol.asyncDispose]();}
  }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a boarded deposit another tab is forwarding is not reported, and this tab forwards it once that tab lets go',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],ownerKey=await lightningOwner(f.base);
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await service.receiveBitcoin!();
+  const renewal=f.contracts.find((c:any)=>c.params.template==='renewal'),boarded=payoutCoin(renewal.script),sent:unknown[]=[];
+  let failure:Error|undefined;
+  f.base.getVtxos=async()=>[boarded] as never;
+  f.base.send=async(...args)=>{if(failure)throw failure;sent.push(args[0]);return 'ef'.repeat(32);};
+  const pass=async()=>{for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:boarded.script});await flushTasks();};
+  const release=await f.acquireSession(`shielded-lightning-${ownerKey}-${pool}-boarding-${boarded.txid}:${boarded.vout}`);
+  await pass();
+  assert.deepEqual(errors,[],'a boarding lock another tab holds is the normal case, not a problem to show');
+  assert.equal(sent.length,0);
+  await release();
+  failure=new Error('The boarded Bitcoin output cannot be forwarded.');
+  await pass();
+  assert.deepEqual(errors,[failure],'a real forwarding failure still reaches onError');
+  renewal.vtxos=[boarded];
+  await pass();
+  assert.equal(errors.length,1,'the same cause on the next pass is not news');
+  const changed=new Error('The saved Bitcoin payout changed.');failure=changed;
+  await pass();
+  assert.deepEqual(errors.slice(1),[changed],'a new cause for the same deposit is news');
+  failure=undefined;
+  await pass();
+  assert.equal(sent.length,1,'a pass after the lock is free forwards the deposit here');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a saved address that cannot be rebuilt is reported and skipped while the rest of the start goes on',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const mine=await exitService(f,journal);
+ try{
+  await mine.receiveBitcoin!();
+  const held=await mine.exitPayout();
+  // A saved Bitcoin address whose rebuilt scripts no longer match, as a changed SDK template would leave it.
+  const renewal=f.contracts.find((c:any)=>c.params.template==='renewal');
+  renewal.params={...renewal.params,owner:renewal.params.owner.slice(0,2)+(renewal.params.owner.slice(2,4)==='00'?'ff':'00')+renewal.params.owner.slice(4)};
+  const saved=await journal.artifacts(ownerKey,pool),exit=saved.find(a=>a.kind==='exit')!,skipped=saved.find(a=>a.kind==='bitcoin')!;
+  f.base.getVtxos=async()=>[payoutCoin(exit.script!),{...payoutCoin(skipped.script!),txid:'cd'.repeat(32)}] as never;
+  const other=await exitService(f,journal,error=>errors.push(error));
+  try{
+   await flushTasks();
+   assert.deepEqual(errors.map(error=>error.message),['Bitcoin watch belongs to another key.'],'the one address that cannot be rebuilt is reported once');
+   assert.deepEqual(f.shielded.map(call=>call[0].script),[skipped.script],'the skipped address keeps its payout, while an exit rebuilt after it still holds the reservation that keeps its own payout out of shielding');
+   assert.equal(f.shielded[0]![3].bitcoin,true,'the payout of an address whose watch failed is still shown as Bitcoin');
+  }finally{await other[Symbol.asyncDispose]();}
+  await held.release({spent:false});
+ }finally{await mine[Symbol.asyncDispose]();}
+});
+
+test('a boarding lock that fails for anything but a busy tab is reported, and nothing is forwarded',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],acquire=f.acquireSession;
+ t.mock.method(globalThis,'fetch',fetch);
+ f.acquireSession=async(name:string)=>{if(name.includes('-boarding-'))throw new Error('Browser locking is unavailable.');return acquire(name);};
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await service.receiveBitcoin!();
+  const boarded=payoutCoin(f.contracts.find((c:any)=>c.params.template==='renewal').script),sent:unknown[]=[];
+  f.base.getVtxos=async()=>[boarded] as never;
+  f.base.send=async(...args)=>{sent.push(args[0]);return 'ef'.repeat(32);};
+  for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:boarded.script});
+  await flushTasks();
+  assert.deepEqual(errors.map(error=>error.message),['Browser locking is unavailable.']);
+  assert.equal(sent.length,0);
+ }finally{f.acquireSession=acquire;await service[Symbol.asyncDispose]();}
+});
+
+test('each cause is reported once for each deposit, however the causes take turns',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await service.receiveBitcoin!();await service.receiveBitcoin!();
+  const [one,two]=f.contracts.filter((c:any)=>c.params.template==='renewal');
+  const first=payoutCoin(one.script),second={...payoutCoin(two.script),txid:'cd'.repeat(32)};
+  one.vtxos=[first];two.vtxos=[second];
+  const forwarding=new Error('The boarded Bitcoin output cannot be forwarded.'),changed=new Error('The saved Bitcoin payout changed.');
+  let failure=forwarding,coins=[first];
+  f.base.getVtxos=async()=>coins as never;
+  f.base.send=async()=>{throw failure;};
+  const pass=async()=>{for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:first.script});await flushTasks();};
+  for(const turn of [forwarding,changed,forwarding,changed]){failure=turn;await pass();}
+  assert.deepEqual(errors.map(error=>error.message),[forwarding.message,changed.message],'a cause that comes round again is not news');
+  coins=[first,second];failure=forwarding;
+  await pass();
+  assert.deepEqual(errors.map(error=>error.message),[forwarding.message,changed.message,forwarding.message],'the same cause on another deposit is news');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a saved Bitcoin watch that failed once is rebuilt later in the same session, so its boarded deposit is still forwarded',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal);
+ await first.receiveBitcoin!();
+ const boarded=payoutCoin(f.contracts.find((c:any)=>c.params.template==='renewal').script),sent:unknown[]=[];
+ await first[Symbol.asyncDispose]();
+ const manager=await f.base.getContractManager(),list=manager.getContracts;let reads=0;
+ manager.getContracts=async(filter?:any)=>{if(filter?.type==='executor'&&++reads===1)throw new Error('The contract store could not be read.');return list(filter);};
+ f.base.getVtxos=async()=>[boarded] as never;
+ f.base.send=async(...args)=>{sent.push(args[0]);return 'ef'.repeat(32);};
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(errors.map(error=>error.message),['The contract store could not be read.'],'the failed read is reported once');
+  for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:boarded.script});
+  await flushTasks();
+  assert.equal(sent.length,1,'the rebuilt watch forwards the boarded deposit in this session');
+  assert.equal(errors.length,1,'the rebuild that worked is not news');
+ }finally{manager.getContracts=list;await service[Symbol.asyncDispose]();}
+});
+
+test('a start cancelled while a saved address is rebuilt still ends the start',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal);
+ await first.receiveBitcoin!();
+ await first[Symbol.asyncDispose]();
+ assert.equal((await journal.artifacts(ownerKey,pool)).length,1);
+ const cancel=new AbortController(),manager=await f.base.getContractManager(),list=manager.getContracts;
+ manager.getContracts=async(filter?:any)=>{if(filter?.type==='executor')cancel.abort();return list(filter);};
+ try{
+  await assert.rejects(createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,signal:cancel.signal,onError:error=>errors.push(error)}),/cancelled/);
+  assert.equal(f.live.size,0,'a cancelled start leaves no session held');
+  await flushTasks();
+  assert.deepEqual(errors,[],'a cancelled start says so by failing, not by a notice about one address');
+ }finally{manager.getContracts=list;}
 });
 
 test('Bitcoin receive refuses a different network, address substitution, expired watches and cancelled requests',async t=>{

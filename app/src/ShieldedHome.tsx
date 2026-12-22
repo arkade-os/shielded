@@ -25,7 +25,7 @@ type Party=keyof typeof parties;
 const stations:{name:string;by:Party;text:React.ReactNode}[]=[
  {name:'Keys',by:'you',text:<>One recovery phrase derives a spend key <var>ask</var>, a nullifier key <var>nk</var> and an X25519 view key. Your bech32m address, <code>shrol21…</code>, carries your owner hash and the public view key.</>},
  {name:'Prove',by:'you',text:<>Each output is sealed to its recipient’s view key with ECDH and AES-GCM. A Groth16 proof then shows the spend is valid; its statement binds the nullifiers it spends (one, or two for a merge), two new commitments and the sealed record’s digest.</>},
- {name:'Batch',by:'op',text:<>A batch closes as soon as a spend arrives and the previous batch has landed; spends that arrive while one is being proved share the next. The operator fills empty slots with its own zero-value spends, so no batch shows how full it was, then proves the whole state update at once.</>},
+ {name:'Batch',by:'op',text:<>A batch closes as soon as a spend arrives and the previous batch has landed; spends that arrive while one is being proved share the next. The operator fills empty slots with its own zero-value spends, then proves the whole state update at once.</>},
  {name:'Verify',by:'ark',text:<>One Arkade transaction spends the pool’s head VTXO through its batch leaf. The Arkade emulator checks all {BATCH_SLOTS+1} proofs in one <code>OP_ECPAIRING</code> and the amounts against the real outputs, then co-signs, as does arkd. <a href="#sh-fig-2">See Fig. 2.</a></>},
  {name:'Sync',by:'you',text:<>Every wallet replays each published batch into its own copy of the state, trial-decrypts the records with its view key to find its notes, and computes its own Merkle paths. It never asks anyone for one.</>},
 ];

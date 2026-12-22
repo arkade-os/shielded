@@ -64,6 +64,31 @@ test('closing Receive releases the Bitcoin request while backgrounding or editin
  assert.match(wallet,/useBitcoinReceive\(bitcoinAvailable\?wallet\?\.swaps:undefined,bitcoinAllowed&&receiveMode==='bitcoin'&&pageVisible&&!hidden\)/);
 });
 
+test('the Bitcoin view waits on the shared start state and keeps a refused request’s cause under Details',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes(':bitcoin.error??receiveStatus.startupStatus??\'Registering a fresh address…\''));
+ assert.ok(wallet.includes('{!receiveBlocked&&receiveStatus.showStartupFailure&&<section className="stock-warning" role="alert"><span>Lightning couldn’t start.</span>'),'one start-failure section serves the unified and the Bitcoin view');
+ assert.ok(wallet.includes('{!receiveBlocked&&receiveMode===\'bitcoin\'&&bitcoinActionable&&bitcoin.cause&&<details className="stock-more"><summary>Details</summary>{bitcoin.cause}</details>}'),'the cause appears only where its Try again does, and wears the summary the other Receive details wear');
+ assert.doesNotMatch(wallet,/Bitcoin receive unavailable/);
+ const source=readFileSync(new URL('../app/src/bitcoin-receive.ts',import.meta.url),'utf8');
+ assert.ok(source.includes(".catch(error=>publish({error:'Couldn’t confirm a new address with the executor.',cause:error instanceof Error?error.message:String(error)}));"),'the refusal keeps the executor’s own words beside its neutral sentence');
+});
+
+test('the Bitcoin actions are offered only with a usable amount, and hand the focus to the code',()=>{
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ assert.ok(wallet.includes('const bitcoinActionable=bitcoinAllowed&&(!amountNow||requestedAmount!==undefined);'));
+ for(const label of ['Try again','New Bitcoin address'])assert.ok(wallet.includes(`&&bitcoinActionable&&`)&&new RegExp(`onClick=\\{\\(\\)=>\\{flushSync\\(bitcoin\\.start\\);focusReceiveCode\\(\\);\\}\\}>${label}</button>`).test(wallet),label);
+ assert.doesNotMatch(wallet,/onClick=\{bitcoin\.start\}/);
+});
+
+test('a Bitcoin address request ends with its owner: a closed sheet, an unmounted page, an expired address',()=>{
+ const source=readFileSync(new URL('../app/src/bitcoin-receive.ts',import.meta.url),'utf8');
+ assert.match(source,/const publish=\(update:Partial<State>\)=>\{\s*if\(active\.current\?\.request!==next\.request\|\|next\.request\.signal\.aborted\)return;/,'nothing is published for a request that is no longer the open one');
+ assert.ok(source.includes('void owner.receiveBitcoin(signal).then(value=>{\n   if(signal.aborted)return;'),'an address that arrives after the request ended is dropped');
+ assert.ok(source.includes("if(remaining<=0){publish({error:'This Bitcoin address expired.'});next.request.abort();return;}"),'an expired address ends its own request');
+ assert.match(source,/useEffect\(\(\)=>\(\)=>\{\s*active\.current\?\.request\.abort\(\);active\.current=undefined;\s*\},\[owner\]\);/,'unmounting the page, or losing the service, ends the running request');
+});
+
 test('Bitcoin receive follows current fees within the accepted cap, including a return to the higher fee',()=>{
  const fixed={fixedSats:200,bps:0};
  assert.deepEqual(bitcoinReceiveTerms(undefined,500n),{minSats:430,tooSmall:false});
@@ -93,7 +118,7 @@ test('empty, zero, invalid and noninteger amounts do not produce an amount QR',(
 
 test('invalid receive input hides the QR and copy controls and keeps the recovery action',()=>{
  const action=createElement('button',{type:'button'},'Restart private receive');
- for(const [mode,address]of [['unified','alice@lnurl.example'],...recipients] as const)for(const amount of ['1.5','01','0','-1','1e3','1,000','10000000000']){
+ for(const [mode,address]of [['unified','alice@lnurl.example'],['bitcoin','tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd'],...recipients] as const)for(const amount of ['1.5','01','0','-1','1e3','1,000','10000000000']){
   const rendered=renderToStaticMarkup(createElement(ReceivePortal,{mode,payload:mode,value:address,description:'Test receive',amount,onAmount:()=>{},onModeChange:()=>{},action}));
   assert.ok(rendered.includes(`value="${amount}"`));
   assert.match(rendered,/aria-invalid="true"/);

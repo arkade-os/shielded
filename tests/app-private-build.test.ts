@@ -93,7 +93,7 @@ test('a private wallet has Lightning exactly when its server says it carries it,
  const wallet=read('app/src/RollupWallet.tsx');
  assert.match(wallet,PREDICATES);
  assert.ok(wallet.includes(`const receiveMode=chosenReceiveMode??(lightningOn&&!localReceive?'unified':'shielded');`));
- assert.ok(wallet.includes('setLocalReceive(!unifiedAddress)'));
+ assert.ok(wallet.includes('setLocalReceive(!unifiedAddress&&!lightningStartError&&!unifiedStalled&&!receiverError)'),'a failed, stalled or refused start opens Receive where it is named, not on the local code');
  assert.match(wallet,/<ReceivePortal [^>]*unified=\{lightningOn\}/);
  assert.ok(wallet.includes('const pairing=PRIVATE&&!nativeHost&&!status.privateLightning?undefined:createLightningWallet('),'no companion, so no Lightning request, against a server without the routes');
  assert.ok(wallet.includes('...(nativeHost?{...nativeSwapConfig(),executorUrl:nativeSessionUrl(EXECUTOR_BASE)}:PRIVATE?privateSwapConfig(PRIVATE):{})'),'a private wallet\'s swaps never use the default socket transport');
@@ -174,7 +174,7 @@ test('every tick hands the journal the wallet itself, on the native path as much
 
 test('the pending banner offers to stop waiting only when a shielding past its grace waits, behind a confirm of its own, on either private path',()=>{
  const wallet=read('app/src/RollupWallet.tsx'),banner=/\{nativePending&&<section className="stock-warning" role="status">([\s\S]*?)<\/section>\}/.exec(wallet)?.[1]??'';
- assert.ok(banner.startsWith('<strong>Some payments aren’t confirmed yet</strong><span>The money they used stays set aside until the wallet can tell whether they went through. It checks about every minute.</span>'),banner.slice(0,200));
+ assert.ok(banner.startsWith('<strong>Some payments aren’t confirmed yet</strong><span>The money they used stays set aside until the wallet can tell whether they went through.{!journalError&&\' It checks about every minute.\'}</span>'),banner.slice(0,200));
  assert.match(banner,/\{releasable>0&&\(confirmRelease\s*\?/,'no button that could do nothing, and the action asks before it releases');
  assert.ok(banner.includes('<p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button ref={releaseFocus} type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(()=>setConfirmRelease(false));releaseFocus.current?.focus();}}>Keep waiting</button></p>'),'the confirm is its own block, its buttons in a row of their own');
  assert.equal((banner.match(/>Stop waiting<\/button>/g)??[]).length,2,'one button opens the confirm, one does the release');

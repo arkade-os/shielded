@@ -4,6 +4,10 @@ import type {ReceivePayload} from './wallet-receive.tsx';
 export const showReceiveDescription=(payload:ReceivePayload,invoiceStatus:Outcome|undefined)=>
  payload!=='invoice'||invoiceStatus===undefined||invoiceStatus==='open'||invoiceStatus==='accepted'||invoiceStatus==='lapsed';
 
+/** The line under a Bitcoin code speaks of the address or of the payment it caught, so it goes wherever there is neither. */
+export const showBitcoinDescription=({paused,received,terms,tooSmall,error,unavailable}:{paused:boolean;received:boolean;terms:boolean;tooSmall:boolean;error:boolean;unavailable:boolean})=>
+ !paused&&(received||terms&&!tooSmall&&!error&&!unavailable);
+
 type ReceiveStatusFlags={
  receiverError:boolean;
  lightningStartError:boolean;
@@ -16,15 +20,19 @@ type ReceiveStatusFlags={
 export function showReceiveStatus(payload:ReceivePayload,{
  receiverError,lightningStartError,unifiedStalled,unifiedAddress,swaps,startupError,
 }:ReceiveStatusFlags){
- const address=payload==='lightning',invoice=payload==='invoice',waiting=invoice&&!swaps;
- const stalledInvoice=waiting&&unifiedStalled;
+ const address=payload==='lightning',invoice=payload==='invoice',bitcoin=payload==='bitcoin',waiting=(invoice||bitcoin)&&!swaps;
+ const stalledWait=waiting&&unifiedStalled;
  const addressUnavailable=address&&!unifiedAddress&&(lightningStartError||receiverError);
+ const bitcoinUnavailable=bitcoin&&waiting&&(lightningStartError||unifiedStalled);
  return {
   addressUnavailable,
-  invoiceStartupStatus:waiting?(lightningStartError?'No invoice to show.':'Lightning is still starting…'):undefined,
+  bitcoinUnavailable,
+  startupStatus:!waiting?undefined
+   :bitcoin?(bitcoinUnavailable?'No Bitcoin address to show.':'Starting Bitcoin receive…')
+   :lightningStartError?'No invoice to show.':'Lightning is still starting…',
   showDescription:!addressUnavailable&&!(invoice&&lightningStartError),
-  showStartupFailure:(address||invoice)&&lightningStartError,
-  showReceiverError:!lightningStartError&&receiverError&&(address||stalledInvoice),
-  showRestart:!lightningStartError&&(stalledInvoice||(address&&(unifiedStalled||(!unifiedAddress&&(receiverError||startupError))))),
+  showStartupFailure:(address||invoice||bitcoin)&&lightningStartError,
+  showReceiverError:!lightningStartError&&receiverError&&(address||stalledWait),
+  showRestart:!lightningStartError&&(stalledWait||(waiting&&startupError)||(address&&(unifiedStalled||(!unifiedAddress&&(receiverError||startupError))))),
  };
 }

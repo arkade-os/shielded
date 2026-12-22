@@ -43,9 +43,9 @@ const EXPECTED:[string,...string[]][]=[
  ['onboarding-native-lost','The native wallet secret is unavailable.'],
  ['onboarding-native-lost-replace','Restore with recovery phrase'],
  ['onboarding-native-lost-erase','Erase this device’s wallet data'],
- ['backup-card','Save your recovery phrase','These 12 words restore your wallet. Anyone with them can spend your money.','Keep the wallet’s data on this device until Lightning payments in progress have finished. The phrase alone can’t finish them.'],
+ ['backup-card','Save your recovery phrase','These 12 words restore your wallet. Anyone with them can spend your money.','Keep the wallet’s data on this device until Lightning or Bitcoin payments in progress have finished. The phrase alone can’t finish them.'],
  ['backup-card-device-only','This passkey is saved only on this device.'],
- ['backup-phrase-covered-12','These 12 words restore your wallet. Anyone with them can spend your money. If a Lightning payment is in progress, keep the wallet’s data on this device too: the phrase alone can’t finish it.'],
+ ['backup-phrase-covered-12','These 12 words restore your wallet. Anyone with them can spend your money. If a Lightning or Bitcoin payment is in progress, keep the wallet’s data on this device too: the phrase alone can’t finish it.'],
  ['backup-phrase-request-closed','Your recovery phrase wasn’t shown because the request was interrupted. Try again.'],
  ['backup-phrase-covered-24-backup','They restore it without the passkey.'],
  ['backup-phrase-revealed-12','winner'],
@@ -111,8 +111,8 @@ const EXPECTED:[string,...string[]][]=[
  ['status-expiry-mixed','12,000 unshielded sats start expiring in 2 hours. Another 1,269 sats expired. Renew brings them back.','Renew'],
  ['status-expiry-private','12,000 unshielded sats start expiring in 2 hours. Another 1,269 sats expired.','Renewing sats needs private networking off.','How to turn it off'],
  ['status-expiry-dust','1,000 unshielded sats expired. Renew brings them back.','Renew'],
- ['status-lightning-notice','Lightning hit a problem.','Reload','Dismiss','DetailsA saved Lightning receipt is unavailable; it remains unchanged.'],
- ['status-lightning-busy','This Lightning payment is running in another tab. It continues there, and this tab takes it over if that tab closes.','Dismiss'],
+ ['status-lightning-notice','A Lightning or Bitcoin payment hit a problem.','Reload','Dismiss','DetailsA saved Lightning receipt is unavailable; it remains unchanged.'],
+ ['status-lightning-busy','This payment is running in another tab. It continues there, and this tab takes it over if that tab closes.','Dismiss'],
  ['status-fee-accepted','New fee accepted. Shielding is no longer paused.'],
  ['status-fee-failed','Shielding is paused','Accept the new feeThe new fee couldn’t be accepted.DetailsThe wallet was closed.'],
  ['status-fee-raised','Shielding is paused','Accept the new fee','You accepted a 100-sat deposit fee. The pool has since raised it.'],
@@ -131,7 +131,7 @@ const EXPECTED:[string,...string[]][]=[
  ['status-pending-confirm','A coin can be shielded only once, so nothing is paid twice.','Keep waiting'],
  ['status-pending-released','Stopped waiting for one shielding.','Dismiss'],
  ['status-pending-nothing','Nothing changed. Shieldings from the last 15 minutes may still go through, so they stay set aside.'],
- ['status-pending-check-failed','The wallet can’t check its unconfirmed payments.','Details','Some payments aren’t confirmed yet'],
+ ['status-pending-check-failed','The wallet can’t check its unconfirmed payments.','Details','Some payments aren’t confirmed yet','The money they used stays set aside until the wallet can tell whether they went through.'],
  ['status-pending-release-failed','Couldn’t stop waiting. Nothing changed.','Dismiss','Details'],
  ['status-claim-links','Your claim links','Take back'],
  ['status-claim-link-error','A claim link for youThis link couldn’t be read.Try againDetailsThe pool did not answer (network error).'],
@@ -145,15 +145,20 @@ const EXPECTED:[string,...string[]][]=[
  ['contacts-picker','Bo · tark1qqellv77udfmr20…'],
  ['contacts-save-offer','as a contact?'],
  ['receive-unified','Any Lightning wallet can pay this address.'],
- ['receive-unified-receiver-failed','Unified address unavailable','Restart private receive','Failed to fetch'],
+ ['receive-unified-receiver-failed','Unified address unavailable','Restart private receive','Can’t reach the wallet’s servers. Check your connection.'],
  ['receive-unified-receiver-stalled','Unified address unavailable','Restart private receive','Private receive did not finish starting. Use Restart private receive.'],
  ['receive-unified-saved-receiver-stalled','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Restart private receive','Private receive stopped making progress. Use Restart private receive.'],
  ['receive-unified-receiver-stalled-invalid-amount','Enter a valid amount to show your payment QR.','Restart private receive','Private receive stopped making progress. Use Restart private receive.'],
  ['receive-unified-startup-failed','k7qm2x9wdj@lnurl.mutinynet.arkade.sh','Lightning couldn’t start.','Try again','DetailsFailed to fetch'],
  ['receive-shielded','Share this for direct private payments inside the pool.'],
  ['receive-arkade','Eligible deposits move into your private balance while this wallet is open.'],
- ['receive-bitcoin','Bitcoin address','Minimum 630 sats.','New Bitcoin address','Privacy and fees','The executor can link this deposit to its Arkade payout.'],
+ ['receive-bitcoin','Bitcoin address','Minimum 630 sats.','Open this wallet again within a few days of the payment, so it can move the money into your private balance.','New Bitcoin address','Privacy and fees','The executor can link this deposit to its Arkade payout.'],
  ['receive-bitcoin-starting','Registering a fresh address…','A fresh address for one Bitcoin payment.'],
+ ['receive-bitcoin-start-failed','No Bitcoin address to show.','Lightning couldn’t start.','Try again','DetailsFailed to fetch'],
+ ['receive-bitcoin-stalled','No Bitcoin address to show.','Restart private receive','Private receive did not finish starting. Use Restart private receive.'],
+ ['receive-bitcoin-refused','Couldn’t confirm a new address with the executor.','Try again','Detailsexecutor runs on bitcoin'],
+ ['receive-bitcoin-too-small','Request at least 630 sats.'],
+ ['receive-bitcoin-detected','Payment detected','Your private balance updates after confirmation, boarding and shielding. Open this wallet again within a few days of the payment, so it can move the money into your private balance.','New Bitcoin address'],
  ['receive-arkade-details','12,000 sats expire within 25 hours, so they can’t move into your private balance. Renew them before they expire.','1,269 sats expired. Renew brings them back.','Renew expiring sats','These sats are outside your private balance until you move them back.','Shield again'],
  ['receive-shield-busy','Shield again','Another wallet task is running. Try again when it finishes.'],
  ['receive-shield-near-expiry','Shield again',"These sats expire within 25 hours or already have, so they can't move into your private balance."],
@@ -263,7 +268,7 @@ test('Unified fixtures include Receive details with the fee and payout terms',()
 });
 
 for(const [id,message] of [
- ['receive-unified-receiver-failed','Failed to fetch'],
+ ['receive-unified-receiver-failed','Can’t reach the wallet’s servers. Check your connection.'],
  ['receive-unified-receiver-stalled','Private receive did not finish starting. Use Restart private receive.'],
 ] as const){
  test(`${id} shows the receiver alert and restart control`,()=>{
@@ -274,6 +279,20 @@ for(const [id,message] of [
   assert.doesNotMatch(html,/class="receive-description"/);
  });
 }
+
+test('a Bitcoin code that is missing, refused or below the minimum promises no address, and shows no code to pay',()=>{
+ for(const id of ['receive-bitcoin-start-failed','receive-bitcoin-stalled','receive-bitcoin-refused','receive-bitcoin-too-small']){
+  const html=renderState(id);
+  assert.doesNotMatch(html,/class="receive-description"/,id);
+  assert.doesNotMatch(html,/class="stock-qr"|Copy address|Copy payment link/,id);
+ }
+ assert.match(renderState('receive-bitcoin-detected'),/<p class="receive-description">Your private balance updates after confirmation, boarding and shielding\. Open this wallet again within a few days of the payment, so it can move the money into your private balance\.<\/p>/);
+});
+
+test('while the check of unconfirmed payments fails, the notice below it does not promise another check',()=>{
+ assert.doesNotMatch(renderState('status-pending-check-failed'),/It checks about every minute/);
+ assert.match(renderState('status-pending'),/It checks about every minute\./);
+});
 
 test('a stalled receiver with a saved name keeps its code and offers restart',()=>{
  const html=renderState('receive-unified-saved-receiver-stalled');
@@ -304,11 +323,11 @@ for(const [id,code,description] of [
 }
 
 test('the ordinary Lightning notice offers reload, dismiss and details',()=>{
- assert.match(renderState('status-lightning-notice'),/<section class="stock-warning" role="status"><span>Lightning hit a problem\.<\/span><p><button type="button" class="stock-ghost stock-mini">Reload<\/button><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><details><summary>Details<\/summary>A saved Lightning receipt is unavailable; it remains unchanged\.<\/details><\/section>/);
+ assert.match(renderState('status-lightning-notice'),/<section class="stock-warning" role="status"><span>A Lightning or Bitcoin payment hit a problem\.<\/span><p><button type="button" class="stock-ghost stock-mini">Reload<\/button><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><details><summary>Details<\/summary>A saved Lightning receipt is unavailable; it remains unchanged\.<\/details><\/section>/);
 });
 
 test('the busy Lightning notice offers only dismissal',()=>{
- assert.match(renderState('status-lightning-busy'),/<section class="stock-warning" role="status"><span>This Lightning payment is running in another tab\. It continues there, and this tab takes it over if that tab closes\.<\/span><p><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><\/section>/);
+ assert.match(renderState('status-lightning-busy'),/<section class="stock-warning" role="status"><span>This payment is running in another tab\. It continues there, and this tab takes it over if that tab closes\.<\/span><p><button type="button" class="stock-ghost stock-mini">Dismiss<\/button><\/p><\/section>/);
 });
 
 for(const kind of ['expiring','past','swept','mixed','private','dust']){
