@@ -457,9 +457,29 @@
  .stock-page .stock-amount:has(> .stock-max){grid-template-columns:minmax(0,1fr) auto;align-items:end}
  .stock-page .stock-amount:has(> .stock-max)>label{grid-column:1;grid-row:1}
  .stock-page .stock-card button.stock-max{position:static;align-self:end;margin-bottom:5px;grid-column:2;grid-row:1;padding:0 12px;border-radius:12px;background:rgba(184,134,43,.12);text-decoration:none}
+ .stock-page .stock-recent-head button{min-width:44px;text-align:right}
  .stock-page .stock-sheet-status button{min-width:44px}
  .stock-page .stock-more summary{display:flex;align-items:center}
  .stock-page a.stock-ghost.stock-mini[download]{display:inline-flex;align-items:center;justify-self:start}
+ .wallet-onboarding-options[open]>summary{position:relative;inset-block-start:-9px;padding-block-start:18px}
+ .wallet-onboarding-options>label{padding-block:13px;margin-block:-9px}
+ .wallet-onboarding-privacy>summary,
+ .stock-page .stock-soundbar button.stock-soundbar-dismiss,
+ .stock-page .wallet-balance-notice>button,
+ .stock-page .tx-sheet>p.stock-muted>a,
+ .stock-page .stock-review>.stock-caution+details>summary{position:relative}
+ .wallet-onboarding-privacy>summary::after,
+ .stock-page .stock-soundbar button.stock-soundbar-toggle::after,
+ .stock-page .stock-soundbar button.stock-soundbar-dismiss::after,
+ .stock-page .wallet-balance-notice>button::after,
+ .stock-page .tx-sheet>p.stock-muted>a::after,
+ .stock-page .stock-review>.stock-caution+details>summary::after{content:'';position:absolute;background:transparent}
+ .wallet-onboarding-privacy>summary::after{inset:0 0 -14px}
+ .stock-page .stock-soundbar button.stock-soundbar-toggle::after{inset:-5px}
+ .stock-page .stock-soundbar button.stock-soundbar-dismiss::after{inset:-7px 0}
+ .stock-page .wallet-balance-notice>button::after{inset:-10px;clip-path:inset(0 round 0 20px 20px 0)}
+ .stock-page .tx-sheet>p.stock-muted>a::after{inset:-13px 0 -14px}
+ .stock-page .stock-review>.stock-caution+details>summary::after{inset:-25px 0 0}
 }
 @media(max-width:380px){.stock-page .stock-shell{width:calc(100% - 22px)}.stock-page .stock-card:where(:not(.stock-history)){padding:16px}.stock-page .stock-balance{padding:22px 20px}.stock-page .stock-history summary{grid-template-columns:1fr}.stock-page .stock-history summary b{text-align:left}}
 @media(max-width:760px) and (max-height:700px){
