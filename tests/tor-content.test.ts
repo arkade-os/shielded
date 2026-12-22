@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test,type TestContext} from 'node:test';
-import {DefaultVtxo,SingleKey,Wallet} from '@arkade-os/sdk';
+import {DefaultVtxo,EsploraProvider,SingleKey,Wallet} from '@arkade-os/sdk';
 import {buildPoseidon} from 'circomlibjs';
 import type {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
 import {BATCH_SLOTS,ROLLUP_FIELD} from '../packages/protocol/src/rollup/constants.ts';
@@ -21,6 +21,7 @@ import {PRIVATE_PAGE,PRIVATE_SHIELD_COINS} from '../src/shielded/private-transpo
 import {ANSWER_BYTES} from '../src/rollup/nostr-carrier.ts';
 import {epochLeafPool} from './fixtures/epoch-pool.ts';
 import {NATIVE_GRACE_MS,makeNativeMutationJournal,reconcileJournal} from '../src/native/mutations.ts';
+import {IsolatedOnchainProvider} from '../src/native/providers.ts';
 import {decodeClaimToken,encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
 
 const privateApi=(api:PoolApi)=>Object.assign(api,{[Symbol.for('shielded.private.pool-api')]:true});
@@ -206,20 +207,22 @@ test('private wallet watchdog reads public status independently of private item 
 const stub=()=>(async()=>Response.json({})) as typeof fetch,sealedStub=()=>markSealedFetch(markPrivateFetch(stub())),nativeStub=()=>markPrivateFetch(stub());
 const tickRig=(held:number,reported:number,fetcher:typeof fetch)=>{
  const asked:string[]=[],ran:string[]=[],pool={batches:reported},networkPrivacy=isPrivateFetch(fetcher);let batchCount=held;
- const account={get batchCount(){return batchCount;},epochLen:128,async apply(batch:number){assert.equal(batch,batchCount++);}};
+ const account={get batchCount(){return batchCount;},epochLen:128,owns:()=>false,async apply(batch:number){assert.equal(batch,batchCount++);}};
+ const slow:{promise?:Promise<void>}={};
  const plain=(async(path:string)=>{
   asked.push(path);const url=new URL(path,'https://pool.test');
-  if(url.pathname==='/status')return {phase:'ready',pool:{batches:pool.batches}};
+  // The count is read when the request leaves, so a batch landing during the read is not in its answer.
+  if(url.pathname==='/status'){const seen=pool.batches;if(slow.promise)await slow.promise;return {phase:'ready',pool:{batches:seen}};}
   const from=Number(url.searchParams.get('from')),limit=Number(url.searchParams.get('limit'));
   return {total:pool.batches,batches:Array.from({length:Math.max(0,Math.min(limit,pool.batches-from))},(_,n)=>from+n)};
  }) as PoolApi;
  const wallet=Object.assign(Object.create(ShieldedWallet.prototype),{
-  stopped:false,offline:false,networkPrivacy,sealedTransport:isSealedFetch(fetcher),pool:{origin:'https://pool.test',status:{}},statusAt:0,statusReadAt:0,statusRevision:0,headExpiry:undefined,account,api:networkPrivacy?markPrivatePoolPage(privateApi(plain),12):plain,
+  stopped:false,offline:false,networkPrivacy,sealedTransport:isSealedFetch(fetcher),pool:{origin:'https://pool.test',status:{}},statusAt:0,statusReadAt:0,statusRevision:0,ordinal:0,statusBegan:0,headExpiry:undefined,account,api:networkPrivacy?markPrivatePoolPage(privateApi(plain),12):plain,
   watchLinks(){},async shield(){ran.push('shield');},async merge(){},async renewNotes(){ran.push('renew');},async recoverNotes(){ran.push('recover');},changed(){this.stopped=true;},
  });
  // changed() stops the wallet, or tick() would arm its 60 s timer.
  const tick=async()=>{wallet.stopped=false;await (ShieldedWallet.prototype as unknown as {tick(this:typeof wallet):Promise<void>}).tick.call(wallet);await flush();};
- return {asked,ran,pool,account,wallet,tick,pages:()=>asked.filter(path=>path.startsWith('/batches'))};
+ return {asked,ran,pool,account,wallet,tick,slowStatus:(promise?:Promise<void>)=>{slow.promise=promise;},pages:()=>asked.filter(path=>path.startsWith('/batches'))};
 };
 const timers=(t:TestContext)=>{const armed:{ms:number;run:()=>void}[]=[];t.mock.method(globalThis,'setTimeout',((run:()=>void,ms:number)=>armed.push({ms,run})) as never);return armed;};
 const spread=(t:TestContext)=>{let n=0;t.mock.method(Math,'random',()=>(++n%9+1)/10);};
@@ -286,6 +289,83 @@ test('a direct pull syncs at once, with no status read',async()=>{
  assert.deepEqual(asked,['/batches?from=140&limit=50']);
 });
 
+test('a private catch-up is answered by a status read begun after it, so a batch that landed during an earlier read is still applied',async()=>{
+ const {pool,account,wallet,slowStatus}=tickRig(140,140,nativeStub());
+ Object.assign(wallet,{changed(){},statusAt:Date.now()});
+ let answer=()=>{};slowStatus(new Promise<void>(resolve=>{answer=resolve;}));
+ const earlier=wallet.refreshPoolStatus();await flush();
+ pool.batches=141;
+ const moved=wallet.syncIfMoved();await flush();
+ slowStatus(undefined);answer();await earlier;
+ assert.equal(await moved,1);
+ assert.equal(account.batchCount,141);
+});
+
+test('several private catch-ups after one event read the history once',async()=>{
+ const {pool,account,wallet,pages}=tickRig(140,141,nativeStub());
+ Object.assign(wallet,{changed(){},statusAt:Date.now()});
+ assert.deepEqual((await Promise.all([wallet.syncIfMoved(),wallet.syncIfMoved(),wallet.syncIfMoved()])).toSorted(),[0,0,1]);
+ assert.deepEqual(pages(),['/batches?from=128&limit=12','/batches?from=140&limit=12']);
+ assert.equal(account.batchCount,141);
+});
+
+test('a private catch-up at the pool\'s count frees a note held before its status read and keeps one held since',async()=>{
+ const {wallet,slowStatus}=tickRig(141,141,nativeStub()),released:bigint[][]=[];
+ Object.assign(wallet,{changed(){},statusAt:Date.now(),notes:{release:(free:readonly bigint[])=>released.push([...free])}});
+ wallet.heldUntilSync=new Map([[7n,++wallet.ordinal]]);
+ let answer=()=>{};slowStatus(new Promise<void>(resolve=>{answer=resolve;}));
+ const moved=wallet.syncIfMoved();await flush();
+ wallet.heldUntilSync.set(9n,++wallet.ordinal);
+ slowStatus(undefined);answer();
+ assert.equal(await moved,0);
+ assert.deepEqual(released,[[7n]]);
+ assert.deepEqual([...wallet.heldUntilSync.keys()],[9n]);
+});
+
+test('a private catch-up at the pool\'s count reads the history when every held note is still in the account',async()=>{
+ const {wallet,account,pages}=tickRig(141,141,nativeStub()),released:bigint[][]=[];
+ Object.assign(wallet,{changed(){},statusAt:Date.now(),notes:{release:(free:readonly bigint[])=>released.push([...free])}});
+ Object.assign(account,{owns:()=>true});
+ wallet.heldUntilSync=new Map([[7n,++wallet.ordinal]]);
+ assert.equal(await wallet.syncIfMoved(),0);
+ assert.deepEqual(pages(),['/batches?from=128&limit=12','/batches?from=140&limit=12']);
+ assert.deepEqual(released,[[7n]]);
+});
+
+test('a private spend that ends at the pool\'s verdict holds its notes and catches up behind that hold',async()=>{
+ const {wallet,account,pages}=tickRig(140,141,nativeStub()),released:bigint[][]=[];
+ Object.assign(wallet,{changed(){},statusAt:Date.now(),notes:{release:(free:readonly bigint[])=>released.push([...free])}});
+ Object.assign(account,{owns:()=>true});
+ wallet.hold([7n],{settled:async()=>({txid:'ab'.repeat(32),unsynced:true})});
+ for(let i=0;i<6;i++)await flush();
+ assert.deepEqual(pages(),['/batches?from=128&limit=12','/batches?from=140&limit=12']);
+ assert.equal(account.batchCount,141);
+ assert.deepEqual(released,[[],[7n]]);
+ assert.equal(wallet.heldUntilSync?.size,0);
+});
+
+test('a private tick at the pool\'s count frees a note held before its own status read, without reading a page',async()=>{
+ const {wallet,tick,pages}=tickRig(141,141,nativeStub()),released:bigint[][]=[];
+ Object.assign(wallet,{statusAt:Date.now(),notes:{release:(free:readonly bigint[])=>released.push([...free])}});
+ wallet.heldUntilSync=new Map([[7n,++wallet.ordinal]]);
+ await tick();
+ assert.deepEqual(pages(),[]);
+ assert.deepEqual(released,[[7n]]);
+ assert.equal(wallet.heldUntilSync.size,0);
+});
+
+test('auto-shield offers the wallet\'s own payout as a deposit while the pool has not recorded the batch that paid it, and leaves it alone once it has',async()=>{
+ const {wallet,pool,account}=tickRig(140,140,nativeStub()),payout={txid:'cd'.repeat(32),vout:0,value:50_000},plans:(string[]|undefined)[]=[];
+ Object.defineProperty(account,'txids',{get:()=>new Set(account.batchCount>140?[payout.txid]:[])});
+ Object.assign(wallet,{changed(){},statusAt:Date.now(),used:new Set<string>(),usedTxids:new Set<string>(),maxShieldCoins:Infinity,
+  async coins(){return [payout];},async shield(){const plan=wallet.planFor(await wallet.coins());plans.push(plan&&plan.kind==='btc'?plan.coins.map((coin:{txid:string})=>coin.txid):undefined);}});
+ await wallet.autoShield();
+ pool.batches=141;
+ await wallet.autoShield();
+ assert.deepEqual(plans,[[payout.txid],undefined]);
+ assert.equal(account.batchCount,141);
+});
+
 test('create marks only a sealed pool fetcher as a sealed transport',async t=>{
  const seen:unknown[]=[],sentinel=new Error('creation inspected'),wallet=Object.assign(Object.create(ShieldedWallet.prototype),{
   stopped:false,unwatch:[],changeListeners:new Set(),actionListeners:new Set(),getContractManager:async()=>({}),getAddress:async()=>'unused',
@@ -294,6 +374,22 @@ test('create marks only a sealed pool fetcher as a sealed transport',async t=>{
  t.mock.method(Wallet,'create',async()=>wallet as never);t.mock.method(Wallet.prototype,'dispose',async()=>{});
  for(const fetcher of [sealedStub(),nativeStub(),stub()])await assert.rejects(ShieldedWallet.create({identity:undefined as never,pool:{origin:'https://pool.test',status:{pool:{token:'pool',script:'5120',address:'unused'}} as never},secret:'11'.repeat(32),hash:()=>1n,prover:undefined as never,fetcher,networkPrivacy:isPrivateFetch(fetcher)}),error=>error===sentinel);
  assert.deepEqual(seen,[true,false,false]);
+});
+
+test('a shielded wallet answers its own plain boarding addresses on the device before its contract manager starts, and stops when it closes',async t=>{
+ const asked:string[]=[],sentinel=new Error('creation inspected'),chain=()=>new IsolatedOnchainProvider('https://chain.example/api');
+ t.mock.method(EsploraProvider.prototype,'getCoins',(async(address:string)=>{asked.push(address);return [];}) as never);
+ const wallet=Object.assign(Object.create(ShieldedWallet.prototype),{
+  stopped:false,unwatch:[],changeListeners:new Set(),actionListeners:new Set(),getAddress:async()=>'unused',
+  network:'mutinynet',getBoardingAddresses:async()=>['own'],delegatedExecutorContracts:async()=>[],
+  getContractManager:async()=>{await chain().getCoins('own');return {};},
+  async load(){throw sentinel;},
+ }) as ShieldedWallet;
+ t.mock.method(Wallet,'create',async()=>wallet as never);t.mock.method(Wallet.prototype,'dispose',async()=>{});
+ await assert.rejects(ShieldedWallet.create({identity:undefined as never,pool:{origin:'https://pool.test',status:{pool:{token:'pool',script:'5120',address:'unused'}} as never},secret:'11'.repeat(32),hash:()=>1n,prover:undefined as never,fetcher:nativeStub(),networkPrivacy:true}),error=>error===sentinel);
+ assert.deepEqual(asked,[]);
+ await chain().getCoins('own');
+ assert.deepEqual(asked,['own'],'a closed wallet hides nothing');
 });
 
 test('a sealed wallet re-draws its watchdog and status intervals every round, and a direct or native one keeps them at 60 s',async t=>{
@@ -315,7 +411,7 @@ test('a sealed catch-up after an indexer event re-draws its retry delays, and a 
  const retries=async(fetcher:typeof fetch)=>{
   let notify:(event:{type:string})=>void=()=>{},syncs=0;armed.length=0;
   const wallet=Object.assign(Object.create(ShieldedWallet.prototype),{networkPrivacy:isPrivateFetch(fetcher),sealedTransport:isSealedFetch(fetcher),stopped:false,unwatch:[],poolScript:'script',
-   getContractManager:async()=>({watchScript:async()=>{},onContractEvent:(listener:typeof notify)=>{notify=listener;return ()=>{};}}),notifyIncomingFunds:async()=>()=>{},autoShield:async()=>{},sync:async()=>{syncs++;return 0;}});
+   getContractManager:async()=>({watchScript:async()=>{},onContractEvent:(listener:typeof notify)=>{notify=listener;return ()=>{};}}),notifyIncomingFunds:async()=>()=>{},autoShield:async()=>{},syncIfMoved:async()=>{syncs++;return 0;}});
   await (ShieldedWallet.prototype as unknown as {finishStart(this:unknown):Promise<void>}).finishStart.call(wallet);
   notify({type:'vtxo_received'});
   for(let i=0;i<EVENT_RETRY_MS.length-1;i++){await flush();armed[i]!.run();}
@@ -355,16 +451,20 @@ test('a sealed spend round whose catch-up fails keeps waiting, and a closed wall
 });
 
 const included=(batch:number)=>({status:'included',batch,txid:'ab'.repeat(32)});
-test('a sealed finish at the pool\'s count reads no page for a spend the account already holds, and a direct or native finish still syncs',async()=>{
- for(const [fetcher,read] of [[sealedStub(),[]],[stub(),['/batches?from=140&limit=50']],[nativeStub(),['/batches?from=128&limit=12']]] as const){
+test('a private finish reads no page, and a direct one still syncs',async()=>{
+ for(const [fetcher,read] of [[sealedStub(),[]],[nativeStub(),[]],[stub(),['/batches?from=140&limit=50']]] as const){
   const {wallet,pages}=tickRig(140,140,fetcher);await wallet.refreshPoolStatus();
   await wallet.finish(included(139));assert.deepEqual(pages(),read);
  }
 });
-test('a sealed finish still syncs when the pool count it last read predates the spend\'s own batch, as after a deposit\'s id poll',async()=>{
- const {wallet,pool,account}=tickRig(140,140,sealedStub());await wallet.refreshPoolStatus();
- pool.batches=141;await wallet.finish(included(140));
- assert.equal(account.batchCount,141);
+test('a private finish reports the spend unsynced unless the account already holds its own batch, as after a deposit\'s id poll',async()=>{
+ for(const fetcher of [sealedStub(),nativeStub()]){
+  const {wallet,pool,account}=tickRig(140,140,fetcher);await wallet.refreshPoolStatus();
+  assert.deepEqual(await wallet.finish(included(139)),{txid:'ab'.repeat(32)});
+  pool.batches=141;
+  assert.deepEqual(await wallet.finish(included(140)),{txid:'ab'.repeat(32),unsynced:true});
+  assert.equal(account.batchCount,140);
+ }
 });
 
 const statusRig=()=>{

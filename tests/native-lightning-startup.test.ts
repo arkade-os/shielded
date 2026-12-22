@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setImmediate as flush} from 'node:timers/promises';
 import 'fake-indexeddb/auto';
-import {DefaultVtxo,MnemonicIdentity,RestIndexerProvider,SingleKey,type Wallet} from '@arkade-os/sdk';
+import {DefaultVtxo,EsploraProvider,MnemonicIdentity,RestIndexerProvider,SingleKey,Wallet} from '@arkade-os/sdk';
 import {InMemoryAssetSwapRepository,type SwapClient,type SwapClientConfig} from '@arkade-os/swap';
 import {hex} from '@scure/base';
 import info from './fixtures/ark-info.json' with {type:'json'};
 import {recoveryPhraseOf} from '../packages/protocol/src/wallet-keys.ts';
-import {AsyncQueue,IsolatedIndexerProvider} from '../src/native/providers.ts';
+import {AsyncQueue,IsolatedIndexerProvider,IsolatedOnchainProvider,answeredHere} from '../src/native/providers.ts';
 import {createLightningWallet,createPrivateLightning,lightningOwner} from '../src/shielded/lightning-wallet.ts';
 import {InMemoryLightningRepository} from '../src/shielded/lightning-repository.ts';
 import {createLnurlReceive} from '../src/shielded/lnurl-receive.ts';
@@ -49,6 +49,28 @@ async function fixture(){
   get bootHeld(){return held;},get payoutHeld(){return holdPayout;},
   releaseBoot(){held=false;boot.resolve();},holdPayout(){holdPayout=true;},releasePayout(){holdPayout=false;payout.resolve();}};
 }
+
+test('the companion opens watching one index either side of its watermark',async t=>{
+ const f=await fixture(),inspected=new Error('creation inspected');let seen:unknown;
+ t.mock.method(Wallet,'create',async(config:{lookAheadWindow?:unknown})=>{seen=config.lookAheadWindow;throw inspected;});
+ await assert.rejects(createLightningWallet(f.secret,f.providers),error=>error===inspected);
+ assert.equal(seen,1);
+});
+
+test('a live companion has its own plain boarding addresses answered on the device, until it is disposed',async t=>{
+ const f=await fixture(),asked:string[]=[];
+ f.releaseBoot();
+ t.mock.method(EsploraProvider.prototype,'getCoins',(async(address:string)=>{asked.push(address);return [];}) as never);
+ const wallet=await createLightningWallet(f.secret,{...f.providers,lazyInitialization:true});
+ const addresses=await wallet.getBoardingAddresses(),provider=new IsolatedOnchainProvider('https://chain.example/api');
+ assert.ok(addresses.length>0);
+ for(const address of addresses)assert.deepEqual(await provider.getCoins(address),[]);
+ await provider.getCoins('somebody-else');
+ assert.deepEqual(asked,['somebody-else']);
+ await wallet.dispose();
+ await provider.getCoins(addresses[0]!);
+ assert.deepEqual(asked,['somebody-else',addresses[0]]);
+});
 
 test('native Lightning can bind its payouts without holding the unified address behind swap startup',async t=>{
  const f=await fixture(),journal=new InMemoryLightningRepository(),stages:string[]=[];let active=true,binds=0,finished=0;
@@ -96,7 +118,7 @@ test('native Lightning can bind its payouts without holding the unified address 
   await flush();assert.equal(finished,1);
   const manager=await parts.companion.getContractManager(),[registered]=await parts.lnurl.payouts();
   assert.equal((await manager.getContracts({script:[registered!.script]}))[0]?.watch,'watched');
-  f.releaseBoot();await bounded(manager.whenBooted(),'look-ahead completion');assert.ok(f.readScripts.size>=43);assert.equal(manager.getSyncState().mode,'online');
+  f.releaseBoot();await bounded(manager.whenBooted(),'look-ahead completion');assert.equal(f.readScripts.size,7,'the companion watches one index either side of its watermark, not twenty');assert.equal(manager.getSyncState().mode,'online');
   const legacyScript=hex.encode(new DefaultVtxo.Script({pubKey:f.pubKey,serverPubKey:hex.decode(info.signerPubkey.slice(-64)),csvTimelock:{type:'seconds',value:BigInt(info.unilateralExitDelay)}}).pkScript);
    assert.ok(f.readScripts.has(legacyScript),'fixture actually read the default legacy funding script');
   }finally{
@@ -108,6 +130,15 @@ test('native Lightning can bind its payouts without holding the unified address 
   await parts?.swaps[Symbol.asyncDispose]();await parts?.companion.dispose();f.indexer.retire();await journal[Symbol.asyncDispose]();
   if(disposalError)throw disposalError;
   }
+});
+
+test('the companion answers its own boarding addresses from the moment it is constructed, before its create resolves',async()=>{
+ const f=await fixture();let ready=false;const opening=createLightningWallet(f.secret,f.providers).then(wallet=>{ready=true;return wallet;});
+ try{
+  await bounded(f.bootEntered.promise,'first look-ahead read',5_000);await new Promise(resolve=>setImmediate(resolve));
+  // The SDK watches these addresses from inside create, so a registration that waits for create is too late.
+  assert.deepEqual([ready,(await answeredHere()).size>0],[false,true]);
+ }finally{f.releaseBoot();const wallet=await opening;await wallet.dispose();f.indexer.retire();}
 });
 
 test('the default companion still waits for SDK HD look-ahead initialization',async()=>{

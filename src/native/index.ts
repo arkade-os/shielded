@@ -84,7 +84,8 @@ export function nativeWalletProviders(arkUrl:string,indexerUrl:string){
 function poolFor(purpose:'swap'|'discovery',check:()=>void){
  check();const b=connection(),identity=crypto.randomUUID(),routes=new Map<string,ReturnType<NativePolicy['explicit']>>();
  const Socket=class extends NativeWebSocket {constructor(url:string|URL,protocols?:string|string[]){check();const address=nativeUrl(String(url)),route=b.policy.explicit(address.href,purpose,identity+'|'+address.origin);routes.set(route.key,route);super(address.href,b,route,protocols);}};
- const pool=new SimplePool({enablePing:true,websocketImplementation:Socket} as ConstructorParameters<typeof SimplePool>[0]),destroy=pool.destroy.bind(pool);
+ // Opening a relay socket over Tor is a new circuit, which outlasts the library's 3 s; the caller's own wait still bounds the quote.
+ const pool=new SimplePool({enablePing:true,maxWaitForConnection:30_000,websocketImplementation:Socket} as ConstructorParameters<typeof SimplePool>[0]),destroy=pool.destroy.bind(pool);
  pool.destroy=()=>{destroy();pools.delete(pool);for(const route of routes.values())void b.release(route);routes.clear();};pools.add(pool);return pool;
 }
 export function nativeSwapConfig():Pick<SwapClientConfig,'fetchImpl'|'discovery'|'transportFor'> {

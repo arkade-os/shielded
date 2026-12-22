@@ -21,7 +21,7 @@ export function recentPoolStatus(status:RollupPoolStatus,origin:string,networkPr
  const read=statusReads.get(status);
  if(!read||read.origin!==origin||read.private!==networkPrivacy)return false;
  const age=Date.now()-read.at;
- return age>=0&&age<15_000;
+ return age>=0&&age<60_000;
 }
 export const HELD_NOTES='Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.';
 export const UNCHECKED_NOTES='Payments from the pool wait until it has checked this wallet\'s notes.';
@@ -63,7 +63,6 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   }
   if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'request',request:progressRequest,attempt:attempt+1});
   beforeRequest?.();
-  const statusAt=progressRequest==='status'?Date.now():undefined;
   let response:Response|undefined,json:any;
   // A batch page runs to ~0.5 MB, hence a minute; a POST gets no bound, since aborting it could resend a spend the pool is still admitting.
   const read=body===undefined?new AbortController():undefined,timer=read&&setTimeout(()=>read.abort(new Error(`The pool did not answer within ${READ_TIMEOUT_MS/1000} s.`)),READ_TIMEOUT_MS);
@@ -83,7 +82,8 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
     if(!privateMutation&&attempt<4)continue;
    }
    if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status),typeof metadata.code==='string'?{code:metadata.code}:{},typeof metadata.instance==='string'?{instance:metadata.instance}:{});
-   if(statusAt!==undefined&&json?.phase==='ready')statusReads.set(json,{origin,private:isPrivateFetch(fetcher),at:statusAt});
+   // From the answer, not the request: on a slow line a status would otherwise be old the moment it arrives.
+   if(progressRequest==='status'&&json?.phase==='ready')statusReads.set(json,{origin,private:isPrivateFetch(fetcher),at:Date.now()});
    return json as T;
   }
   // A sealed 502 (an oversize page or a dead pool) and a sealed unavailable (its three relay attempts spent, caught above) would only repeat, so each gets one try.

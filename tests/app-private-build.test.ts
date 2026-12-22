@@ -4,6 +4,8 @@ import {dirname,relative,resolve} from 'node:path';
 import {test} from 'node:test';
 import {parseAst} from 'vite';
 import {releaseLine} from '../app/src/rollup-client.ts';
+import {markPrivateFetch,privatePoolPage} from '../src/shielded/network-privacy.ts';
+import {poolApiOf} from '../src/shielded/pool.ts';
 
 const read=(path:string)=>readFileSync(path,'utf8');
 type Node={type:string;start:number;end:number;name?:string;[key:string]:unknown};
@@ -97,6 +99,14 @@ test('a private wallet has Lightning exactly when its server says it carries it,
  assert.match(wallet,/<ReceivePortal [^>]*unified=\{lightningOn\}/);
  assert.ok(wallet.includes('const pairing=PRIVATE&&!nativeHost&&!status.privateLightning?undefined:createLightningWallet('),'no companion, so no Lightning request, against a server without the routes');
  assert.ok(wallet.includes('...(nativeHost?{...nativeSwapConfig(),executorUrl:nativeSessionUrl(EXECUTOR_BASE)}:PRIVATE?privateSwapConfig(PRIVATE):{})'),'a private wallet\'s swaps never use the default socket transport');
+});
+
+test('the native host reads a whole epoch of the pool in one page',()=>{
+ assert.match(read('app/src/RollupWallet.tsx'),/\{networkPrivacy:true,fetcher:privateFetch,lnurlFetch,claimFetch,poolPage:100,/);
+ const fetcher=markPrivateFetch((async()=>new Response('{}')) as unknown as typeof fetch);
+ assert.equal(privatePoolPage(poolApiOf('',fetcher,100)),100,'a wallet configured that way asks for 100, rather than falling back to the default');
+ assert.equal(privatePoolPage(poolApiOf('',fetcher)),50,'and the default is still what the browser\'s sealed mode narrows from');
+ assert.match(read('src/rollup/http.ts'),/req\.query\.limit\?\?50\),100\)/,'and the pool serves a page that large');
 });
 
 test('in private mode the Lightning address details say what this site\'s server now sees, and how to recover older payouts',()=>{

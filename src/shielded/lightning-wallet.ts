@@ -9,6 +9,7 @@ import {depositFeeOf} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import {DUST} from './pool.ts';
 import {EXECUTOR_BASE} from './network-privacy.ts';
 import {bitcoinMinimum,forwardBitcoin,observeBitcoin,registerBitcoin,watchBitcoin,type BitcoinReceive} from './bitcoin-receive.ts';
+import {answerOwnBoarding,type OwnBoardingWallet} from '../native/providers.ts';
 import {PRIVATE_PAYOUT_WINDOW,cacheVtxoSync,isSealedFetch} from './network-privacy.ts';
 import type {LightningArtifact,LightningPayout,LightningRepository} from './lightning-repository.ts';
 import {feeRefused} from './lightning-spend.ts';
@@ -39,10 +40,17 @@ export interface PrivateLightningService extends SwapRailClient,Pick<SwapClient,
  [Symbol.asyncDispose]():Promise<void>;
 }
 export const lightningOwner=async(wallet:Pick<Wallet,'identity'>)=>hex.encode(await wallet.identity.xOnlyPublicKey());
+/** The SDK watches a wallet's boarding addresses from inside `create`, so a registration made after it returns arrives once the explorer has already been asked; the constructor is the first moment the instance can answer for itself. */
+class AnsweringWallet extends Wallet {
+ readonly stopAnswering=answerOwnBoarding(this as unknown as OwnBoardingWallet);
+}
 export async function createLightningWallet(secret:string,config:Omit<WalletConfig,'identity'|'walletMode'|'settlementConfig'|'storage'>):Promise<Wallet>{
  const identity=MnemonicIdentity.fromMnemonic(recoveryPhraseOf(secret),{isMainnet:false}),name=`shielded-lightning-${await lightningOwner({identity})}`;
- const wallet=await Wallet.create({...config,identity,walletMode:'hd',settlementConfig:false,
-  storage:{walletRepository:new IndexedDBWalletRepository(`${name}-wallet`),contractRepository:new IndexedDBContractRepository(`${name}-contracts`)}});
+ // The app hands out no address of the companion's own receive branch, so one index either side is all a payment can land on.
+ const wallet=await AnsweringWallet.create({...config,identity,walletMode:'hd',lookAheadWindow:1,settlementConfig:false,
+  storage:{walletRepository:new IndexedDBWalletRepository(`${name}-wallet`),contractRepository:new IndexedDBContractRepository(`${name}-contracts`)}}) as AnsweringWallet;
+ const off=wallet.stopAnswering,dispose=wallet.dispose.bind(wallet);
+ wallet.dispose=async()=>{off();await dispose();};
  const manager=wallet.getContractManager.bind(wallet);
  wallet.getContractManager=async()=>cacheVtxoSync(await manager());
  return wallet;
