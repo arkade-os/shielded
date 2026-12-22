@@ -368,6 +368,16 @@ test('publishing a receiver leaves maintenance and state-read errors intact',()=
  assert.doesNotMatch(showReceiver,/setLightning(?:StartError|Notice)\(/);
 });
 
+test('only a landed bind clears the one automatic restart, never a saved address shown at launch',()=>{
+ const wallet=walletPage(),showReceiver=wallet.split('\n').find(line=>line.includes('const showReceiver='))??'';
+ assert.doesNotMatch(showReceiver,/clearPrivateReceiveRestart|clearReceiveRestart/);
+ assert.match(wallet,/const clearReceiveRestart=\(\)=>\{const storage=receiveRecoveryStorage\(\);if\(storage\)clearPrivateReceiveRestart\(storage\);\};/);
+ assert.equal((wallet.match(/clearPrivateReceiveRestart\(/g)??[]).length,1,'only that helper reaches the stored guard');
+ assert.match(wallet,/const owned=await service\.claimName\(\{privately:true\}\);clearReceiveRestart\(\);showReceiver\(service,owned\);/,'a retry clears it once its bind has landed');
+ assert.match(wallet,/activationWatchdog\.stop\(\);clearReceiveRestart\(\);/,'a resolved activation clears it');
+ assert.equal((wallet.match(/if\(methodsFailure\(error\)&&receiveCurrent\(service\)\)\{\s*clearReceiveRestart\(\);/g)??[]).length,2,'a methods failure is reported only after the bind');
+});
+
 test('a private receive state read reports its own error and clears it on success',()=>{
  const wallet=walletPage();
  assert.match(wallet,/readPrivateReceiveNotice\(service,\(\)=>!stop&&receiveCurrent\(service\),setPrivateNotice,message=>setReceiveError\('state',message\)\)/);

@@ -20,7 +20,8 @@ export interface LnurlReceiveJournal {
 interface Destination extends LnurlPayout {index:number;claimPublicKey:string;params?:{pubKey:string;serverPubKey:string;csvTimelock:string}}
 // withdraw: a methods:[] bind is owed to the service and stays owed until a listing shows the method gone.
 // methodsPending: switched on, not live until a listing echoes the address. methodsRefused: the service did not keep it, so consent was dropped and whatever stays listed is withdrawn.
-interface ServerState {receivers:LnurlReceiver[];pending?:string;current?:string;boundAt?:number;refused?:true;migrated?:true;recovering?:true;methods?:true;methodsPending?:true;methodsRefused?:true;withdraw?:true}
+// recovering: the 400-address search is owed. A number is the next index to read; any truthy value means owed, so an older version reads it as owed work.
+interface ServerState {receivers:LnurlReceiver[];pending?:string;current?:string;boundAt?:number;refused?:true;migrated?:true;recovering?:true|number;methods?:true;methodsPending?:true;methodsRefused?:true;withdraw?:true}
 interface ReceiveState {v:1;next:number;payouts:Destination[];servers:Record<string,ServerState>}
 interface LegacyState {v:1;receivers:LnurlReceiver[];pending?:string;payouts:LnurlPayout[]}
 export const WATCH_STARTUP_GRACE_MS=5_000;
@@ -37,7 +38,7 @@ export interface LnurlReceiveConfig {
  sealed?:boolean;
 }
 // Each idle rotation leaves one unused index, so daily keeps a year of idle rotations inside RECOVERY_GAP.
-export const ROTATE_AFTER_MS=24*60*60_000,CHECK_EVERY_MS=10*60_000,RECOVERY_GAP=400;
+export const ROTATE_AFTER_MS=24*60*60_000,CHECK_EVERY_MS=10*60_000,RECOVERY_GAP=400,RECOVERY_BATCH=20;
 export const HD_REFUSED='This Lightning address is still in HD receive mode, and its service cannot switch it to a private static address until the service is updated. Earlier payouts stay watched; the wallet retries automatically.';
 export const METHODS_REFUSED='The service for this Lightning address did not keep the private receive address, so payers are not offered it. The wallet stops sending it until Shielded opens again.';
 export const METHODS_NOT_WITHDRAWN='The service for this Lightning address still lists the private receive address after it was withdrawn, so payers may still be offered it. The wallet keeps asking the service to remove it and retries automatically.';
@@ -95,19 +96,23 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
  const guardedFetch:FetchImpl=(input,init)=>(operationFetcher?.fetch??fallbackFetcher)(input,{...init,redirect:'error',credentials:'omit',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(30_000),...(init?.signal?[init.signal]:[])])});
  const client=createLnurlClient({baseUrl,fetchImpl:guardedFetch});
  let tokenOnce:Promise<string>|undefined,tail:Promise<unknown>=Promise.resolve(),timer:ReturnType<typeof setInterval>|undefined,timerBusy=false,disposed=false,healthRevision=0,offEvents:(()=>void)|undefined,closing:Promise<void>|undefined;
- let initialCheck:Promise<number|undefined>|undefined;
+ let initialCheck:Promise<number|undefined>|undefined,searching:Promise<void>|undefined,owed=false,wrote:true|number|undefined;
  const pendingWrites=new Set<Promise<unknown>>();
  const knownScripts=new Set<string>(),watchedScripts=new Set<string>();
  const pendingWatches=new Map<string,{promise:Promise<void>;background:boolean;scripts:string[]}>();
  const token=()=>tokenOnce??=deriveSessionTokenForIdentity(config.identity,domain);
  const dataWork=<T>(work:Promise<T>)=>{pendingWrites.add(work);void work.then(()=>pendingWrites.delete(work),()=>pendingWrites.delete(work));return untilStopped(work);};
- const serial=<T,>(fn:()=>Promise<T>):Promise<T>=>{initialCheck=undefined;const pending=tail.then(async()=>{
+ const queued=<T,>(fn:()=>Promise<T>):Promise<T>=>{const pending=tail.then(async()=>{
   if(disposed||abort.signal.aborted)throw new Error('Lightning address service is disposed');
+  return fn();
+ });tail=pending.catch(()=>{});return pending;};
+ // The journal passes of the recovery search take the same turn without a fetch scope of their own, and without standing in for the initial check.
+ const serial=<T,>(fn:()=>Promise<T>):Promise<T>=>{initialCheck=undefined;return queued(async()=>{
   const controller=new AbortController();
   if(config.fetchFor)operationFetcher={controller,fetch:config.fetchFor(AbortSignal.any([abort.signal,controller.signal]))};
   try{return await fn();}
   finally{controller.abort();if(operationFetcher?.controller===controller)operationFetcher=undefined;}
- });tail=pending.catch(()=>{});return pending;};
+ });};
  const migrate=async(state:ReceiveState)=>{
   const legacy=await dataWork(config.journal.getReceiveState<LegacyState>(config.owner,config.pool,`lnurl-hd-v1:${serverKey}`));
   if(!legacy)return;
@@ -228,21 +233,25 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
  /** Restores payout watches without letting a stalled wallet service hold receive. */
  const restoreWatches=async(state:ReceiveState)=>{if(state.payouts.some(row=>!watchedScripts.has(row.script)))await watchWithGrace(state.payouts);};
  const used=async(scripts:string[])=>new Set((await untilStopped(config.companion.indexerProvider.getVtxos({scripts}))).vtxos.map(coin=>coin.script));
+ const scriptsAt=(branch:ReturnType<typeof receiveBranch>,from:number,count:number)=>{
+  const {hd}=branch,serverPubKey=hex.decode(hd.serverPubKey),csvTimelock={type:hd.exitDelay.type,value:BigInt(hd.exitDelay.value)};
+  return Array.from({length:count},(_,i)=>hex.encode(new DefaultVtxo.Script({pubKey:branch.node.deriveChild(indexOf(from+i)).publicKey!.slice(1),serverPubKey,csvTimelock}).pkScript));
+ };
  // Highest index from `from` on that ever held a coin; stops after `gap` unused ones.
  const scan=async(branch:ReturnType<typeof receiveBranch>,from:number,gap:number)=>{
   let high=from-1;
-  const {hd}=branch,serverPubKey=hex.decode(hd.serverPubKey),csvTimelock={type:hd.exitDelay.type,value:BigInt(hd.exitDelay.value)};
   for(let start=from;start<high+1+gap;start+=SCAN_BATCH){
-   const scripts=Array.from({length:SCAN_BATCH},(_,i)=>hex.encode(new DefaultVtxo.Script({pubKey:branch.node.deriveChild(indexOf(start+i)).publicKey!.slice(1),serverPubKey,csvTimelock}).pkScript)),hits=await used(scripts);
+   const scripts=scriptsAt(branch,start,SCAN_BATCH),hits=await used(scripts);
    scripts.forEach((script,i)=>{if(hits.has(script))high=start+i;});
   }
   return high;
  };
  /** Adds recovered payout keys and starts their watches without blocking the address forever. */
- const adopt=async(state:ReceiveState,branch:ReturnType<typeof receiveBranch>,from:number,high:number)=>{
+ const adopt=async(state:ReceiveState,branch:ReturnType<typeof receiveBranch>,from:number,high:number,background=false)=>{
   const added:Destination[]=[];
   for(let index=from;index<=high;index++){const row=receiveDestination(branch,index);if(!state.payouts.some(p=>p.script===row.script)){state.payouts.push(row);added.push(row);}}
-  state.next=Math.max(state.next,high+1);await save(state);await watchWithGrace(added);
+  state.next=Math.max(state.next,high+1);await save(state);
+  if(background)void watchWithGrace(added).catch(()=>{});else await watchWithGrace(added);
  };
  /** Persists and watches a fresh payout without blocking the address forever. */
  const advance=async(state:ReceiveState,server:ServerState,branch?:ReturnType<typeof receiveBranch>)=>{
@@ -272,7 +281,7 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
    if(!server.refused){server.refused=true;await save(state);}
    throw new Error(HD_REFUSED,{cause:error});
   }
-  if(server.boundAt===undefined||server.refused||!sealed&&(server.migrated||server.recovering)){server.boundAt??=now();delete server.refused;if(!sealed){delete server.migrated;delete server.recovering;}await save(state);}
+  if(server.boundAt===undefined||server.refused||!sealed&&server.migrated){server.boundAt??=now();delete server.refused;if(!sealed)delete server.migrated;await save(state);}
   if(refusal){
    // A listing that cannot be read may still hold the method from an earlier bind, so the withdrawal is owed.
    await relist(state,server).catch(()=>{server.withdraw=true;});
@@ -280,11 +289,12 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
   }
  };
  const settle=async(state:ReceiveState,server:ServerState,beforeBind?:()=>void,branch?:Promise<ReturnType<typeof receiveBranch>>)=>{
+  owed=server.recovering!==undefined;
   if(!server.receivers.some(row=>row.status==='active'))return;
   await restoreWatches(state);
   // HD services hand out /2/7 children the journal never saw: catch up until the first static bind lands, then follow them while refused.
-  // Sealed, the 400-script recovery scan stays owed, kept by bind, until the wallet opens without private networking.
-  const deep=!sealed&&(server.migrated||server.recovering);
+  // A restored journal binds first and owes its 400-address search to the background loop, so nobody waits behind it.
+  const deep=!sealed&&server.migrated;
   if(server.refused||deep){
    const branch=await currentBranch(),high=await scan(branch,state.next,deep?RECOVERY_GAP:SCAN_BATCH);
    if(high>=state.next)await adopt(state,branch,state.next,high);
@@ -295,14 +305,84 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
   await bind(state,server);
   if(server.methods||server.withdraw)await confirm(state,server);
  };
- const check=()=>serial(async()=>{
+ const wait=(ms:number)=>new Promise<void>(resolve=>{
+  if(abort.signal.aborted)return resolve();
+  const done=()=>{clearTimeout(delay);abort.signal.removeEventListener('abort',done);resolve();};
+  const delay=setTimeout(done,ms);
+  abort.signal.addEventListener('abort',done,{once:true});
+ });
+ const startPosition=()=>queued(async()=>{
+  const state=await load(),server=state.servers[serverKey];
+  if(sealed||!server?.recovering)return {from:0,base:0};
+  wrote=server.recovering;
+  return {from:typeof server.recovering==='number'?Math.max(server.recovering,state.next):state.next,base:state.next};
+ });
+ /** Saves how far the search has read and adopts what this batch found. 0 abandons the search, -1 finishes it. */
+ const nextPosition=(branch:ReturnType<typeof receiveBranch>,from:number,high:number)=>queued(async()=>{
+  const state=await load(),server=state.servers[serverKey];
+  if(sealed||!server?.recovering)return 0;
+  // An operation that owes the search again replaces the position, so the loop starts over instead of writing past it.
+  const again=server.recovering===true&&wrote!==true,next=Math.max(state.next,high+1);
+  const position=again?next:Math.max(from+RECOVERY_BATCH,next),done=!again&&position>=next+RECOVERY_GAP;
+  // One save carries both, so nothing another writer saved meanwhile is written back over.
+  if(!done)wrote=server.recovering=position;
+  if(high>=state.next)await adopt(state,branch,state.next,high,true);
+  else if(!done)await save(state);
+  return done?-1:position;
+ });
+ // Until a bind of this journal's own address has landed, the service may still pay an address this wallet never watched.
+ const forget=async(state:ReceiveState,server:ServerState)=>{
+  const landed=server.boundAt!==undefined&&!server.refused;
+  if(!landed&&server.receivers.some(row=>row.status==='active'))return;
+  delete server.recovering;await save(state);
+ };
+ const finishSearch=()=>serial(async()=>{
+  const state=await load(),server=state.servers[serverKey];
+  if(sealed||!server?.recovering)return;
+  // Owed again between the last batch and here: the next check reads the window from the journal rather than this pass ending it.
+  if(server.recovering===true&&wrote!==true)return;
+  const current=state.payouts.find(row=>row.script===server.current);
+  // The search adopted above the address bound first, so the service is given one no device has used. Refused, the service hands out its own children and the bound address stays.
+  if(current&&current.index<state.next-1&&!server.refused)delete server.current;
+  // Dropping the stamp makes the bind below re-register, so its own outcome says whether the search may be forgotten.
+  delete server.boundAt;
+  await save(state);
+  try{await settle(state,server);}catch(error){await forget(state,server).catch(()=>{});throw error;}
+  await forget(state,server);
+ });
+ const pass=async(branch:ReturnType<typeof receiveBranch>,from:number)=>{
+  for(let failures=0;from>0;){
+   if(disposed||abort.signal.aborted)return 0;
+   try{
+    const scripts=scriptsAt(branch,from,RECOVERY_BATCH),hits=await used(scripts);
+    let high=-1;scripts.forEach((script,i)=>{if(hits.has(script))high=from+i;});
+    from=await nextPosition(branch,from,high);failures=0;
+   }catch{
+    if(disposed||abort.signal.aborted)return 0;
+    await wait(Math.min(30_000,500*2**failures++));
+   }
+  }
+  return from;
+ };
+ const search=async()=>{
+  const branch=await currentBranch(),{from,base}=await startPosition();
+  if(from<=0)return;
+  // A session reads the part an earlier one never reached first, then the part it passed: a coin may have landed there since.
+  if(await pass(branch,from)<0&&(from===base||await pass(branch,base)<0))await finishSearch();
+ };
+ const kick=()=>{
+  if(searching||!owed||sealed||disposed||abort.signal.aborted)return;
+  searching=search().catch(()=>{}).finally(()=>{searching=undefined;});
+ };
+ const started=<T,>(pending:Promise<T>)=>{void pending.then(kick,kick);return pending;};
+ const check=()=>started(serial(async()=>{
   const state=await load(),server=state.servers[serverKey];if(!server)return;
   await restoreWatches(state);
   const off=!server.methods&&!server.withdraw;
   await settle(state,server);
   // Off, the listing is still read so another device's registration shows here; the read sends no methods and no address.
   if(off&&server.receivers.some(row=>row.status==='active'))await relist(state,server);
- });
+ }));
  const sameReceiver=(a:LnurlReceiver,b:LnurlReceiver)=>a.handle===b.handle||!!a.sessionLnurl&&a.sessionLnurl===b.sessionLnurl;
  /** False when private receive is already live; otherwise switches it on, leaving the save and settle to the caller. */
  const turnOn=(server:ServerState)=>{
@@ -345,7 +425,7 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
    config.onStage?.('Unified address ready');
   return receiver;
  };
- const activation=<T,>(work:()=>Promise<T>)=>{const pending=serial(work);initialCheck=pending.then(()=>now(),()=>undefined);return pending;};
+ const activation=<T,>(work:()=>Promise<T>)=>{const pending=serial(work);initialCheck=pending.then(()=>now(),()=>undefined);return started(pending);};
  return {
   enabled:async()=>Boolean((await load()).servers[serverKey]),
   current:async()=>(await load()).servers[serverKey]?.receivers.find(row=>row.status==='active'),

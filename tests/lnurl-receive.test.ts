@@ -3,7 +3,7 @@ import {test,type TestContext} from 'node:test';
 import {setImmediate as flush} from 'node:timers/promises';
 import {MnemonicIdentity,SingleKey,type CreateContractParams,type Wallet} from '@arkade-os/sdk';
 import {bech32m,hex} from '@scure/base';
-import {CHECK_EVERY_MS,HD_REFUSED,METHODS_NOT_WITHDRAWN,METHODS_REFUSED,RECOVERY_GAP,ROTATE_AFTER_MS,SEALED_RECOVERY,createLnurlReceive,privateReceiveNotice,receiveBranch,receiveDestination,type LnurlPayout} from '../src/shielded/lnurl-receive.ts';
+import {CHECK_EVERY_MS,HD_REFUSED,METHODS_NOT_WITHDRAWN,METHODS_REFUSED,RECOVERY_BATCH,RECOVERY_GAP,ROTATE_AFTER_MS,SEALED_RECOVERY,createLnurlReceive,privateReceiveNotice,receiveBranch,receiveDestination,type LnurlPayout} from '../src/shielded/lnurl-receive.ts';
 import {deferred} from './fixtures/deferred.ts';
 
 const mnemonic='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -57,12 +57,17 @@ function setup({aliases=[] as typeof receiver[],exitDelay=2048n,namelessSupporte
   return json({error:'not found'},404);
  };
  const config={identity,companion,journal,owner:'owner',pool:'pool',baseUrl,fetch,now:()=>clock,shieldedAddress:()=>{reads++;return SHROL;},onPayouts:async(rows:LnurlPayout[])=>{registered.push(rows);}};
- const saved=()=>state.get(key('lnurl-receive','state-v1')) as {next:number;payouts:{script:string;index:number;id:string;claimPublicKey:string}[];servers:Record<string,{current?:string;boundAt?:number;refused?:true;recovering?:true;methods?:true;methodsPending?:true;methodsRefused?:true;withdraw?:true}>}|undefined;
+ const saved=()=>state.get(key('lnurl-receive','state-v1')) as {next:number;payouts:{script:string;index:number;id:string;claimPublicKey:string}[];servers:Record<string,{current?:string;boundAt?:number;refused?:true;recovering?:true|number;methods?:true;methodsPending?:true;methodsRefused?:true;withdraw?:true}>}|undefined;
  const bound=()=>requests.filter(isBind).map(r=>JSON.parse(String(r.init?.body)) as Bind);
  return {service:createLnurlReceive(config),config,state,requests,watched,registered,funded,listeners,saved,bound,aliases,key,infoReads:()=>infoReads,
   signed:()=>signed,scans:()=>scans,reads:()=>reads,keep:(value:boolean)=>{keeps=value;},relist:(handle:string,methods:unknown[])=>{kept.set(handle,methods);},forge:(change:(entry:Record<string,unknown>)=>void)=>{const stored=structuredClone(state.get(key('lnurl-receive','state-v1'))) as {servers:Record<string,Record<string,unknown>>};Object.values(stored.servers).forEach(change);state.set(key('lnurl-receive','state-v1'),stored);},tick:(ms:number)=>{clock+=ms;},saveFailure:(value:boolean)=>{saveFailure=value;},reply:(fn:typeof bindReply)=>{bindReply=fn;}};
 }
 const refusal=()=>json({error:'An HD receiver cannot be downgraded by a static registration',code:'invalid_rails'},400);
+const owed=(f:{saved:ReturnType<typeof setup>['saved']})=>Object.values(f.saved()?.servers??{}).some(server=>server.recovering!==undefined);
+const recovered=async(f:{saved:ReturnType<typeof setup>['saved']})=>{
+ for(let i=0;i<5000&&owed(f);i++)await new Promise(resolve=>setTimeout(resolve,1));
+ assert.equal(owed(f),false,'the recovery search finished');
+};
 
 test('no signing, network or watch before the alias is enabled, including the background loop',async()=>{
  const f=setup();assert.equal(await f.service.current(),undefined);assert.equal(await f.service.enabled(),false);
@@ -452,10 +457,12 @@ test('full coverage emits a fresh health revision after an older watch completes
  assert.deepEqual(ready,[2],'the late older completion advances health past the newer error');
 });
 
-test('a fresh journal recovers funded session payouts before binding a unified receiver',async()=>{
+test('a fresh journal binds a unified receiver first and recovers its funded session payouts afterwards',async()=>{
  const f=setup({aliases:[nameless]});f.funded.add(at(3).script);f.funded.add(at(70).script);
  await f.service.ensureUnified();
- assert.equal(f.bound()[0]!.arkadeAddress,at(71).address);
+ assert.equal(f.bound()[0]!.arkadeAddress,at(0).address);
+ await recovered(f);
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(71).address);
  assert.deepEqual(f.saved()!.payouts.map(row=>row.index),Array.from({length:72},(_,i)=>i));
  assert.ok(f.registered.flat().some(row=>row.script===at(70).script));
  assert.equal(f.requests.some(r=>r.init?.method==='POST'&&r.url.endsWith('/lnurl/address')),false);
@@ -467,15 +474,231 @@ test('a failed initial unified journal save prevents remote registration',async(
  assert.equal(f.requests.length,0);assert.equal(f.aliases.length,0);
 });
 
-test('a background check after restart finishes a failed fresh-journal recovery scan',async()=>{
+test('a background check after restart finishes an unfinished fresh-journal recovery search',async()=>{
  const f=setup({aliases:[nameless]}),indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer);let fail=true;
- f.funded.add(at(3).script);indexer.getVtxos=async(...args)=>{if(fail){fail=false;throw new Error('scan failed');}return read(...args);};
- await assert.rejects(f.service.ensureUnified(),/scan failed/);assert.equal(f.bound().length,0);
+ f.funded.add(at(3).script);indexer.getVtxos=async(...args)=>{if(fail)throw new Error('scan failed');return read(...args);};
+ await f.service.ensureUnified();assert.equal(f.bound()[0]!.arkadeAddress,at(0).address);
+ await f.service.dispose();
  assert.equal(Object.values(f.saved()!.servers)[0]!.recovering,true);
- const restart=createLnurlReceive(f.config);await restart.check();assert.equal(f.bound()[0]!.arkadeAddress,at(4).address);
+ fail=false;
+ const restart=createLnurlReceive(f.config);await restart.check();await recovered(f);
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(4).address);
  assert.ok(f.registered.flat().some(row=>row.script===at(3).script));
- assert.equal(Object.values(f.saved()!.servers)[0]!.recovering,undefined);
  const scans=f.scans();await restart.check();assert.equal(f.scans()-scans,1);
+ await restart.dispose();
+});
+
+test('a restored receiver binds before any search read, and the search then moves it above what it finds',async()=>{
+ const f=setup({aliases:[receiver]}),atBind:number[]=[];f.funded.add(at(2).script);
+ f.reply(()=>{atBind.push(f.scans());return json({ok:true});});
+ await f.service.claimName();
+ assert.deepEqual(atBind,[0]);
+ assert.equal(f.bound()[0]!.arkadeAddress,at(0).address);
+ await recovered(f);
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(3).address);
+ assert.ok(f.registered.flat().some(row=>row.script===at(2).script));
+});
+
+test('a check and a private-receive change finish while the recovery search is still reading',async()=>{
+ const f=setup({aliases:[receiver]}),indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer),held=deferred<void>();let batches=0;
+ indexer.getVtxos=async(request:{scripts:string[]})=>{if(request.scripts.length===RECOVERY_BATCH&&++batches===1)await held.promise;return read(request);};
+ await f.service.claimName();
+ for(let i=0;i<50&&!batches;i++)await flush();
+ assert.equal(batches,1);
+ await f.service.setPrivateReceive(true);
+ await f.service.check();
+ assert.equal(batches,1,'the first batch is still reading');
+ held.resolve();await recovered(f);
+});
+
+test('a recovery batch saves its position with the adoption and never holds the queue for the watch',async()=>{
+ const f=setup({aliases:[receiver]}),watch=deferred<void>(),fifth=deferred<void>(),writes:ReturnType<ReturnType<typeof setup>['saved']>[]=[];
+ const indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer);let batches=0,holding=false;
+ f.funded.add(at(2).script);
+ indexer.getVtxos=async(request:{scripts:string[]})=>{if(request.scripts.length===RECOVERY_BATCH&&++batches===5)await fifth.promise;return read(request);};
+ const journal={...f.config.journal,saveReceiveState:async(owner:string,pool:string,name:string,value:unknown)=>{if(name==='state-v1')writes.push(structuredClone(value) as never);return f.config.journal.saveReceiveState(owner,pool,name,value);}};
+ const service=createLnurlReceive({...f.config,journal,watchStartupGraceMs:30_000,onPayouts:async rows=>{if(rows.some(row=>row.script===at(2).script)){holding=true;await watch.promise;}await f.config.onPayouts(rows);}});
+ await service.claimName();
+ for(let i=0;i<200&&!holding;i++)await flush();
+ assert.equal(holding,true);
+ const change=service.setPrivateReceive(true);
+ assert.equal(await Promise.race([change.then(()=>'done'),new Promise(resolve=>setTimeout(()=>resolve('waiting'),250))]),'done');
+ const adoption=writes.find(write=>write!.payouts.some(row=>row.script===at(2).script))!;
+ assert.equal(Object.values(adoption.servers)[0]!.recovering,RECOVERY_BATCH+1,'one save carries the adoption and the position');
+ watch.resolve();fifth.resolve();await change;await recovered(f);
+ assert.ok(f.registered.flat().some(row=>row.script===at(2).script));
+ await service.dispose();
+});
+
+test('a second service resumes the recovery search at the saved position, before re-reading what it passed',async()=>{
+ const f=setup({aliases:[receiver]});await f.service.claimName();await f.service.dispose();
+ f.forge(entry=>Object.assign(entry,{recovering:300}));
+ const indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer),seen:string[]=[];
+ indexer.getVtxos=async(request:{scripts:string[]})=>{seen.push(...request.scripts);return read(request);};
+ const restart=createLnurlReceive(f.config);await restart.check();await recovered(f);
+ assert.equal(seen.includes(at(300).script),true);
+ assert.ok(seen.indexOf(at(300).script)<seen.indexOf(at(299).script),'the unread tail comes before the re-read');
+ await restart.dispose();
+});
+
+test('a coin that lands between two sessions on an address the first one passed is still watched',async()=>{
+ const f=setup({aliases:[receiver]});await f.service.claimName();await f.service.dispose();
+ f.forge(entry=>Object.assign(entry,{recovering:300}));
+ f.funded.add(at(15).script);
+ const restart=createLnurlReceive(f.config);await restart.check();await recovered(f);
+ assert.ok(f.registered.flat().some(row=>row.script===at(15).script));
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(16).address);
+ await restart.dispose();
+});
+
+test('adopting another owned receiver owes the whole search again, not the position it had reached',async()=>{
+ const f=setup({aliases:[nameless]}),held=deferred<void>(),indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer);let batches=0;
+ indexer.getVtxos=async(request:{scripts:string[]})=>{if(request.scripts.length===RECOVERY_BATCH&&++batches===3)await held.promise;return read(request);};
+ await f.service.ensureUnified();
+ for(let i=0;i<50&&batches<3;i++)await flush();
+ assert.equal(Object.values(f.saved()!.servers)[0]!.recovering,2*RECOVERY_BATCH+1);
+ f.aliases.push(receiver);await f.service.claimName();
+ assert.equal(Object.values(f.saved()!.servers)[0]!.recovering,true);
+ f.funded.add(at(10).script);held.resolve();await recovered(f);
+ assert.ok(f.registered.flat().some(row=>row.script===at(10).script),'the search reads again from the journal, below the position it had');
+ await f.service.dispose();
+});
+
+test('a position replaced just before the final pass leaves the search owed',async()=>{
+ const f=setup({aliases:[receiver]}),last=RECOVERY_GAP-RECOVERY_BATCH+1;let seen=0;
+ const position=()=>Object.values(f.saved()?.servers??{})[0]?.recovering;
+ const journal={...f.config.journal,getReceiveState:async<T,>(owner:string,pool:string,name:string)=>{
+  if(name==='state-v1'&&position()===last&&++seen===2)f.forge(entry=>Object.assign(entry,{recovering:true}));
+  return f.config.journal.getReceiveState<T>(owner,pool,name);
+ }};
+ const service=createLnurlReceive({...f.config,journal});
+ await service.claimName();
+ for(let i=0;i<5000&&seen<2;i++)await new Promise(resolve=>setTimeout(resolve,1));
+ assert.equal(seen,2);
+ f.funded.add(at(5).script);
+ await service.check();await recovered(f);
+ assert.ok(f.registered.flat().some(row=>row.script===at(5).script),'the replaced position is read again before the flag is cleared');
+ await service.dispose();
+});
+
+test('the journal still owes the search while the final bind is in flight',async()=>{
+ const f=setup({aliases:[receiver]}),held=deferred<void>();let binds=0,waiting=false;
+ f.reply(async()=>{if(++binds===2){waiting=true;await held.promise;}return json({ok:true});});
+ await f.service.claimName();
+ for(let i=0;i<5000&&!waiting;i++)await new Promise(resolve=>setTimeout(resolve,1));
+ assert.equal(waiting,true);
+ assert.ok(Object.values(f.saved()!.servers)[0]!.recovering,'an app closed here still owes the search');
+ held.resolve();await recovered(f);
+});
+
+test('a part-finished search leaves a journal that a version testing only the flag still resumes',async()=>{
+ const f=setup({aliases:[receiver]}),indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer),held=deferred<void>();let batches=0;
+ f.funded.add(at(2).script);
+ indexer.getVtxos=async(request:{scripts:string[]})=>{if(request.scripts.length===RECOVERY_BATCH&&++batches===3)await held.promise;return read(request);};
+ await f.service.claimName();
+ for(let i=0;i<50&&batches<3;i++)await flush();
+ assert.equal(batches,3);
+ const server=Object.values(f.saved()!.servers)[0]!,state=f.saved()!;
+ assert.ok(server.recovering,'any saved position is owed work');
+ assert.equal(server.recovering,2*RECOVERY_BATCH+1);
+ assert.deepEqual(state.payouts.map(row=>row.index),Array.from({length:state.next},(_,i)=>i));
+ await f.service.dispose();held.resolve();
+});
+
+test('payouts the search saved before a failed watch are watched again before it ends',async()=>{
+ const f=setup({aliases:[receiver]});f.funded.add(at(3).script);let fail=true;
+ const service=createLnurlReceive({...f.config,onPayouts:async rows=>{if(fail&&rows.some(row=>row.script===at(3).script)){fail=false;throw new Error('watch failed');}await f.config.onPayouts(rows);}});
+ await service.claimName();await recovered(f);
+ assert.ok(f.registered.flat().some(row=>row.script===at(3).script));
+ assert.deepEqual(f.saved()!.payouts.map(row=>row.index),[0,1,2,3,4]);
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(4).address);
+});
+
+test('a recovery read that fails twice is retried, and the search still finishes in the same session',async()=>{
+ const f=setup({aliases:[receiver]}),indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer);let failures=0;
+ f.funded.add(at(2).script);
+ indexer.getVtxos=async(request:{scripts:string[]})=>{if(request.scripts.length===RECOVERY_BATCH&&failures<2){failures++;throw new Error('indexer down');}return read(request);};
+ await f.service.claimName();await recovered(f);
+ assert.equal(failures,2);
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(3).address);
+});
+
+test('disposing during the recovery search resolves, and nothing is written afterwards',async()=>{
+ const f=setup({aliases:[receiver]}),indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer),held=deferred<void>();let batches=0;
+ indexer.getVtxos=async(request:{scripts:string[]})=>{if(request.scripts.length===RECOVERY_BATCH&&++batches===1)await held.promise;return read(request);};
+ await f.service.claimName();
+ for(let i=0;i<50&&!batches;i++)await flush();
+ await f.service.dispose();
+ const written=JSON.stringify(f.state.get(f.key('lnurl-receive','state-v1')));
+ held.resolve();
+ for(let i=0;i<50;i++)await flush();
+ assert.equal(JSON.stringify(f.state.get(f.key('lnurl-receive','state-v1'))),written);
+ assert.equal(batches,1);
+});
+
+const searched=async(batches:()=>number,count:number)=>{
+ for(let i=0;i<5000&&batches()<count;i++)await new Promise(resolve=>setTimeout(resolve,1));
+ for(let i=0;i<50;i++)await flush();
+ assert.equal(batches(),count,'the recovery search read every batch of its window');
+};
+const batchCounter=(f:{config:{companion:{indexerProvider:{getVtxos:(request:{scripts:string[]})=>Promise<unknown>}}}})=>{
+ const indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer);let batches=0;
+ indexer.getVtxos=async(request:{scripts:string[]})=>{if(request.scripts.length===RECOVERY_BATCH)batches++;return read(request);};
+ return ()=>batches;
+};
+
+test('a recovery search whose bind never lands stays owed, and a later check watches an address it passed',async()=>{
+ const f=setup({aliases:[receiver]}),batches=batchCounter(f);
+ f.reply(()=>json({error:'service down'},503));
+ await assert.rejects(f.service.claimName());
+ await searched(batches,RECOVERY_GAP/RECOVERY_BATCH);
+ assert.ok(Object.values(f.saved()!.servers)[0]!.recovering,'the search stays owed until a bind of this wallet lands');
+ f.funded.add(at(15).script);f.reply(()=>json({ok:true}));
+ await f.service.check();await recovered(f);
+ assert.ok(f.registered.flat().some(row=>row.script===at(15).script));
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(16).address);
+});
+
+test('the recovery window is counted from the last used address, not from where the search began',async()=>{
+ const f=setup({aliases:[receiver]});f.funded.add(at(110).script);f.funded.add(at(410).script);
+ await f.service.claimName();await recovered(f);
+ assert.ok(f.registered.flat().some(row=>row.script===at(410).script));
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(411).address);
+});
+
+test('a search owed by an activation that failed on its method still runs',async()=>{
+ const f=setup({aliases:[receiver]});f.funded.add(at(2).script);
+ f.reply(body=>body.methods?json({error:'no rails here'},400):json({ok:true}));
+ await assert.rejects(f.service.claimName({privately:true}),{message:METHODS_REFUSED});
+ await recovered(f);
+ assert.ok(f.registered.flat().some(row=>row.script===at(2).script));
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(3).address);
+});
+
+test('only one recovery search reads at a time, however many checks finish',async()=>{
+ const f=setup({aliases:[receiver]}),held=deferred<void>(),indexer=f.config.companion.indexerProvider,read=indexer.getVtxos.bind(indexer);let batches=0;
+ indexer.getVtxos=async(request:{scripts:string[]})=>{if(request.scripts.length===RECOVERY_BATCH&&++batches===1)await held.promise;return read(request);};
+ await f.service.claimName();
+ for(let i=0;i<50&&!batches;i++)await flush();
+ await f.service.check();await f.service.check();await f.service.check();
+ held.resolve();await recovered(f);
+ assert.equal(batches,RECOVERY_GAP/RECOVERY_BATCH,'the window is read once');
+});
+
+test('a refused static bind keeps the restored search owed, so a later HD child is still found',async()=>{
+ const f=setup({aliases:[receiver]}),batches=batchCounter(f);
+ f.reply(refusal);
+ await assert.rejects(f.service.claimName(),{message:HD_REFUSED});
+ await searched(batches,RECOVERY_GAP/RECOVERY_BATCH);
+ assert.ok(Object.values(f.saved()!.servers)[0]!.recovering);
+ f.funded.add(at(121).script);
+ await assert.rejects(f.service.check(),{message:HD_REFUSED});
+ for(let i=0;i<5000&&!f.saved()!.payouts.some(row=>row.index===121);i++)await new Promise(resolve=>setTimeout(resolve,1));
+ assert.ok(f.registered.flat().some(row=>row.script===at(121).script));
+ assert.deepEqual(f.saved()!.payouts.map(row=>row.index),Array.from({length:122},(_,i)=>i));
+ assert.equal(f.saved()!.next,122);
+ assert.equal(Object.values(f.saved()!.servers)[0]!.current,at(0).script,'a refused bind keeps the address it has');
+ await f.service.dispose();
 });
 
 test('a service that names a nameless registration keeps that name and binds it',async()=>{
@@ -531,13 +754,13 @@ for(const rotate of [false,true])test(`a failed ${rotate?'rotated':'first'} payo
  assert.equal(f.bound().length,before+1);assert.equal(f.bound().at(-1)!.arkadeAddress,at(index).address);
 });
 
-test('recovered payouts are watched again after adoption fails before the unified bind',async()=>{
+test('recovered payouts are watched again after their first watch fails, and the address moves above them',async()=>{
  const f=setup({aliases:[nameless]});f.funded.add(at(3).script);let fail=true;
  const service=createLnurlReceive({...f.config,onPayouts:async rows=>{if(fail)throw new Error('watch failed');await f.config.onPayouts(rows);}});
  await assert.rejects(service.ensureUnified(),/watch failed/);assert.equal(f.bound().length,0);
- assert.equal(f.saved()!.next,4);fail=false;await service.ensureUnified();
+ assert.equal(f.saved()!.next,1);fail=false;await service.ensureUnified();await recovered(f);
  assert.deepEqual([...new Set(f.registered.flat().map(row=>row.script))].sort(),Array.from({length:5},(_,i)=>at(i).script).sort());
- assert.equal(f.bound()[0]!.arkadeAddress,at(4).address);
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(4).address);
 });
 
 for(const recreate of [false,true])test(`a persisted payout with failed SDK hydration is reattached before binding${recreate?' after service recreation':''}`,async()=>{
@@ -604,7 +827,8 @@ test('an already tracked named receiver keeps its existing LNURL without a namel
 test('a name this identity owns from another device is adopted with its funded payouts',async()=>{
  const f=setup({aliases:[receiver]});f.funded.add(at(2).script);
  assert.equal((await f.service.claimName()).lightningAddress,receiver.lightningAddress);
- assert.equal(f.bound()[0]!.arkadeAddress,at(3).address);
+ await recovered(f);
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(3).address);
  assert.ok(f.registered.flat().some(row=>row.script===at(2).script));
  assert.equal(f.requests.some(r=>r.init?.method==='PATCH'||r.init?.method==='POST'&&r.url.endsWith('/lnurl/address')),false);
 });
@@ -636,11 +860,12 @@ test('opening privately cancels an owed withdrawal instead of failing on it',asy
  assert.equal((await f.service.privateReceiveState()).on,true);
 });
 
-test('adopting another owned receiver scans for the payouts its other device bound',async()=>{
+test('adopting another owned receiver searches for the payouts its other device bound',async()=>{
  const f=setup();await f.service.ensureUnified();f.aliases.push(receiver);f.funded.add(at(5).script);
- await f.service.claimName();
+ await f.service.claimName();await recovered(f);
  assert.ok(f.registered.flat().some(row=>row.script===at(5).script));
- assert.equal(f.saved()!.next,6);
+ assert.equal(f.bound().at(-1)!.arkadeAddress,at(6).address);
+ assert.equal(f.saved()!.next,7);
 });
 
 test('a method still listed after its withdrawal is reported ahead of a refusal',()=>{
@@ -656,12 +881,14 @@ test('naming adopts an owned name even while this device tracks a nameless recei
  assert.equal((await f.service.claimName()).handle,receiver.handle);
  assert.equal(f.requests.some(r=>r.init?.method==='PATCH'),false);
  assert.deepEqual(f.requests.filter(isBind).slice(-2).map(r=>r.url.split('/').at(-2)),[receiver.handle,nameless.handle]);
+ await f.service.dispose();
 });
 
 test('an owned name wins over a nameless receiver of the same identity',async()=>{
  const f=setup({aliases:[nameless,receiver]});
  assert.equal((await f.service.claimName()).handle,receiver.handle);
  assert.equal(f.requests.some(r=>r.init?.method==='PATCH'),false);
+ await f.service.dispose();
 });
 
 test('claim binds the first locally derived /2/7 child with its compressed claim key',async()=>{
@@ -795,12 +1022,15 @@ test('sealed, an explicit recovery is refused before any request, with how to re
 });
 
 test('sealed, adopting an owned address binds without the 400-script scan, which stays owed to the next unsealed open',async()=>{
- const f=setup({aliases:[receiver]});
- await createLnurlReceive({...f.config,sealed:true}).claimName({privately:true});
+ const f=setup({aliases:[receiver]}),service=createLnurlReceive({...f.config,sealed:true});
+ await service.claimName({privately:true});
+ for(let i=0;i<20;i++)await flush();
  assert.equal(f.bound().length,1);assert.ok(f.scans()<=1,`${f.scans()} indexer reads`);
+ await service.dispose();
  assert.equal(Object.values(f.saved()!.servers)[0]!.recovering,true);
- await createLnurlReceive(f.config).check();
- assert.ok(f.scans()>=RECOVERY_GAP/50,`${f.scans()} indexer reads`);assert.equal(Object.values(f.saved()!.servers)[0]!.recovering,undefined);
+ const open=createLnurlReceive(f.config);await open.check();await recovered(f);
+ assert.ok(f.scans()>=RECOVERY_GAP/RECOVERY_BATCH,`${f.scans()} indexer reads`);
+ await open.dispose();
 });
 
 test('claim does not take over an alias another wallet already owns',async()=>{
