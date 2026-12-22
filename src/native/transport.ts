@@ -14,6 +14,18 @@ export const decode64=(value:string)=>Uint8Array.from(atob(value),c=>c.charCodeA
 const cancelled=()=>new DOMException('Native request was cancelled','AbortError');
 const admissionLimited=(body:string)=>{try{return JSON.parse(body)?.code==='admission-rate-limit';}catch{return false;}};
 const SESSION_PATH='/.shielded-native-session/';
+export const NATIVE_ONLINE_HOLD_MS=20_000;
+export const NATIVE_WAKE_GAP_MS=10_000;
+// No desktop system tells the app that it slept, so a one second timer that lost ten seconds is
+// the signal. A hidden renderer throttles its own timer, so only a visible page may report one.
+export type NativeWakeCause='online'|'timer';
+export function watchNativeWake(wake:(cause:NativeWakeCause)=>void,visible:()=>boolean,win:EventTarget=globalThis):()=>void {
+ let last=Date.now();
+ const timer=setInterval(()=>{const at=Date.now(),gap=at-last;last=at;if(gap>=NATIVE_WAKE_GAP_MS&&visible())wake('timer');},1_000);
+ const online=()=>{last=Date.now();wake('online');};
+ win.addEventListener('online',online);
+ return()=>{clearInterval(timer);win.removeEventListener('online',online);};
+}
 
 function abortable<T>(pending:Promise<T>,signal:AbortSignal):Promise<T>{
  return new Promise((resolve,reject)=>{
@@ -93,14 +105,14 @@ export class NativeBridge {
   this.pollAccepted=poll;
   return this.acceptStatus(status);
  }
- async start(mode:NativeMode='tor'){
+ async start(mode:NativeMode='tor',fresh=false){
   if(mode!=='tor'&&mode!=='direct')throw new Error('Invalid native network mode');
   if(this.pausePending)return this.current;
   const revision=++this.statusRevision;this.pauseIntent=false;
   if(mode!==(this.current.mode??'tor'))this.acceptStatus({...this.current,phase:'paused'});
   this.requestedMode=mode;
   try{
-   const status:NativeStatus=await this.backend.invoke('native_start',{mode});
+   const status:NativeStatus=await this.backend.invoke('native_start',fresh?{mode,fresh:true}:{mode});
    if(revision!==this.statusRevision||this.pausePending||this.pauseIntent)return this.current;
    if((status.mode??'tor')!==mode){this.acceptStatus({...this.current,phase:'paused'});throw new Error('Native start returned a different network mode');}
    if(status.generation===this.current.generation&&mode!==(this.current.mode??'tor'))throw new Error('Changing native network mode requires a new generation');
@@ -151,8 +163,20 @@ export class NativeBridge {
   const route=explicit??this.policy.classify(url,method,bodyText);
   // Ahead of the scope lease, so a cooling-off period holds no native circuit open.
   if(!route.probe)await awaitRateLimit(url,signal);
+  await this.awaitOnline(signal);
+  if(signal?.aborted)throw signal.reason??cancelled();
   const lease=await this.scope(route,generation,signal);
   try{this.check(generation);return {request:{generation,requestId,scope:lease.scope.id,url,method,headers,...(body?.length?{bodyBase64:encode64(body)}:{})},release:lease.release};}catch(error){lease.release();throw error;}
+ }
+ // Requests that wait through an outage are what marks every one of Arti's guards as down. Some
+ // systems report "offline" wrongly, so this holds for a bounded time and never for ever.
+ private awaitOnline(signal?:AbortSignal){
+  if(globalThis.navigator?.onLine!==false||signal?.aborted)return;
+  return new Promise<void>(resolve=>{
+   const done=()=>{clearTimeout(timer);globalThis.removeEventListener('online',done);signal?.removeEventListener('abort',done);resolve();};
+   const timer=setTimeout(done,NATIVE_ONLINE_HOLD_MS);
+   globalThis.addEventListener('online',done);signal?.addEventListener('abort',done);
+  });
  }
  private cancel(generation:number,id:string){void this.backend.invoke('native_cancel',{generation,id}).catch(()=>{});}
  async release(route:NativeRoute){const entry=this.scopes.get(route.key);if(!entry)return;entry.dispose=true;if(!entry.users)this.closeScope(route.key,entry);}

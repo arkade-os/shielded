@@ -1,6 +1,9 @@
 use super::{
     NativeHandle, NativeMode, NativeRequest, NativeResponse, NativeStatus, NativeStreamEvent,
-    policy::CheckedRequest, wire::HttpConnection,
+    diagnostics::Diagnostics,
+    policy::CheckedRequest,
+    sockets::{self, Sockets},
+    wire::HttpConnection,
 };
 use arti_client::{BootstrapBehavior, DormantMode, TorClient, config::TorClientConfigBuilder};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,7 +14,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, Weak},
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tauri::ipc::Channel;
 use tokio::{
@@ -19,9 +22,7 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
 };
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
-use tor_rtcompat::PreferredRuntime;
-
-pub(super) type Client = Arc<TorClient<PreferredRuntime>>;
+pub(super) type Client = Arc<TorClient<sockets::SocketRuntime>>;
 
 /// Keeps Arti's error kind on a failed stream, so a report from a device says which part of Tor failed.
 fn tor_failure(message: String, kind: Option<arti_client::ErrorKind>) -> String {
@@ -30,6 +31,73 @@ fn tor_failure(message: String, kind: Option<arti_client::ErrorKind>) -> String 
         _ => message,
     }
 }
+/// What Arti is told a circuit may take, in place of the time it learns and saves. A learned time
+/// from a faster network rejects every relay on a slower one, for good and across restarts.
+const CIRCUIT_TIMEOUT_MS: i32 = 5_000;
+/// For the client after one that was asked for a circuit and never opened one: a network whose
+/// three hops need longer than the fixed limit has no other way back.
+const WIDE_CIRCUIT_TIMEOUT_MS: i32 = 15_000;
+
+/// Background work the log names. Everything that only a person's action causes, and every purpose
+/// nobody has placed yet, is the one word `wallet`.
+const LOGGED_PURPOSES: &[&str] = &[
+    "public",
+    "pool-sync",
+    "indexer",
+    "esplora",
+    "release",
+    "update",
+];
+
+/// The log may name a scope only by a word the host already knows, never by what the page sent.
+fn purpose_name(purpose: &str) -> &'static str {
+    LOGGED_PURPOSES
+        .iter()
+        .find(|known| **known == purpose)
+        .copied()
+        .unwrap_or("wallet")
+}
+
+fn circuit_timeout_ms(opened: Option<bool>) -> i32 {
+    if opened == Some(false) {
+        WIDE_CIRCUIT_TIMEOUT_MS
+    } else {
+        CIRCUIT_TIMEOUT_MS
+    }
+}
+
+/// Arti's own reason after the sentence that is there today. Only its error kind and the kind and
+/// message of the blockage, none of which carries a relay address.
+fn bootstrap_failure(
+    message: &str,
+    kind: Option<arti_client::ErrorKind>,
+    status: &arti_client::status::BootstrapStatus,
+) -> String {
+    let mut text = message.to_owned();
+    if let Some(kind) = kind {
+        text.push_str(&format!(" Arti: {kind}."));
+    }
+    if let Some(blockage) = status.blocked() {
+        text.push_str(&format!(" {}: {}.", blockage.kind(), blockage.message()));
+    }
+    text
+}
+
+/// The same blockage as one of the log's own words, since its entries never hold Arti's prose.
+fn blockage_name(status: &arti_client::status::BootstrapStatus) -> &'static str {
+    use arti_client::status::BlockageKind;
+    match status.blocked().map(|blockage| blockage.kind()) {
+        None => "clear",
+        Some(BlockageKind::Disabled) => "disabled",
+        Some(BlockageKind::Offline) => "offline",
+        Some(BlockageKind::Filtering) => "filtered",
+        Some(BlockageKind::CantReachTor) => "unreachable",
+        Some(BlockageKind::ClockSkewed) => "clock",
+        Some(BlockageKind::CantBootstrap) => "directory",
+        Some(_) => "other",
+    }
+}
+
 const MAX_SCOPES: usize = 1024;
 const MAX_OPERATIONS: usize = 64;
 const MAX_IDLE_HTTP: usize = 16;
@@ -37,6 +105,8 @@ const HTTP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_ROTATE_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_CANCELLED: usize = 4096;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Away for longer than this and the sockets under Arti are dead on most systems.
+const AWAY_CUT: Duration = Duration::from_secs(10);
 const WARM_PAUSE: Duration = Duration::from_secs(30);
 const DIRECTORY_INITIAL_DELAY: Duration = Duration::from_secs(1);
 const DIRECTORY_RETRY_ATTEMPTS: u32 = 8;
@@ -74,6 +144,10 @@ pub(super) struct Session {
     pub mode: NativeMode,
     pub error: Option<String>,
     pub client: Option<Client>,
+    /// Whether the current client was asked for a circuit, and whether one opened.
+    circuit_opened: Option<bool>,
+    /// When the app last went away, on the clock that keeps running while a device sleeps.
+    left: Option<SystemTime>,
     pub bootstrap_cancel: Option<CancellationToken>,
     startup: Option<Arc<Startup>>,
     pub scopes: HashMap<String, Scope>,
@@ -352,12 +426,16 @@ pub(super) struct Inner {
     pub mode_file: Option<PathBuf>,
     pub session: Mutex<Session>,
     pub tls: Arc<rustls::ClientConfig>,
+    pub sockets: Arc<Sockets>,
+    pub log: Arc<Diagnostics>,
 }
 
 pub(super) struct Lease {
     pub inner: Weak<Inner>,
     pub id: String,
     pub scope: String,
+    /// The scope's purpose as one of the host's own words, for the log.
+    purpose: &'static str,
     pub generation: u64,
     context: ConnectionContext,
     /// The client a connect retry actually reached the host through, when it is no longer
@@ -381,10 +459,13 @@ impl Inner {
         .with_root_certificates(roots)
         .with_no_client_auth();
         tls.resumption = rustls::client::Resumption::disabled();
+        let log = Diagnostics::new(Some(data_dir.join("diagnostics.log")));
         Self {
             data_dir,
             mode_file: None,
             tls: Arc::new(tls),
+            sockets: Sockets::new(),
+            log,
             session: Mutex::new(Session {
                 phase: "locked",
                 native_foreground: true,
@@ -395,6 +476,8 @@ impl Inner {
                 mode: NativeMode::Tor,
                 error: None,
                 client: None,
+                circuit_opened: None,
+                left: None,
                 bootstrap_cancel: None,
                 startup: None,
                 scopes: HashMap::new(),
@@ -465,21 +548,27 @@ impl Inner {
     pub fn pause(&self) -> Result<NativeStatus, String> {
         let mut session = self.lock()?;
         session.invalidate()?;
+        session.left = Some(SystemTime::now());
         session.phase = "paused";
         session.js_active = false;
         session.error = None;
         if let Some(client) = &session.client {
             client.set_dormant(DormantMode::Soft);
         }
+        self.log.phase("paused", "pause");
+        self.log.keep();
         Ok(session.status())
     }
 
     pub fn suspend(self: &Arc<Self>, native: bool) -> Result<NativeStatus, String> {
         let mut session = self.lock()?;
+        session.left = Some(SystemTime::now());
         if native {
             session.native_foreground = false;
+            self.log.foreground(false);
             // An app switch keeps the ready owner; revocation goes through pause() or suspend(false).
             if session.phase == "ready" {
+                self.log.keep();
                 return Ok(session.status());
             }
         }
@@ -500,6 +589,7 @@ impl Inner {
             None
         };
         session.invalidate()?;
+        session.left = Some(SystemTime::now());
         session.phase = "paused";
         session.js_active = false;
         session.error = None;
@@ -512,6 +602,8 @@ impl Inner {
         }
         let status = session.status();
         drop(session);
+        self.log.phase("paused", "suspend");
+        self.log.keep();
         if let Some(warm) = warm.filter(|_| fresh) {
             let weak = Arc::downgrade(self);
             let (id, deadline) = (warm.id, warm.deadline);
@@ -548,17 +640,65 @@ impl Inner {
     }
 
     pub fn resumed(&self) -> Result<NativeStatus, String> {
+        let away = {
+            let mut session = self.lock()?;
+            session.native_foreground = true;
+            session
+                .left
+                .take()
+                .map(|left| SystemTime::now().duration_since(left).unwrap_or_default())
+        };
+        self.log.foreground(true);
+        let cut = away.is_some_and(|away| away > AWAY_CUT);
+        if let Some(away) = away {
+            self.log.away(away, if cut { "cut" } else { "kept" });
+        }
+        if cut {
+            return self.wake("resume");
+        }
+        self.status()
+    }
+
+    /// Ends every socket Arti holds, and the connections kept for reuse on them. No generation
+    /// moves, so the wallet stays open; direct mode holds no Arti socket to end.
+    pub fn wake(&self, cause: &'static str) -> Result<NativeStatus, String> {
         let mut session = self.lock()?;
-        session.native_foreground = true;
+        if session.mode == NativeMode::Tor && session.client.is_some() {
+            self.sockets.cut();
+            let mut idle = 0;
+            for scope in session.scopes.values_mut() {
+                if matches!(scope.context, ConnectionContext::Tor(_)) {
+                    idle += i64::from(scope.http.take().is_some());
+                }
+            }
+            self.log.cut(cause, idle);
+        }
         Ok(session.status())
     }
 
-    pub async fn start(self: &Arc<Self>, mode: NativeMode) -> Result<NativeStatus, String> {
-        self.start_with_drain_timeout(mode, DRAIN_TIMEOUT).await
+    pub fn diagnostics(&self) -> Result<String, String> {
+        let (phase, mode, generation) = {
+            let session = self.lock()?;
+            (session.phase, session.mode, session.generation)
+        };
+        Ok(self.log.report(phase, mode.name(), generation))
+    }
+
+    pub fn forget_diagnostics(&self) -> Result<(), String> {
+        self.log.clear()
+    }
+
+    pub async fn start(
+        self: &Arc<Self>,
+        mode: NativeMode,
+        fresh: bool,
+    ) -> Result<NativeStatus, String> {
+        self.start_with_drain_timeout(mode, DRAIN_TIMEOUT, fresh)
+            .await
     }
 
     pub fn prewarm(self: &Arc<Self>) -> Result<NativeStatus, String> {
-        match self.prepare_start(self.launch_mode(), DRAIN_TIMEOUT, true)? {
+        match self.prepare_start(self.launch_mode(), DRAIN_TIMEOUT, true, false)? {
             PreparedStart::Ready(status) => Ok(status),
             PreparedStart::Pending { work, .. } => {
                 if let Some(work) = work {
@@ -573,8 +713,9 @@ impl Inner {
         self: &Arc<Self>,
         mode: NativeMode,
         drain_timeout: Duration,
+        fresh: bool,
     ) -> Result<NativeStatus, String> {
-        match self.prepare_start(mode, drain_timeout, false)? {
+        match self.prepare_start(mode, drain_timeout, false, fresh)? {
             PreparedStart::Ready(status) => Ok(status),
             PreparedStart::Pending { waiter, work } => {
                 if let Some(work) = work {
@@ -590,6 +731,7 @@ impl Inner {
         mode: NativeMode,
         drain_timeout: Duration,
         initial_only: bool,
+        fresh: bool,
     ) -> Result<PreparedStart, String> {
         let mut session = self.lock()?;
         if !session.native_foreground {
@@ -602,7 +744,7 @@ impl Inner {
         {
             return Ok(PreparedStart::Ready(session.status()));
         }
-        if session.mode == mode {
+        if session.mode == mode && !fresh {
             if session.phase == "ready" {
                 return Ok(PreparedStart::Ready(session.status()));
             }
@@ -621,7 +763,8 @@ impl Inner {
             .warm
             .as_ref()
             .filter(|warm| {
-                mode == NativeMode::Tor
+                !fresh
+                    && mode == NativeMode::Tor
                     && warm.deadline > Instant::now()
                     && session
                         .client
@@ -632,7 +775,14 @@ impl Inner {
         session.invalidate()?;
         session.js_active = true;
         session.warm_from_generation = warm_from;
-        if session.mode != mode {
+        let cause = if fresh {
+            "fresh"
+        } else if session.mode != mode {
+            "mode"
+        } else {
+            "start"
+        };
+        if session.mode != mode || fresh {
             if let Some(client) = session.client.take() {
                 client.set_dormant(DormantMode::Soft);
                 let stopped = client.wait_for_stop();
@@ -650,6 +800,7 @@ impl Inner {
         }
         session.phase = "bootstrapping";
         session.error = None;
+        self.log.phase("bootstrapping", cause);
         let cancel = CancellationToken::new();
         session.bootstrap_cancel = Some(cancel.clone());
         let completion = Startup::new();
@@ -710,10 +861,12 @@ impl Inner {
             match result {
                 Ok(()) => {
                     session.phase = "ready";
+                    self.log.phase("ready", mode.name());
                     self.remember(mode);
                 }
                 Err(error) => {
                     session.phase = "error";
+                    self.log.phase("error", mode.name());
                     session.warm_from_generation = None;
                     session.error = Some(error);
                     if let Some(client) = &session.client {
@@ -726,24 +879,61 @@ impl Inner {
         completion.finish(result);
     }
 
+    fn tor_config(&self, circuit_timeout_ms: i32) -> Result<arti_client::TorClientConfig, String> {
+        let mut config = TorClientConfigBuilder::from_directories(
+            self.data_dir.join("state"),
+            self.data_dir.join("cache"),
+        );
+        configure_directory_downloads(&mut config);
+        // Both: the parameters take effect only once a directory is loaded, and until then a
+        // client that still had the saved history would go on using it.
+        let params = config.override_net_params();
+        params.insert("cbtdisabled".into(), 1);
+        params.insert("cbtinitialtimeout".into(), circuit_timeout_ms);
+        config
+            .build()
+            .map_err(|_| "Tor storage configuration failed".into())
+    }
+
+    /// Recorded for the client in use, so the next new one can widen its circuit limit when this
+    /// one never opened a circuit at all.
+    fn note_circuit(&self, generation: u64, opened: bool) {
+        let Ok(mut session) = self.lock() else { return };
+        if session.generation != generation {
+            return;
+        }
+        if opened {
+            session.circuit_opened = Some(true);
+        } else {
+            session.circuit_opened.get_or_insert(false);
+        }
+    }
+
     async fn bootstrap(
         &self,
         generation: u64,
         cancel: &CancellationToken,
         existing: Option<Client>,
     ) -> Result<(), String> {
+        let replacing = existing.is_none();
         let client = match existing {
             Some(client) => client,
             None => {
-                let mut config = TorClientConfigBuilder::from_directories(
-                    self.data_dir.join("state"),
-                    self.data_dir.join("cache"),
+                let timeout = circuit_timeout_ms(self.lock()?.circuit_opened);
+                self.log.circuit_timeout(timeout);
+                // The old client rewrites this when it is dropped, so the drain of its retirement
+                // has to come first; the saved guards beside it stay.
+                let _ = std::fs::remove_file(
+                    self.data_dir
+                        .join("state")
+                        .join("state")
+                        .join("circuit_timeouts.json"),
                 );
-                configure_directory_downloads(&mut config);
-                let config = config
-                    .build()
-                    .map_err(|_| "Tor storage configuration failed")?;
-                TorClient::builder()
+                let config = self.tor_config(timeout)?;
+                TorClient::with_runtime(sockets::runtime(
+                    self.sockets.clone(),
+                    self.log.clone(),
+                )?)
                     .config(config)
                     .bootstrap_behavior(BootstrapBehavior::Manual)
                     .create_unbootstrapped()
@@ -757,16 +947,26 @@ impl Inner {
                 return Err("private session changed".into());
             }
             session.client = Some(client.clone());
+            if replacing {
+                session.circuit_opened = None;
+            }
             client.set_dormant(DormantMode::Normal);
         }
+        let reporter = client.clone();
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err("private session paused".into()),
             result = tokio::time::timeout(Duration::from_secs(180), client.bootstrap()) => {
+                let status = reporter.bootstrap_status();
+                self.log.start(
+                    match result { Ok(Ok(())) => "ready", Ok(Err(_)) => "failed", Err(_) => "timeout" },
+                    (status.as_frac() * 100.0) as i64,
+                    blockage_name(&status),
+                );
                 match result {
                     Ok(Ok(())) => Ok(()),
-                    Ok(Err(_)) => Err("Tor bootstrap failed; retry to reconnect".into()),
-                    Err(_) => Err("Tor bootstrap timed out; retry to reconnect".into()),
+                    Ok(Err(error)) => Err(bootstrap_failure("Tor bootstrap failed; retry to reconnect.", Some(arti_client::HasKind::kind(&error)), &status)),
+                    Err(_) => Err(bootstrap_failure("Tor bootstrap timed out; retry to reconnect.", None, &status)),
                 }
             }
         }
@@ -870,6 +1070,7 @@ impl Inner {
             scope.binding = Some(binding);
         }
         let context = scope.context.clone();
+        let purpose = purpose_name(&scope.purpose);
         let cancel = CancellationToken::new();
         let delivery = Arc::new(Delivery::default());
         let retirement = session.resource();
@@ -886,6 +1087,7 @@ impl Inner {
             inner: Arc::downgrade(self),
             id: request.request_id.clone(),
             scope: request.scope.clone(),
+            purpose,
             generation: request.generation,
             context,
             established: Mutex::new(None),
@@ -1122,6 +1324,7 @@ impl Session {
     fn invalidate(&mut self) -> Result<(), String> {
         self.warm = None;
         self.warm_from_generation = None;
+        self.left = None;
         self.generation = self
             .generation
             .checked_add(1)
@@ -1281,14 +1484,33 @@ impl Lease {
         Fut: std::future::Future<Output = Result<T, E>>,
     {
         self.check()?;
-        let connected = match connect(self.context.tor()?.clone()).await {
-            Ok(connected) => connected,
+        let client = self.context.tor()?.clone();
+        self.note_circuit(false);
+        let log = self.inner.upgrade().map(|inner| inner.log.clone());
+        let note = |result: &'static str, at: Instant| {
+            if let Some(log) = &log {
+                log.connect(self.purpose, at.elapsed(), result);
+            }
+        };
+        let started = Instant::now();
+        let connected = match connect(client).await {
+            Ok(connected) => {
+                note("open", started);
+                connected
+            }
             Err(_) => {
+                note("failed", started);
                 let client = self.reconnect_client()?;
                 self.check()?;
-                let connected = connect(client.clone())
-                    .await
-                    .map_err(|_| "Tor connection failed")?;
+                if let Some(log) = &log {
+                    log.retry(self.purpose, "circuit");
+                }
+                let retried = Instant::now();
+                let connected = connect(client.clone()).await.map_err(|_| {
+                    note("failed", retried);
+                    "Tor connection failed"
+                })?;
+                note("open", retried);
                 *self
                     .established
                     .lock()
@@ -1296,8 +1518,15 @@ impl Lease {
                 connected
             }
         };
+        self.note_circuit(true);
         self.check()?;
         Ok(connected)
+    }
+
+    fn note_circuit(&self, opened: bool) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.note_circuit(self.generation, opened);
+        }
     }
 
     fn reconnect_client(&self) -> Result<Client, String> {
@@ -1505,21 +1734,21 @@ mod tests {
         inner.register(request, &checked, None)
     }
 
+    fn unbootstrapped(inner: &Inner) -> Client {
+        TorClient::with_runtime(
+            sockets::runtime(inner.sockets.clone(), inner.log.clone()).unwrap(),
+        )
+            .config(inner.tor_config(CIRCUIT_TIMEOUT_MS).unwrap())
+            .bootstrap_behavior(BootstrapBehavior::Manual)
+            .create_unbootstrapped()
+            .unwrap()
+    }
+
     fn ready() -> Arc<Inner> {
         let inner = Arc::new(Inner::new(
             std::env::temp_dir().join(format!("shielded-native-test-{}", uuid::Uuid::new_v4())),
         ));
-        let config = TorClientConfigBuilder::from_directories(
-            inner.data_dir.join("state"),
-            inner.data_dir.join("cache"),
-        )
-        .build()
-        .unwrap();
-        let client = TorClient::builder()
-            .config(config)
-            .bootstrap_behavior(BootstrapBehavior::Manual)
-            .create_unbootstrapped()
-            .unwrap();
+        let client = unbootstrapped(&inner);
         {
             let mut session = inner.lock().unwrap();
             session.phase = "ready";
@@ -1858,7 +2087,7 @@ mod tests {
             std::env::temp_dir().join(format!("shielded-native-test-{}", uuid::Uuid::new_v4())),
         ));
         assert_eq!(
-            inner.start(NativeMode::Direct).await.unwrap().phase,
+            inner.start(NativeMode::Direct, false).await.unwrap().phase,
             "ready"
         );
         let handle = inner.scope(1, "indexer").unwrap();
@@ -2058,7 +2287,7 @@ mod tests {
         assert!(inner.lock().unwrap().operations.is_empty());
         let started = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.start(NativeMode::Direct).await }
+            async move { inner.start(NativeMode::Direct, false).await }
         });
         wait_for_mode(&inner, NativeMode::Direct).await;
         assert!(inner.lock().unwrap().scopes.is_empty());
@@ -2091,6 +2320,348 @@ mod tests {
         }
     }
 
+    fn learned_circuit_file(inner: &Inner) -> PathBuf {
+        let path = inner
+            .data_dir
+            .join("state")
+            .join("state")
+            .join("circuit_timeouts.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{\"histogram\":[[300,139]],\"current_timeout\":300}").unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn a_new_tor_client_forgets_the_learned_circuit_time_and_a_reused_one_keeps_it() {
+        let inner = startup_inner();
+        let learned = learned_circuit_file(&inner);
+        let cancel = CancellationToken::new();
+        assert!(inner.bootstrap(1, &cancel, None).await.is_err());
+        assert!(!learned.exists());
+        let existing = unbootstrapped(&inner);
+        learned_circuit_file(&inner);
+        assert!(inner.bootstrap(1, &cancel, Some(existing)).await.is_err());
+        assert!(learned.exists());
+    }
+
+    #[test]
+    fn a_fixed_circuit_time_replaces_what_arti_would_learn_and_widens_after_a_client_opened_none() {
+        let inner = startup_inner();
+        for (opened, expected) in [
+            (None, CIRCUIT_TIMEOUT_MS),
+            (Some(true), CIRCUIT_TIMEOUT_MS),
+            (Some(false), WIDE_CIRCUIT_TIMEOUT_MS),
+        ] {
+            assert_eq!(circuit_timeout_ms(opened), expected);
+            let params = inner
+                .tor_config(circuit_timeout_ms(opened))
+                .unwrap()
+                .dir_mgr_config()
+                .unwrap()
+                .override_net_params;
+            assert_eq!(params.get("cbtdisabled"), Some(&1));
+            assert_eq!(params.get("cbtinitialtimeout"), Some(&expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_tor_connect_records_whether_its_client_opened_a_circuit() {
+        let inner = ready();
+        let scope = inner.scope(1, "indexer").unwrap();
+        let lease = register(&inner, &request(1, scope.id, "opened-a-circuit")).unwrap();
+        assert_eq!(inner.lock().unwrap().circuit_opened, None);
+        assert!(
+            lease
+                .connect_with_recovery(|_| std::future::ready(Err::<(), ()>(())))
+                .await
+                .is_err()
+        );
+        assert_eq!(inner.lock().unwrap().circuit_opened, Some(false));
+        assert!(
+            lease
+                .connect_with_recovery(|_| std::future::ready(Ok::<_, ()>(())))
+                .await
+                .is_ok()
+        );
+        assert_eq!(inner.lock().unwrap().circuit_opened, Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_direct_connect_records_no_circuit_and_keeps_the_learned_file() {
+        let inner = Arc::new(Inner::new(
+            std::env::temp_dir().join(format!("shielded-direct-cbt-{}", uuid::Uuid::new_v4())),
+        ));
+        let learned = learned_circuit_file(&inner);
+        let started = inner.start(NativeMode::Direct, false).await.unwrap();
+        let scope = inner.scope(started.generation, "indexer").unwrap();
+        let lease = register(
+            &inner,
+            &request(started.generation, scope.id, "direct-no-circuit"),
+        )
+        .unwrap();
+        assert!(
+            lease
+                .connect_with_recovery(|_| std::future::ready(Ok::<_, ()>(())))
+                .await
+                .is_err()
+        );
+        assert_eq!(inner.lock().unwrap().circuit_opened, None);
+        assert!(learned.exists());
+    }
+
+    #[tokio::test]
+    async fn only_a_fresh_start_replaces_a_ready_client_and_keeps_its_learned_time_until_it_stops() {
+        let inner = ready();
+        let learned = learned_circuit_file(&inner);
+        let client = inner.lock().unwrap().client.clone().unwrap();
+        match inner
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false, false)
+            .unwrap()
+        {
+            PreparedStart::Ready(status) => assert_eq!(status.phase, "ready"),
+            PreparedStart::Pending { .. } => panic!("an unlock keeps the client"),
+        }
+        assert!(Arc::ptr_eq(
+            inner.lock().unwrap().client.as_ref().unwrap(),
+            &client
+        ));
+        let PreparedStart::Pending { work, .. } = inner
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false, true)
+            .unwrap()
+        else {
+            panic!("a fresh start builds a client");
+        };
+        assert!(work.as_ref().unwrap().existing.is_none());
+        assert!(inner.lock().unwrap().client.is_none());
+        // The old client writes the file again as it stops, so only bootstrap may delete it.
+        assert!(learned.exists());
+    }
+
+    /// The press a user actually reaches: Reconnect on the opening screen, with a warm pause behind
+    /// it whose clone of the client would otherwise outlive the drain.
+    #[tokio::test]
+    async fn a_fresh_start_from_a_warm_pause_lets_the_old_client_go() {
+        let inner = ready();
+        inner.suspend(false).unwrap();
+        assert!(inner.lock().unwrap().warm.is_some());
+        let PreparedStart::Pending { work, .. } = inner
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false, true)
+            .unwrap()
+        else {
+            panic!("a fresh start builds a client")
+        };
+        assert!(work.as_ref().unwrap().existing.is_none());
+        let session = inner.lock().unwrap();
+        assert!(session.client.is_none());
+        assert!(session.warm.is_none() && session.warm_from_generation.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_wake_ends_arti_sockets_and_idle_connections_without_moving_the_generation() {
+        let inner = ready();
+        let handle = inner.scope(1, "indexer").unwrap();
+        let lease = register(&inner, &request(1, handle.id.clone(), "wake-cuts")).unwrap();
+        let (connection, peer) = http_connection(&lease).await;
+        lease
+            .return_http("mutinynet.arkade.sh".into(), connection)
+            .unwrap();
+        assert_eq!(inner.sockets.cuts(), 0);
+        let status = inner.wake("online").unwrap();
+        assert_eq!((status.generation, status.phase.as_str()), (1, "ready"));
+        assert_eq!(inner.sockets.cuts(), 1);
+        assert!(inner.lock().unwrap().scopes[&handle.id].http.is_none());
+        assert!(lease.check().is_ok());
+        closed(peer).await;
+    }
+
+    #[tokio::test]
+    async fn direct_mode_has_no_arti_socket_to_end_and_keeps_its_connection() {
+        let inner = Arc::new(Inner::new(
+            std::env::temp_dir().join(format!("shielded-direct-wake-{}", uuid::Uuid::new_v4())),
+        ));
+        let started = inner.start(NativeMode::Direct, false).await.unwrap();
+        let handle = inner.scope(started.generation, "indexer").unwrap();
+        let lease = register(
+            &inner,
+            &request(started.generation, handle.id.clone(), "direct-wake"),
+        )
+        .unwrap();
+        let (connection, peer) = http_connection(&lease).await;
+        lease
+            .return_http("mutinynet.arkade.sh".into(), connection)
+            .unwrap();
+        inner.wake("timer").unwrap();
+        assert_eq!(inner.sockets.cuts(), 0);
+        assert!(inner.lock().unwrap().scopes[&handle.id].http.is_some());
+        inner.close_scope(started.generation, &handle.id).unwrap();
+        closed(peer).await;
+    }
+
+    #[tokio::test]
+    async fn only_a_long_absence_ends_the_sockets_on_return() {
+        let inner = ready();
+        inner.lock().unwrap().left = Some(SystemTime::now());
+        assert_eq!(inner.resumed().unwrap().generation, 1);
+        assert_eq!(inner.sockets.cuts(), 0);
+        inner.lock().unwrap().left = Some(SystemTime::now() - (AWAY_CUT + Duration::from_secs(1)));
+        inner.resumed().unwrap();
+        assert_eq!(inner.sockets.cuts(), 1);
+        inner.resumed().unwrap();
+        assert_eq!(inner.sockets.cuts(), 1);
+        assert!(inner.lock().unwrap().native_foreground);
+    }
+
+    #[tokio::test]
+    async fn nothing_the_page_sent_reaches_the_copied_log() {
+        let inner = ready();
+        let secrets = [
+            "mutinynet.arkade.sh",
+            "scripts=aa",
+            "nsec1qqqqqqqqqqqq",
+            "swap-for-my-neighbour",
+        ];
+        assert_eq!(purpose_name("swap-for-my-neighbour"), "wallet");
+        assert!(inner.scope(1, "swap-for-my-neighbour").is_err());
+        assert!(serde_json::from_str::<super::super::WakeCause>("\"nsec1qqqqqqqqqqqq\"").is_err());
+        let handle = inner.scope(1, "indexer").unwrap();
+        let lease = register(&inner, &request(1, handle.id, "nsec1qqqqqqqqqqqq")).unwrap();
+        assert!(
+            lease
+                .connect_with_recovery(|_| std::future::ready(Err::<(), ()>(())))
+                .await
+                .is_err()
+        );
+        inner.wake("page").unwrap();
+        inner.lock().unwrap().left = Some(SystemTime::now() - Duration::from_secs(60));
+        inner.resumed().unwrap();
+        inner.log.start("failed", 42, blockage_name(&Default::default()));
+        inner.log.relay(Duration::from_secs(9), "failed");
+        let report = inner.diagnostics().unwrap();
+        for secret in secrets {
+            assert!(!report.contains(secret), "{secret} reached the log");
+        }
+        assert!(report.contains("indexer connect failed"));
+        assert!(report.contains("circuit limit"));
+    }
+
+    const LOG_WORDS: [&str; 7] = [
+        "public",
+        "pool-sync",
+        "indexer",
+        "esplora",
+        "release",
+        "update",
+        "wallet",
+    ];
+
+    fn holds_a_time_of_day(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let digits = |window: &[u8], skip: [usize; 2]| {
+            window
+                .iter()
+                .enumerate()
+                .all(|(at, byte)| skip.contains(&at) || byte.is_ascii_digit())
+        };
+        bytes
+            .windows(5)
+            .any(|window| window[2] == b':' && digits(window, [2, 2]))
+            || bytes.windows(10).any(|window| {
+                window[4] == b'-' && window[7] == b'-' && digits(window, [4, 7])
+            })
+    }
+
+    #[test]
+    fn every_purpose_a_persons_action_causes_is_logged_as_one_word() {
+        for purpose in PURPOSES {
+            assert!(
+                LOG_WORDS.contains(&purpose_name(purpose)),
+                "{purpose} is logged as a word of its own"
+            );
+        }
+        for caused in [
+            "pool-operation",
+            "ark",
+            "swap",
+            "lnurl",
+            "assets",
+            "discovery",
+            "a-purpose-nobody-has-placed",
+        ] {
+            assert_eq!(purpose_name(caused), "wallet");
+        }
+    }
+
+    /// A host whose storage already exists, as a Tor client leaves it, and a seeded previous run.
+    fn logging(previous: &str) -> (Arc<Inner>, PathBuf) {
+        let data_dir =
+            std::env::temp_dir().join(format!("shielded-native-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let file = data_dir.join("diagnostics.log");
+        std::fs::write(&file, previous).unwrap();
+        (Arc::new(Inner::new(data_dir)), file)
+    }
+
+    #[test]
+    fn no_line_and_no_head_of_the_copied_log_holds_a_time_of_day() {
+        let (inner, file) = logging("        7         7 fg public relay failed 9000ms 0\n");
+        inner.log.phase("ready", "start");
+        inner
+            .log
+            .start("failed", 42, blockage_name(&Default::default()));
+        inner.log.connect("wallet", Duration::from_secs(9), "failed");
+        inner.log.away(Duration::from_secs(600), "cut");
+        inner.log.keep();
+        let report = inner.diagnostics().unwrap();
+        let kept = std::fs::read_to_string(&file).unwrap();
+        let epoch = &SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .to_string()[..7];
+        for text in [&report, &kept] {
+            assert!(!holds_a_time_of_day(text), "a clock reached the log: {text}");
+            assert!(!text.contains(epoch), "the wall clock reached the log");
+        }
+        assert!(report.contains("wallet connect failed") && report.contains("previous run"));
+        let _ = std::fs::remove_dir_all(&inner.data_dir);
+    }
+
+    #[test]
+    fn clearing_the_wallet_leaves_neither_a_log_entry_nor_a_file() {
+        let (inner, file) = logging("        1         1 fg indexer connect failed 90ms 0\n");
+        inner.log.phase("bootstrapping", "start");
+        inner.log.keep();
+        let before = inner.diagnostics().unwrap();
+        assert!(before.contains("indexer connect failed") && before.contains("bootstrapping"));
+        assert!(file.exists());
+        inner.forget_diagnostics().unwrap();
+        let after = inner.diagnostics().unwrap();
+        assert!(!after.contains("indexer") && !after.contains("bootstrapping"));
+        assert!(!file.exists());
+        inner.forget_diagnostics().unwrap();
+        let _ = std::fs::remove_dir_all(&inner.data_dir);
+    }
+
+    #[test]
+    fn a_failed_start_carries_artis_own_words_and_no_address() {
+        let status = arti_client::status::BootstrapStatus::default();
+        let blocked = "Client has been disabled: Client is waiting to be told to bootstrap.";
+        let text = bootstrap_failure(
+            "Tor bootstrap failed; retry to reconnect.",
+            Some(arti_client::ErrorKind::TorNetworkTimeout),
+            &status,
+        );
+        assert_eq!(
+            text,
+            format!("Tor bootstrap failed; retry to reconnect. Arti: tor operation timed out. {blocked}")
+        );
+        assert_eq!(
+            bootstrap_failure("Tor bootstrap timed out; retry to reconnect.", None, &status),
+            format!("Tor bootstrap timed out; retry to reconnect. {blocked}")
+        );
+        assert!(!text.contains(|character: char| character.is_ascii_digit()));
+    }
+
     async fn wait_for_mode(inner: &Inner, mode: NativeMode) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while inner.status().unwrap().mode != mode {
@@ -2107,12 +2678,12 @@ mod tests {
             std::env::temp_dir().join("shielded-direct-unused"),
         ));
         assert_eq!(inner.status().unwrap().mode, NativeMode::Tor);
-        let started = inner.start(NativeMode::Direct).await.unwrap();
+        let started = inner.start(NativeMode::Direct, false).await.unwrap();
         assert_eq!(started.phase, "ready");
         assert_eq!(started.mode, NativeMode::Direct);
         assert!(inner.lock().unwrap().client.is_none());
         assert_eq!(
-            inner.start(NativeMode::Direct).await.unwrap().generation,
+            inner.start(NativeMode::Direct, false).await.unwrap().generation,
             started.generation
         );
         let scope = inner.scope(started.generation, "indexer").unwrap();
@@ -2145,7 +2716,7 @@ mod tests {
     #[tokio::test]
     async fn tor_initialization_failure_retains_tor_mode_without_direct_fallback() {
         let inner = Arc::new(Inner::new(PathBuf::from("\0")));
-        let status = inner.start(NativeMode::Tor).await.unwrap();
+        let status = inner.start(NativeMode::Tor, false).await.unwrap();
         assert_eq!(status.phase, "error");
         assert_eq!(status.mode, NativeMode::Tor);
         assert!(status.error.is_some());
@@ -2160,10 +2731,10 @@ mod tests {
         let lease = register(&inner, &request(1, scope.id, "startup-retirement")).unwrap();
         let first = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.start(NativeMode::Direct).await }
+            async move { inner.start(NativeMode::Direct, false).await }
         });
         wait_for_mode(&inner, NativeMode::Direct).await;
-        let mut second = Box::pin(inner.start(NativeMode::Direct));
+        let mut second = Box::pin(inner.start(NativeMode::Direct, false));
         assert!(matches!(
             futures_util::poll!(second.as_mut()),
             Poll::Pending
@@ -2183,14 +2754,14 @@ mod tests {
         let lease = register(&inner, &request(1, scope.id, "startup-cancelled-waiter")).unwrap();
         let first = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.start(NativeMode::Direct).await }
+            async move { inner.start(NativeMode::Direct, false).await }
         });
         wait_for_mode(&inner, NativeMode::Direct).await;
         let generation = inner.status().unwrap().generation;
         first.abort();
         assert!(matches!(first.await, Err(error) if error.is_cancelled()));
         drop(lease);
-        let recovered = inner.start(NativeMode::Direct).await.unwrap();
+        let recovered = inner.start(NativeMode::Direct, false).await.unwrap();
         assert_eq!(recovered.phase, "ready");
         assert_eq!(recovered.generation, generation);
     }
@@ -2203,7 +2774,7 @@ mod tests {
 
     fn reserve_startup(inner: &Arc<Inner>, initial_only: bool) -> (StartWaiter, StartupWork) {
         match inner
-            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, initial_only)
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, initial_only, false)
             .unwrap()
         {
             PreparedStart::Pending {
@@ -2219,7 +2790,7 @@ mod tests {
         let inner = startup_inner();
         let (first, work) = reserve_startup(&inner, true);
         let second = match inner
-            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false)
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false, false)
             .unwrap()
         {
             PreparedStart::Pending { waiter, work: None } => waiter,
@@ -2227,7 +2798,7 @@ mod tests {
         };
         assert_eq!(inner.lock().unwrap().resources.len(), 1);
         assert!(matches!(
-            inner.prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, true).unwrap(),
+            inner.prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, true, false).unwrap(),
             PreparedStart::Ready(status) if status.phase == "bootstrapping"
         ));
         work.run_with_bootstrap(|_, _, _, _| std::future::ready(Ok(())))
@@ -2315,7 +2886,7 @@ mod tests {
         let failed = waiter.wait(&inner).await.unwrap();
         assert_eq!(failed.phase, "error");
         assert!(failed.error.unwrap().contains("startup stopped"));
-        let retried = inner.start(NativeMode::Direct).await.unwrap();
+        let retried = inner.start(NativeMode::Direct, false).await.unwrap();
         assert_eq!(retried.phase, "ready");
         assert!(retried.generation > generation);
     }
@@ -2365,7 +2936,7 @@ mod tests {
         assert_eq!(repeated.phase, "paused");
         assert_eq!(repeated.generation, status.generation);
         let direct = startup_inner();
-        let status = direct.start(NativeMode::Direct).await.unwrap();
+        let status = direct.start(NativeMode::Direct, false).await.unwrap();
         let repeated = direct.prewarm().unwrap();
         assert_eq!(repeated.mode, NativeMode::Direct);
         assert_eq!(repeated.generation, status.generation);
@@ -2406,7 +2977,7 @@ mod tests {
         let tor = std::env::temp_dir().join(format!("shielded-mode-tor-{}", uuid::Uuid::new_v4()));
         let (inner, file) = remembering(tor.clone(), Some("tor"));
         let (waiter, work) = match inner
-            .prepare_start(NativeMode::Direct, DRAIN_TIMEOUT, false)
+            .prepare_start(NativeMode::Direct, DRAIN_TIMEOUT, false, false)
             .unwrap()
         {
             PreparedStart::Pending {
@@ -2428,7 +2999,7 @@ mod tests {
     #[tokio::test]
     async fn a_tor_request_is_remembered_even_when_tor_fails_to_start() {
         let (inner, file) = remembering(PathBuf::from("\0"), Some("direct"));
-        assert_eq!(inner.start(NativeMode::Tor).await.unwrap().phase, "error");
+        assert_eq!(inner.start(NativeMode::Tor, false).await.unwrap().phase, "error");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "tor");
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
@@ -2437,7 +3008,7 @@ mod tests {
     async fn a_stale_direct_completion_cannot_overwrite_a_later_tor_request() {
         let (inner, file) = remembering(PathBuf::from("unused"), Some("tor"));
         let direct = match inner
-            .prepare_start(NativeMode::Direct, DRAIN_TIMEOUT, false)
+            .prepare_start(NativeMode::Direct, DRAIN_TIMEOUT, false, false)
             .unwrap()
         {
             PreparedStart::Pending {
@@ -2446,7 +3017,7 @@ mod tests {
             _ => panic!("expected a new direct startup"),
         };
         let tor = inner
-            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false)
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false, false)
             .unwrap();
         inner.finish_start(direct.generation, NativeMode::Direct, &direct.completion, Ok(()));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "tor");
@@ -2494,7 +3065,7 @@ mod tests {
         let tor = std::env::temp_dir().join(format!("shielded-mode-tor-{}", uuid::Uuid::new_v4()));
         let (inner, file) = remembering(tor.clone(), Some("direct"));
         assert_eq!(inner.prewarm().unwrap().mode, NativeMode::Direct);
-        let ready = inner.start(NativeMode::Direct).await.unwrap();
+        let ready = inner.start(NativeMode::Direct, false).await.unwrap();
         assert_eq!(ready.phase, "ready");
         assert_eq!(ready.generation, 1);
         assert!(inner.lock().unwrap().client.is_none());
@@ -2527,7 +3098,7 @@ mod tests {
         let detached = lease.retirement.clone();
         let started = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.start(NativeMode::Direct).await }
+            async move { inner.start(NativeMode::Direct, false).await }
         });
         wait_for_mode(&inner, NativeMode::Direct).await;
         assert!(lease.cancel.is_cancelled());
@@ -2556,7 +3127,7 @@ mod tests {
         let scope = inner.scope(1, "indexer").unwrap();
         let lease = register(&inner, &request(1, scope.id, "slow-retirement")).unwrap();
         let failed = inner
-            .start_with_drain_timeout(NativeMode::Direct, Duration::from_millis(1))
+            .start_with_drain_timeout(NativeMode::Direct, Duration::from_millis(1), false)
             .await
             .unwrap();
         assert_eq!(failed.phase, "error");
@@ -2564,7 +3135,7 @@ mod tests {
         assert!(failed.error.unwrap().contains("still closing"));
         assert!(inner.scope(failed.generation, "public").is_err());
         drop(lease);
-        let retried = inner.start(NativeMode::Direct).await.unwrap();
+        let retried = inner.start(NativeMode::Direct, false).await.unwrap();
         assert_eq!(retried.phase, "ready");
         assert_eq!(retried.mode, NativeMode::Direct);
     }
@@ -2576,7 +3147,7 @@ mod tests {
         let lease = register(&inner, &request(1, scope.id, "pause-during-switch")).unwrap();
         let started = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.start(NativeMode::Direct).await }
+            async move { inner.start(NativeMode::Direct, false).await }
         });
         wait_for_mode(&inner, NativeMode::Direct).await;
         let paused = inner.pause().unwrap();
@@ -2606,7 +3177,7 @@ mod tests {
         };
         let started = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.start(NativeMode::Direct).await }
+            async move { inner.start(NativeMode::Direct, false).await }
         });
         wait_for_mode(&inner, NativeMode::Direct).await;
         assert!(bootstrap_cancel.is_cancelled());
@@ -2629,7 +3200,7 @@ mod tests {
         let held = inner.lock().unwrap().client.clone().unwrap();
         let started = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.start(NativeMode::Direct).await }
+            async move { inner.start(NativeMode::Direct, false).await }
         });
         wait_for_mode(&inner, NativeMode::Direct).await;
         assert!(!started.is_finished());
@@ -2685,7 +3256,7 @@ mod tests {
         assert!(inner.lock().unwrap().operations.is_empty());
         let started = tokio::spawn({
             let inner = inner.clone();
-            async move { inner.start(NativeMode::Direct).await }
+            async move { inner.start(NativeMode::Direct, false).await }
         });
         wait_for_mode(&inner, NativeMode::Direct).await;
         assert!(!started.is_finished());
@@ -3193,7 +3764,7 @@ mod tests {
         assert!(!lease.cancel.is_cancelled());
         lease.check().unwrap();
         assert!(inner.lock().unwrap().warm.is_none());
-        assert!(inner.start(NativeMode::Tor).await.is_err());
+        assert!(inner.start(NativeMode::Tor, false).await.is_err());
         inner.finish_update(1, || Ok(())).unwrap();
         assert!(Arc::ptr_eq(&client, inner.lock().unwrap().client.as_ref().unwrap()));
         inner.resumed().unwrap();
@@ -3233,7 +3804,7 @@ mod tests {
         inner.suspend(true).unwrap();
         inner.suspend(false).unwrap();
         let paused = inner.status().unwrap();
-        assert!(inner.start(NativeMode::Tor).await.is_err());
+        assert!(inner.start(NativeMode::Tor, false).await.is_err());
         let resumed = inner.resumed().unwrap();
         assert!(resumed.foreground);
         assert_eq!(resumed.phase, "paused");
@@ -3245,7 +3816,7 @@ mod tests {
     #[tokio::test]
     async fn a_direct_app_switch_keeps_its_ready_generation_scopes_and_leases() {
         let inner = startup_inner();
-        let started = inner.start(NativeMode::Direct).await.unwrap();
+        let started = inner.start(NativeMode::Direct, false).await.unwrap();
         let scope = inner.scope(started.generation, "indexer").unwrap();
         let across = request(started.generation, scope.id.clone(), "across");
         let lease = register(&inner, &across).unwrap();
@@ -3278,7 +3849,7 @@ mod tests {
             waiter,
             work: Some(work),
         } = inner
-            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false)
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false, false)
             .unwrap()
         else {
             panic!("fresh start required");
@@ -3315,7 +3886,7 @@ mod tests {
             waiter,
             work: Some(work),
         } = inner
-            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false)
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false, false)
             .unwrap()
         else {
             panic!("fresh start required");
@@ -3344,7 +3915,7 @@ mod tests {
         let PreparedStart::Pending {
             work: Some(work), ..
         } = inner
-            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false)
+            .prepare_start(NativeMode::Tor, DRAIN_TIMEOUT, false, false)
             .unwrap()
         else {
             panic!("fresh start required");

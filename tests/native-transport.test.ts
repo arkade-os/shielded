@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
 import test from 'node:test';
-import {NativeBridge,SseDecoder,encode64,type NativeBackend,type NativeEvent,type NativeStatus} from '../src/native/transport.ts';
+import {NATIVE_WAKE_GAP_MS,NativeBridge,SseDecoder,encode64,watchNativeWake,type NativeBackend,type NativeEvent,type NativeStatus} from '../src/native/transport.ts';
 import {NativePolicy} from '../src/native/policy.ts';
-import {rateLimitRemainingMs,retryAfterMs} from '../src/shielded/network-privacy.ts';
+import {rateLimitRemainingMs,reportRateLimit,retryAfterMs} from '../src/shielded/network-privacy.ts';
 
 const deferred=<T>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};};
 const flush=async()=>{for(let i=0;i<8;i++)await setImmediate();};
@@ -470,4 +470,89 @@ test('a liveness probe reports its own refusal without arming or extending the o
  assert.equal(rateLimitRemainingMs(url),10_000,'and it leaves the remaining wait to run down');
  t.mock.timers.tick(10_000);
  assert.equal(rateLimitRemainingMs(url),0,'so the origin does get a clear window');
+});
+
+function offline(t:any,online=false){
+ const listeners=new Map<string,Set<(event:unknown)=>void>>();
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+ Object.defineProperty(globalThis,'navigator',{value:{onLine:online},configurable:true});
+ (globalThis as any).addEventListener=(name:string,fn:(event:unknown)=>void)=>{(listeners.get(name)??listeners.set(name,new Set()).get(name)!).add(fn);};
+ (globalThis as any).removeEventListener=(name:string,fn:(event:unknown)=>void)=>{listeners.get(name)?.delete(fn);};
+ t.after(()=>{if(previous)Object.defineProperty(globalThis,'navigator',previous);delete (globalThis as any).addEventListener;delete (globalThis as any).removeEventListener;});
+ return {emit:(name:string)=>{for(const fn of [...listeners.get(name)??[]])fn(new Event(name));},count:(name:string)=>listeners.get(name)?.size??0};
+}
+
+test('a request made while the system reports no network waits for it, and at most twenty seconds',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:9_000_000});
+ const network=offline(t);
+ const b=httpBackend(),bridge=new NativeBridge(b.api,new NativePolicy('https://held.example'));await bridge.status();
+ const held=bridge.fetch('https://held.example/api/rollup/status');
+ await flush();assert.equal(b.calls.filter(call=>call.command==='native_http').length,0);
+ t.mock.timers.tick(19_999);await flush();
+ assert.equal(b.calls.filter(call=>call.command==='native_http').length,0);
+ t.mock.timers.tick(1);await flush();
+ assert.equal((await held).status,200);
+ assert.equal(network.count('online'),0,'the hold leaves no listener behind');
+});
+
+test('the network coming back releases a held request at once, and an aborted one never waits',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:10_000_000});
+ const network=offline(t);
+ const b=httpBackend(),bridge=new NativeBridge(b.api,new NativePolicy('https://held.example'));await bridge.status();
+ const held=bridge.fetch('https://held.example/api/rollup/status');
+ await flush();assert.equal(b.calls.filter(call=>call.command==='native_http').length,0);
+ network.emit('online');await flush();
+ assert.equal((await held).status,200);
+ const controller=new AbortController(),aborted=bridge.fetch('https://held.example/api/rollup/status',{signal:controller.signal});
+ await flush();controller.abort();
+ await assert.rejects(aborted,/abort/i);
+ assert.equal(b.calls.filter(call=>call.command==='native_http').length,1,'the aborted request never reached the host');
+ assert.equal(network.count('online'),0);
+});
+
+test('a request aborted during a cooldown does not then wait for the network',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:13_000_000});t.mock.method(Math,'random',()=>0);
+ const network=offline(t);
+ const b=httpBackend(),bridge=new NativeBridge(b.api,new NativePolicy('https://cooled.example'));await bridge.status();
+ const url='https://cooled.example/api/rollup/status';
+ reportRateLimit(url,'30');
+ const controller=new AbortController(),aborted=bridge.fetch(url,{signal:controller.signal});
+ let outcome='pending';void aborted.catch(()=>{outcome='rejected';});
+ await flush();controller.abort();await flush();
+ assert.equal(outcome,'rejected','an aborted request never waits the hold out');
+ assert.equal(b.calls.filter(call=>call.command==='native_http').length,0,'and it never reached the host');
+ assert.equal(network.count('online'),0,'and it leaves no listener on the network');
+});
+
+test('a request made while the system reports a network is not held',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:11_000_000});
+ offline(t,true);
+ const b=httpBackend(),bridge=new NativeBridge(b.api,new NativePolicy('https://open.example'));await bridge.status();
+ assert.equal((await bridge.fetch('https://open.example/api/rollup/status')).status,200);
+});
+
+test('a visible page that lost ten seconds of ticks reports a wake, a hidden one does not',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:12_000_000});
+ const network=offline(t,true);
+ let wakes=0,visible=true;const causes:string[]=[];
+ const stop=watchNativeWake(cause=>{wakes++;causes.push(cause);},()=>visible);
+ t.mock.timers.tick(1_000);assert.equal(wakes,0);
+ t.mock.timers.tick(NATIVE_WAKE_GAP_MS);assert.equal(wakes,1,'a gap of ten seconds between ticks is a wake');
+ t.mock.timers.tick(1_000);assert.equal(wakes,1);
+ visible=false;t.mock.timers.tick(60_000);assert.equal(wakes,1,'a hidden page throttles its own timer');
+ visible=true;t.mock.timers.tick(1_000);assert.equal(wakes,1,'and the return does not count as a wake by itself');
+ network.emit('online');assert.equal(wakes,2,'the network coming back is a wake');
+ t.mock.timers.tick(1_000);assert.equal(wakes,2);
+ stop();t.mock.timers.tick(60_000);network.emit('online');
+ assert.equal(wakes,2);assert.equal(network.count('online'),0);
+ assert.deepEqual(causes,['timer','online']);
+});
+
+test('only an explicit fresh start asks the host for a new Tor client',async()=>{
+ const starts:unknown[]=[],api:NativeBackend={invoke:async(command,args)=>{
+  if(command==='native_start'){starts.push(args);return {phase:'ready',generation:starts.length,mode:(args as any)?.mode};}
+ },channel:()=>({})};
+ const bridge=new NativeBridge(api,new NativePolicy('https://pool.example'));
+ await bridge.start();await bridge.start('tor',false);await bridge.start('tor',true);await bridge.start('direct',true);
+ assert.deepEqual(starts,[{mode:'tor'},{mode:'tor'},{mode:'tor',fresh:true},{mode:'direct',fresh:true}]);
 });

@@ -118,7 +118,7 @@ test('a visible renderer whose host still reports the background explains the wa
  const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
  assert.match(native,/if\(!pageForeground\(\)\|\|!nativeForeground\.current\)\{setBusy\(false\);setPhase\(!pageForeground\(\)\?nativePhase\(selectedMode\.current,'paused'\):NATIVE_FOREGROUND_HOLD\);return Promise\.resolve\(\);\}/);
  assert.match(native,/const held=nativeForegroundHold\(health\.status,\{visible:pageForeground\(\),live:!!liveShown\(\),paused:manualLock\.current\|\|clearing\.current\}\);\s*if\(held\)\{setBusy\(false\);setPhase\(held\);\}/);
- assert.match(native,/onReconnect=\{\(\)=>\{if\(transition\.current\|\|creating\.current\|\|setupOperation\.current\)return;manualLock\.current=false;void \(resetPending\?finishReset\(\):open\(\)\);\}\}/,'reconnect gains no path around the latch');
+ assert.match(native,/onReconnect=\{\(\)=>\{if\(transition\.current\|\|creating\.current\|\|setupOperation\.current\)return;manualLock\.current=false;void \(resetPending\?finishReset\(\):open\(\{fresh:true\}\)\);\}\}/,'reconnect gains no path around the latch, and asks for a new Tor client');
 });
 
 test('a renderer reloaded after a wallet reset keeps the paused host session out of Tor',async()=>{
@@ -137,7 +137,7 @@ test('the native wallet adopts the host session mode before its first start and 
  assert.match(native,/const selectedMode=useRef<NativeMode\|undefined>\(undefined\)/);
  assert.match(native,/const mode=selectedMode\.current\?\?=await nativeNetwork\.hostMode\(\);/);
  assert.match(native,/selectedMode\.current=mode;await open\(\);/);
- assert.match(native,/const status=await nativeNetwork\.start\(mode\);/);
+ assert.match(native,/const status=await nativeNetwork\.start\(mode,fresh\);/);
  assert.match(native,/onConfirm=\{\(\)=>void switchMode\('direct'\)\}/,'Tor off still needs the confirmation');
  assert.doesNotMatch(native,/useRef<NativeMode>\('tor'\)/);
  assert.match(readFileSync(new URL('../src-tauri/src/lib.rs',import.meta.url),'utf8'),/PrivacyTransport::remembering\(data\.join\("tor"\), data\.join\("native-mode"\)\)/,'the app host prewarms the mode it remembers');

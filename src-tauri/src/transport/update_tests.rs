@@ -92,7 +92,9 @@ fn ready() -> Arc<Inner> {
     )
     .build()
     .unwrap();
-    let client = TorClient::builder()
+    let client = TorClient::with_runtime(
+        super::sockets::runtime(inner.sockets.clone(), inner.log.clone()).unwrap(),
+    )
         .config(config)
         .bootstrap_behavior(BootstrapBehavior::Manual)
         .create_unbootstrapped()
@@ -279,7 +281,7 @@ fn only_native_github_redirects_to_our_asset_repository_are_allowed() {
 #[tokio::test]
 async fn direct_mode_can_check_download_and_publish_updates_until_revoked() {
     let inner = Arc::new(Inner::new(PathBuf::from("shielded-update-direct-unused")));
-    let generation = inner.start(NativeMode::Direct).await.unwrap().generation;
+    let generation = inner.start(NativeMode::Direct, false).await.unwrap().generation;
     for (purpose, url) in [
         ("release", "https://shielded.mutinynet.arkade.sh/api/native/releases"),
         ("update", ASSET),
@@ -803,7 +805,7 @@ async fn cancellation_and_generation_retirement_close_the_physical_body_driver()
         assert!(bounded(task).await.unwrap().is_err());
         bounded(peer).await.unwrap();
         assert_eq!(
-            bounded(inner.start(NativeMode::Direct))
+            bounded(inner.start(NativeMode::Direct, false))
                 .await
                 .unwrap()
                 .phase,
@@ -892,7 +894,7 @@ async fn publication_fence_rejects_a_retired_generation_in_any_mode() {
             })
             .is_err()
     );
-    let started = inner.start(NativeMode::Direct).await.unwrap();
+    let started = inner.start(NativeMode::Direct, false).await.unwrap();
     assert_eq!(transport.finish_update(started.generation, || Ok(8)).unwrap(), 8);
     assert!(
         transport
