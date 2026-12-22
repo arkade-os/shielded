@@ -16,7 +16,7 @@ const device = (platform === 'android' ? phone : pc)(kept, note);
 
 // The page, over its debugging port.
 const source = `(${inPage})()`, waiting = new Map();
-let socket, calls = 0, skew = 0, doc = 0, seen = 0, first = 0, paint, sensitive = false, pictures = 0;
+let socket, calls = 0, skew = 0, doc = 0, seen = 0, first = 0, paint, trouble = '', sensitive = false, pictures = 0;
 const page = {
   call(method, params = {}, limit = 10_000) {
     if (socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('the page is not there'));
@@ -65,7 +65,9 @@ async function pump() {
       appendFileSync(join(out, 'timeline.jsonl'), `${JSON.stringify({ at: seconds(t - skew - started), ...facts })}\n`);
     }
   } catch (error) {
-    if (/did not answer/.test(error.message)) stalls.push({ t: now() - 10_000, ms: 10_000 });
+    trouble = error.message;
+    if (/adb|not found|offline/.test(trouble) && !await device.there()) { note('the phone itself is gone, which is a fault of the lab and not of the app'); save('the phone ended'); process.exit(1); }
+    if (/did not answer/.test(trouble)) stalls.push({ t: now() - 10_000, ms: 10_000 });
   }
 }
 const state = () => events[events.length - 1] ?? {};
@@ -154,7 +156,11 @@ async function launch() {
 }
 async function again() { await device.end(); await sleep(3000); return launch(); }
 async function paints(step, from) {
-  while (!paint && now() < from + LIMIT * 1000) { await pump(); if (!paint) await sleep(100); }
+  for (let asked = false; !paint && now() < from + LIMIT * 1000;) {
+    await pump();
+    if (!paint && !asked && now() > from + 30_000) { asked = true; note(`${step}: no page after 30 s: ${trouble}; ${await device.why()}`); await device.screen?.(join(out, 'no-page.png')).catch(() => {}); }
+    if (!paint) await sleep(100);
+  }
   record(step, 'the page paints', { from, to: paint && Math.max(paint, from), ...(!paint && { picture: await shot(`${step} paints`) }) });
 }
 /** Before a step that starts from a working app: give it a minute, then start it again. */
@@ -310,24 +316,37 @@ async function networkChange(step) {
   await sleep(15_000);
 }
 
+/** A later version can copy what its connections did. The text stays with the results. */
+async function diagnostics(step) {
+  await press(DIAL);
+  await sleep(500);
+  if (!await find(/^Copy diagnostics\b/i)) { note(`${step}: this version has no "Copy diagnostics"`); await press(DIAL); return; }
+  const { t } = await press(/^Copy diagnostics\b/i);
+  await sleep(1500);
+  const text = await page.run(`window.__lab.mask(${JSON.stringify(await device.clipboard(page))})`);
+  writeFileSync(join(out, 'diagnostics.txt'), text);
+  record(step, 'the text is there', { from: t, to: text.trim() ? now() : undefined, picture: await shot(step) });
+}
+
 /** Whether a delay on the line can be made here, and by which means. */
 async function lineCheck(step) {
   if (platform !== 'android') return;
   const say = async command => note(`${command}\n${(await device.shell(command).catch(error => `failed: ${error.output ?? error.message}`)).slice(0, 1500)}`);
   const time = async name => {
     const took = [];
-    for (let i = 0; i < 4; i++) took.push(await device.shell(`curl -s -o /dev/null -m 20 -w '%{time_namelookup} %{time_connect} %{http_code}' http://connectivitycheck.gstatic.com/generate_204`).catch(error => `failed ${error.output ?? error.message}`));
-    note(`${step} ${name}: name, connected, answer: ${took.join(' | ')}`);
+    for (let i = 0; i < 4; i++) {
+      const asked = now(), said = await device.shell(`printf 'HEAD /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | nc -w 15 142.250.80.99 80 | head -1`).catch(error => `failed ${error.output ?? error.message}`);
+      took.push(`${now() - asked} ms ${said.trim()}`);
+    }
+    note(`${step} ${name}: to connect and get an answer: ${took.join(' | ')}`);
   };
-  await say('id; which tc curl ping nc ss ip iptables su');
-  await say('ip -br addr; ip route show table all | grep default');
+  await say('cmd clipboard help');
   await say('dumpsys connectivity | grep -m1 "Active default network"');
-  await say('ping -c 3 -W 2 8.8.8.8');
   await time('Wi-Fi, no delay');
   note(`emulator: ${await device.emulator('network', 'delay', '600')} ${await device.emulator('network', 'status')}`);
   await time('Wi-Fi, emulator delay 600');
   await device.wifi(false); await sleep(8000);
-  await say('dumpsys connectivity | grep -m1 "Active default network"; ip -br addr');
+  await say('dumpsys connectivity | grep -m1 "Active default network"');
   await time('mobile, emulator delay 600');
   await device.emulator('network', 'delay', 'none');
   await time('mobile, no delay');
@@ -350,14 +369,15 @@ const STEPS = [
   ['away', '5 away', away],
   ['network-gone', '6 network gone', networkGone],
   ['network-change', '7 Wi-Fi to mobile data', networkChange],
+  ['diagnostics', '10 Copy diagnostics', diagnostics],
 ];
-const plan = STEPS.filter(([id]) => only === 'all' ? id !== 'line-check' && (mode === 'tor' || /start|wallet/.test(id)) && (platform === 'android' || id !== 'network-change') : only.split(',').includes(id));
+const plan = STEPS.filter(([id]) => only === 'all' ? id !== 'line-check' && (mode === 'tor' || /start|wallet|diagnostics/.test(id)) && (platform === 'android' || id !== 'network-change') : only.split(',').includes(id));
 
 await device.prepare();
 let home = false;
 for (const [id, step, run] of plan) {
   console.log(`== ${step}`);
-  if (/restart|pull|away|network/.test(id) && !home) { record(step, 'the step', { from: now(), outcome: 'not started, there is no wallet' }); continue; }
+  if (/restart|pull|away|network|diagnostics/.test(id) && !home) { record(step, 'the step', { from: now(), outcome: 'not started, there is no wallet' }); continue; }
   try { await run(step); } catch (error) {
     record(step, 'the lab', { from: now(), outcome: `stopped: ${error.message}`, words: (await look()).text, picture: await shot(`${step} stopped`) });
   }

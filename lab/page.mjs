@@ -71,7 +71,7 @@ export function inPage() {
       text: mask(clean(document.body?.innerText)).slice(0, 2500), visible: document.visibilityState, size: [innerWidth, innerHeight, devicePixelRatio], engine: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0],
       buttons: all(PRESSABLE).filter(inView).map(el => ({ name: mask(label(el)).slice(0, 80), off: off(el), panel: !!el.closest('[role=region],[role=dialog]') })),
     }),
-    hasPhrase,
+    hasPhrase, mask,
     // Where a finger would press the first enabled control with this name. The next click the page receives is remembered.
     find(source, flags, root) {
       const name = new RegExp(source, flags), scope = root ? document.querySelector(root) : document;

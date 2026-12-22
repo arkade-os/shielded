@@ -54,6 +54,7 @@ export function phone(kept, note) {
     launch: () => shell(`am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n ${activity}`),
     end: () => shell(`am force-stop ${name}`),
     alive: () => shell(`pidof ${name}`).catch(() => ''),
+    there: () => raw(['get-state']).then(text => /device/.test(text), () => false),
     async port() {
       const pid = await shell(`pidof ${name}`);
       if (!(await shell('cat /proc/net/unix')).includes(`webview_devtools_remote_${pid}`)) throw new Error('the app has no page yet');
@@ -72,12 +73,16 @@ export function phone(kept, note) {
     // Not on the page: how long Tor allows a circuit, as it saved it.
     learned: () => shell(`run-as ${name} find . -name circuit_timeouts.json -exec cat {} \\;`).catch(() => ''),
     crashes: () => raw(['logcat', '-d', '-b', 'crash']).then(text => text.slice(-6000)).catch(() => ''),
+    async why() {
+      const front = await shell('dumpsys window | grep mCurrentFocus | tail -1').catch(error => error.message);
+      return `process ${await this.alive() || 'none'}; pages ${(await shell('cat /proc/net/unix').catch(() => '')).match(/webview_devtools_remote_\d+/g) ?? 'none'}; in front ${front.trim()}`;
+    },
   };
 }
 
 export function pc(kept, note) {
   const app = resolve(kept, 'app.exe'), rule = 'NativeLab';
-  let child;
+  let child, printed = '';
   const powershell = command => sh('powershell', ['-NoProfile', '-NonInteractive', '-Command', command]).then(text => text.trim());
   const show = how => powershell(`Add-Type -Namespace Lab -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);'; [Lab.Window]::ShowWindow((Get-Process -Id ${child.pid}).MainWindowHandle, ${how})`);
   const firewall = (on, program = app) => on
@@ -98,7 +103,8 @@ export function pc(kept, note) {
       note(`a program reaches the network: ${before}; with the rule: ${during}; after it: ${await ask()}`);
     },
     async launch() {
-      child = spawn(app, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' }, stdio: 'ignore' });
+      child = spawn(app, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { printed = (printed + data).slice(-1500); });
       child.on('error', error => note(`the app did not start: ${error.message}`));
     },
     // The window is closed as a person closes it; only an app that stays is stopped by its number.
@@ -110,6 +116,7 @@ export function pc(kept, note) {
       for (let i = 0; i < 40; i++) { if (!await fetch('http://127.0.0.1:9333/json/version', { signal: AbortSignal.timeout(1000) }).then(() => true, () => false)) return; await sleep(250); }
     },
     alive: async () => running() ? String(child.pid) : '',
+    there: async () => true,
     async port() { if (!running()) throw new Error('the app is not running'); return 9333; },
     clear: async () => {},
     async tap(page, { x, y }) {
@@ -128,5 +135,12 @@ export function pc(kept, note) {
     online: async () => true,
     learned: () => readFile(join(process.env.APPDATA, 'io.arkade.shielded', 'tor', 'state', 'state', 'circuit_timeouts.json'), 'utf8').catch(() => ''),
     crashes: async () => '',
+    async why() {
+      const views = await powershell(`Get-CimInstance Win32_Process -Filter "Name='app.exe' or Name='msedgewebview2.exe'" | ForEach-Object { "$($_.ProcessId)<$($_.ParentProcessId) $($_.CommandLine.Substring(0, [Math]::Min(700, $_.CommandLine.Length)))" }`).catch(error => error.message);
+      const port = await powershell('(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object LocalPort -eq 9333 | Measure-Object).Count').catch(error => error.message);
+      return `process ${await this.alive() || `ended with ${child?.exitCode ?? child?.signalCode}`}; listeners on the port ${port}; it printed "${printed.trim()}"; processes:\n${views}`;
+    },
+    // The whole screen, for when the page itself cannot be asked.
+    screen: file => powershell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${resolve(file)}')`),
   };
 }
