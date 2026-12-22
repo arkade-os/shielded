@@ -206,7 +206,7 @@ export const invoiceInRange=(bounds:InvoiceBounds|undefined,amount:bigint)=>!bou
 export const NO_SWAP_LINE='No Lightning swap is taking this amount right now.',INVOICES_OFF='Lightning invoices aren’t available right now.';
 /** A receive no market serves reads in the page's words, not the SDK's route text; swap names the class, as its own isSwapError does. */
 export const noSwapErrorText=(error:unknown)=>error instanceof Error&&error.name==='UnsupportedRoute'?NO_SWAP_LINE:undefined;
-export const REFUNDED_LINE='The payment did not happen. The sats came back and move into your private balance next.';
+export const REFUNDED_LINE='The payment did not happen. The sats came back. Activity shows when they are in your private balance.';
 /** Only a refund the swap completed is a verdict: one still running is reported before the lock is read, so that payment may have been made. */
 export const swapRefundText=(error:unknown)=>{
  const outcome=error instanceof Error&&error.name==='SwapPaymentFailedError'?(error as {outcome?:unknown}).outcome:undefined;

@@ -16,7 +16,7 @@ import {LINK_LINE,LinkReview,MEMO_FOLD,SendResult,SendReview,keptLinkReview,resu
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
 import {NO_LIGHTNING_LINE,NO_LN_ADDRESS_LINE,NO_RAIL_LINE,REFUNDED_LINE,SWAP_LAST_STEP,noRailErrorText,sendLimitFor} from '../app/src/rollup-client.ts';
-import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pageQuotes,pageRefresh,pageSheet,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
+import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pagePaymentRoute,pageQuotes,pageRefresh,pageSheet,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {sendAmount}=await import('../app/src/wallet-receive.tsx');
@@ -342,6 +342,15 @@ test('To is the leg the quoted route pays, not the link that carried it',async()
  const named=paymentReview({railId:'shielded',amount:1,fee:0,total:1},{to:UNIFIED,raw:UNIFIED,name:to=>to===SHROL?'Bob':undefined});
  assert.deepEqual([named.to,named.name],[SHROL,'Bob'],'the contact is looked up by the destination');
  assert.ok(page().includes('paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),'),'the same raw the request carries');
+});
+
+test('a unified link above the private limit is still paid only at the amount it asks for',async()=>{
+ let quoted=0;const router=new PaymentRouter({wallet:{},prefs:{priority:SHIELDED_PRIORITY}} as never).use({id:'shielded-withdraw',match:()=>true,quote:async()=>{quoted++;return quote() as never;}});
+ const link=`${UNIFIED}&amount=0.0001`,leg=sendTarget(undefined,link,20_000n,15_000n);
+ assert.equal(leg,ELSEWHERE,'the leg it goes out on names no amount');
+ await assert.rejects(pagePaymentRoute(router,{raw:leg,amount:20_000},undefined,link),/asks for 10,000 sats, not the 20,000 sats typed/);
+ assert.equal(quoted,0);
+ assert.equal((await pagePaymentRoute(router,{raw:leg,amount:10_000},undefined,link)).railId,'shielded-withdraw');
 });
 
 test('on phones Bitcoin shows its funding result and other sheets close only after the handle exists',()=>{

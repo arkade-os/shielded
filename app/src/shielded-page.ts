@@ -568,8 +568,9 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
   },
  };
 }
-export async function pagePaymentRoute(router:PaymentRouter,request:PaymentRequest,assertCurrent?:()=>void){
- const asksAnother=linkAmountRefusal(request.raw,request.amount,request.assets?.length);
+/** `typed` is what stands in the form: the request can already name one leg of that link, which no longer carries its amount. */
+export async function pagePaymentRoute(router:PaymentRouter,request:PaymentRequest,assertCurrent?:()=>void,typed=request.raw){
+ const asksAnother=linkAmountRefusal(typed,request.amount,request.assets?.length);
  if(asksAnother)throw asksAnother;
  if(!bitcoinTarget(request.raw))return router.route(request);
  const [best]=await router.options(request,{disabled:['onchain']});

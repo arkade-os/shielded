@@ -764,7 +764,7 @@ test('editing a payment invalidates a pending quote without requesting another o
 });
 
 test('the page builds its router through the review guard, so a closed review asks nobody again',()=>{
- assert.ok(readFileSync('app/src/RollupWallet.tsx','utf8').includes('return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(assertCurrent),request,assertCurrent),()=>startingRef.current,assertCurrent);'));
+ assert.ok(readFileSync('app/src/RollupWallet.tsx','utf8').includes('return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(assertCurrent),request,assertCurrent,to.trim()),()=>startingRef.current,assertCurrent);'));
 });
 
 test('a cancelled review never starts routing in the queued microtask',async()=>{
@@ -1106,7 +1106,7 @@ test('a funded Bitcoin swap frees the page while the sheet follows it to its con
  const ended=makeHandle('btc',async emit=>{emit({status:'sent',result});await stop.promise;throw new SwapPaymentFailedError('onchain-swap','refunded' as never,{id:'swap-1'} as never);});
  assert.equal(await page.runPageAction(sheet,'Bitcoin swap',async()=>ended,{funded:call('funded')}),false);
  stop.resolve();
- const REFUND='The payment did not happen. The sats came back and move into your private balance next.';
+ const REFUND='The payment did not happen. The sats came back. Activity shows when they are in your private balance.';
  assert.deepEqual(page.failedSend(await ended.settled().catch((error:unknown)=>error),true),{unknown:false,error:REFUND});
  await flush();
  const {soundbarItem}=await import('../app/src/wallet-soundbar.tsx');
