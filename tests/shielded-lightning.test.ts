@@ -6,7 +6,8 @@ import {decodeBolt11} from '@arkade-os/swap/advanced';
 import {bech32} from '@scure/base';
 import {FOREIGN_LNURL,LNURL_BASE,lightningRails,poolFunded} from '../src/shielded/lightning.ts';
 import {markSealedFetch} from '../src/shielded/network-privacy.ts';
-import {SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
+import {DUST} from '../src/shielded/pool.ts';
+import {NoteShortfall,SHIELDED_PRIORITY,shieldedRail,shieldedWithdrawRail} from '../src/shielded/rails.ts';
 import type {ShieldedWallet} from '../src/shielded/wallet.ts';
 
 const INVOICE='lntbs210n1p4dpvmxpp58d4nqkxz5htt4ctfhyvfqnx0947fyp4uvdyg3g9j6xhahn2dytrqdqqcqzzsxqyz5vqsp5nxkcjl99y7h0uyp34xwgw6cldflucq8r7ssk06vylsjld60lfzps9qxpqysgqrf3yfzavh34pu5t8ee9perqp35z6534k6q3m5v5xckdrm4l869yrxrm4pxslwvqtzql96m69hq7sxwptw5fry9u8h3twyrdenungqxcqafud53';
@@ -75,6 +76,16 @@ test('a Lightning payment under 330 sats is refused as below the pool floor, not
  await assert.rejects(poolFunded(floored,remote.rail).quote(req(INVOICE),{} as never),{message:'Lightning payments from the pool start at 330 sats.'});
 });
 
+test('a note-shortfall refusal reaches the form with its total, for the Lightning rail too',async()=>{
+ const {wallet}=fakeWallet({arkade:0});
+ const rail:PaymentRail={id:'lightning',match:()=>true,available:async()=>true,quote:async()=>{throw new NoteShortfall(50_625,50_000);}};
+ await assert.rejects(poolFunded(wallet,rail).quote(req(INVOICE,50_000),{} as never),(error:unknown)=>{
+  assert.ok(error instanceof NoteShortfall);
+  assert.deepEqual([error.total,error.message],[50_625,'This payment needs 50,625 sats with its fee. Your largest free note holds 50,000 sats.']);
+  return true;
+ });
+});
+
 test('a Lightning address whose Arkade destination the pool cannot pay hands over to its Lightning option',async t=>{
  const foreign=new ArkAddress(await SingleKey.fromPrivateKey(new Uint8Array(32).fill(5)).xOnlyPublicKey(),new Uint8Array(32).fill(7),decoded.hrp).encode();
  let offline=false;
@@ -121,6 +132,19 @@ test('the wallet router sends an invoice to lightning, and a Lightning address t
  assert.deepEqual((await routerOf(false).options(req('alice@pay.example',2000))).map(o=>o.railId),['lnurl-lightning'],'a pool that cannot pay it whole leaves the Lightning option first');
 });
 
+test('no Lightning address service is asked about an asset, and no address rail offers to pay one',async()=>{
+ const asked:string[]=[];
+ const fetcher=(async(url:string|URL)=>{asked.push(String(url));return new Response(JSON.stringify({tag:'payRequest',callback:'https://pay.example/cb',minSendable:1000,maxSendable:100_000_000,metadata:'[["text/plain","alice"]]',
+  paymentOptions:[{id:'arkade',type:'arkade'},{id:'lightning',type:'lightning'}]}),{headers:{'content-type':'application/json'}});}) as unknown as typeof fetch;
+ const swaps={resolve:async()=>({eligible:1}) as never,markets:async()=>[],quote:async()=>{throw new Error('not quoted here');},accept:async()=>{throw new Error('not accepted here');},onUpdate:()=>()=>{}};
+ const {wallet}=fakeWallet({arkade:0}),router=new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never);
+ for(const rail of lightningRails(wallet,swaps,fetcher))router.use(rail);
+ const assets=[{assetId:'1e291e28'.padEnd(64,'0')+'0000',amount:7n}];
+ assert.deepEqual((await router.options({raw:'alice@pay.example',amount:330,assets})).map(o=>o.railId),[]);
+ assert.equal(asked.length,0,'nothing was resolved for the asset');
+ assert.deepEqual((await router.options(req('alice@pay.example',2000))).map(o=>o.railId),['lnurl-arkade','lnurl-lightning'],'the same address without an asset still routes');
+});
+
 test('a refused invoice says why, without echoing the invoice, while a link with an on-chain leg still pays on-chain',async()=>{
  const refused=(to:string)=>new AmbiguousDestination(to,'lightning: the invoice expired 30s ago');
  const swaps={resolve:async(input:{to:string})=>{throw refused(input.to);},markets:async()=>[],quote:async(input:{to:string})=>{throw refused(input.to);},accept:async()=>{throw new Error('not accepted here');},onUpdate:()=>()=>{}};
@@ -162,6 +186,24 @@ test('a Lightning address paid on its Arkade option records the address with the
  const quote=await router.route(req(' alice@pay.example ',2000));
  await (await quote.send()).settled();
  assert.deepEqual([quote.railId,withdrawn],['lnurl-arkade',[[PAYEE,2000n,{record:{to:PAYEE,lightning:'alice@pay.example'}}]]]);
+});
+
+test('a Lightning address no single note can pay is refused before the service is asked for an invoice, with its total',async t=>{
+ const asked:string[]=[];
+ t.mock.method(globalThis,'fetch',async(url:string|URL)=>{asked.push(String(url));return new Response(JSON.stringify({tag:'payRequest',callback:'https://pay.example/cb',minSendable:1000,maxSendable:100_000_000,metadata:'[["text/plain","alice"]]',
+  paymentOptions:[{id:'lightning',type:'lightning'}]}),{headers:{'content-type':'application/json'}});});
+ const swaps={resolve:async()=>({eligible:1}) as never,markets:async()=>[],quote:async()=>{throw new Error('not quoted here');},accept:async()=>{throw new Error('not accepted here');},onUpdate:()=>()=>{}};
+ const {wallet}=fakeWallet({arkade:0,canWithdraw:false});
+ Object.assign(wallet,{noteSummary:()=>({free:{count:3,largest:10_000n,topThree:30_000n,total:30_000n},all:{count:3,largest:10_000n,topThree:30_000n,total:30_000n}})});
+ const router=new PaymentRouter({wallet,prefs:{priority:SHIELDED_PRIORITY}} as never);
+ for(const rail of lightningRails(wallet,swaps))router.use(rail);
+ await assert.rejects(router.route(req('alice@pay.example',25_000)),(error:unknown)=>{
+  assert.ok(error instanceof NoteShortfall);
+  assert.deepEqual([error.total,error.message],[25_000,'This payment needs more than 25,000 sats with its fee. Your largest free note holds 10,000 sats.']);
+  return true;
+ });
+ assert.deepEqual(asked,['https://pay.example/.well-known/lnurlp/alice'],'the lookup happened, the callback with the amount did not');
+ await assert.rejects(router.route(req('alice@pay.example',329)),{message:`Lightning payments from the pool start at ${DUST} sats.`},'below the pool minimum the note is not the reason');
 });
 
 test('sealed, a Lightning address at another service is refused before any request, while invoices and its own service\'s addresses still route',async()=>{

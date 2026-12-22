@@ -6,11 +6,11 @@ import {createPasskeySeed,passkeyFailure,restorePasskeySeed,type PasskeyOutcome,
 import type {ShieldedNoteRepository,SentRecord} from '../../src/shielded/repository.ts';
 import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {rateLimitHolding,rateLimitHoldingMs} from '../../src/shielded/network-privacy.ts';
-import type {ShieldedWallet} from '../../src/shielded/wallet.ts';
+import {shieldedSteps,type ShieldedWallet} from '../../src/shielded/wallet.ts';
 import {rejected,type ArkCoin} from '../../src/shielded/pool.ts';
-import {bitcoinTarget} from '../../src/shielded/rails.ts';
+import {NoteShortfall,bitcoinTarget,linkAmountRefusal} from '../../src/shielded/rails.ts';
 import {isShieldedHandle,watchHandle,type StepState} from '../../src/shielded/handle.ts';
-import {pausedErrorText,satsText} from './rollup-client.ts';
+import {noRailErrorText,pausedErrorText,satsText,swapRefundText} from './rollup-client.ts';
 import {restoreNativeStorage} from './native-storage.ts';
 import {BACKED_UP} from './native-setup-journal.ts';
 import {passkeyRecord,savePasskey,passkeyRecordOf,type PasskeyRecord} from './passkey-record.ts';
@@ -40,11 +40,11 @@ function fetchErrorText(error:unknown){
  const reason=Object.hasOwn(causes,cause)?causes[cause]:kind?`The Tor connection failed (${kind}).`:undefined;
  return `${service} could not be reached. Wallet data may be out of date.${reason?' '+reason:''}`;
 }
-export const errorText=(error:unknown)=>pausedErrorText(error)??fetchErrorText(error)??(error instanceof Error?error.message:typeof error==='string'?error:'The action failed.');
+export const errorText=(error:unknown)=>pausedErrorText(error)??swapRefundText(error)??noRailErrorText(error)??fetchErrorText(error)??(error instanceof Error?error.message:typeof error==='string'?error:'The action failed.');
 // Bounded: an error's cause can point back up its own chain, and the walk must still end.
 const inChain=(error:unknown,found:(e:{release?:unknown})=>boolean)=>{for(let e=error,depth=0;typeof e==='object'&&e!==null&&depth<16;e=(e as {cause?:unknown}).cause,depth++)if(found(e as {release?:unknown}))return true;return false;};
 /** May still land unless proven otherwise once the payment exists (`started`): only the wallet's released verdict (ReservationFailure.release) proves nothing went in, and an unreleased one anywhere means it may have. */
-export const outcomeUnknown=(error:unknown,started:boolean)=>rejected(error,'outcome-unknown')||error instanceof FetchError&&!['GET','HEAD'].includes((error.method??'GET').toUpperCase())||inChain(error,e=>e.release===false)||started&&!inChain(error,e=>e.release===true);
+export const outcomeUnknown=(error:unknown,started:boolean)=>rejected(error,'outcome-unknown')||error instanceof FetchError&&!['GET','HEAD'].includes((error.method??'GET').toUpperCase())||inChain(error,e=>e.release===false)||started&&!swapRefundText(error)&&!inChain(error,e=>e.release===true);
 export const failedSend=(error:unknown,started:boolean)=>{const unknown=outcomeUnknown(error,started);return {unknown,error:errorText(error),...(unknown&&rejected(error,'outcome-unknown')?{own:true}:{})};};
 export const OFFLINE_TEXT='Can’t reach the wallet’s servers. Check your connection.';
 /** Reads only: a write that failed this way may still have landed, so it keeps errorText's words. */
@@ -429,8 +429,6 @@ export async function restorePageWallet(phrase:string,o:{cache:ReturnType<typeof
 
 /** `unknown` is the run's verdict on a failure; without one (a handle the wallet started) nothing proves the payment did not go in. */
 export type SheetState=StepState&{unknown?:boolean;retries?:boolean};
-// The rail id wallet.ts gives shield(), which is what auto-shield runs; its handle has no title constant to match.
-export const AUTO_SHIELD_RAIL='shielded-deposit';
 export function pageSheet(render:(state:SheetState|undefined)=>void){
  type Owner={current:()=>boolean;update:(change:(current:StepState)=>StepState)=>void;fail:(error:unknown,unknown?:boolean,retries?:boolean)=>void;dismiss:()=>void;attach:(off:()=>void)=>void};
  let generation=0,session=0,active:Owner|undefined,state:SheetState|undefined,owned=false,deferred:{handle:PaymentHandle;title:string;done:boolean}[]=[];
@@ -474,7 +472,10 @@ export function pageSheet(render:(state:SheetState|undefined)=>void){
    selected.attach(watchHandle(next,title,s=>selected.update(()=>s)));
    // StepState keeps only the message, and a handle the wallet started (auto-shield) has no run() to word its failure.
    // Of those, only a proven not-sent auto-shield releases its coins and is retried (RETRY_MS); an unresolved one stays out until reopen.
-   if(isShieldedHandle(next))void next.settled().catch(error=>{if(pausedErrorText(error))selected.fail(error);else if(wallet&&!outcomeUnknown(error,true))selected.fail(error,false,next.id.startsWith(AUTO_SHIELD_RAIL+':'));});
+   // Both shields the wallet starts by itself carry the deposit steps, and both are begun again by their own pass; a Lightning payout's names its record, not its rail.
+   if(isShieldedHandle(next))void next.settled().catch(error=>{if(pausedErrorText(error))selected.fail(error);else if(wallet&&!outcomeUnknown(error,true))selected.fail(error,false,next.steps===shieldedSteps.shield);});
+   // A swap that ended without paying reports a failed step with the SDK's own words, and past its funding no run() is left to word it: the bar says what the panel says.
+   else void next.settled().catch(error=>{if(swapRefundText(error))selected.fail(error,false);});
    return selected;
   },
   clear(){active?.dismiss();},
@@ -539,7 +540,7 @@ type QuoteContext={wallet:object;revision:number;key:string};
 export const QUOTE_SETTLE_MS=500;
 export const settledAfter=(at:number,now:number)=>now-at>=QUOTE_SETTLE_MS;
 export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now()){
- let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;pending?:boolean;at?:number;expired?:RouteQuote}|undefined;
+ let generation=0,selected:{context:QuoteContext;quote?:RouteQuote;error?:string;needs?:number;pending?:boolean;at?:number;expired?:RouteQuote}|undefined;
  const matches=(a:QuoteContext,b:QuoteContext)=>a.wallet===b.wallet&&a.revision===b.revision&&a.key===b.key;
  let expiry:ReturnType<typeof setTimeout>|undefined;const clear=()=>{generation++;selected=undefined;clearTimeout(expiry);};
  return {
@@ -548,7 +549,7 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
   invalidate(context:QuoteContext,reviewOpen=true){
    if(selected&&(!matches(selected.context,context)||(!reviewOpen&&selected.pending)))clear();
   },
-  read(context:QuoteContext):{quote?:RouteQuote;error?:string;pending?:boolean;expired?:RouteQuote}{return selected&&matches(selected.context,context)?selected:{};},
+  read(context:QuoteContext):{quote?:RouteQuote;error?:string;needs?:number;pending?:boolean;expired?:RouteQuote}{return selected&&matches(selected.context,context)?selected:{};},
   confirmable(context:QuoteContext){return !!selected?.quote&&matches(selected.context,context)&&now()-selected.at!>=QUOTE_SETTLE_MS;},
   load(context:QuoteContext,route:(assertCurrent:()=>void)=>Promise<RouteQuote>){
    const mine=++generation;clearTimeout(expiry);selected={context,pending:true};render();
@@ -556,7 +557,7 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
    const assertCurrent=()=>{if(mine!==generation)throw new Error('Payment review cancelled.');};
    void Promise.resolve().then(()=>{assertCurrent();return route(assertCurrent);}).then(quote=>{if(mine===generation){selected={context,quote,at:now()};render();
     const expires=(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,wait=expires===undefined?NaN:expires*1000-Date.now();
-    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'The fee and total have expired. Review again for current ones.',expired:quote};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error)};render();}});
+    if(wait<2**31-1)expiry=setTimeout(()=>{if(mine===generation){selected={context,error:'The fee and total have expired. Review again for current ones.',expired:quote};render();}},Math.max(0,wait));}},error=>{if(mine===generation){selected={context,error:errorText(error),...(error instanceof NoteShortfall?{needs:error.total}:{})};render();}});
    return()=>{if(mine===generation)clear();};
   },
   async send(context:QuoteContext,quote:RouteQuote){
@@ -567,7 +568,10 @@ export function pageQuotes(render:()=>void,now:()=>number=()=>performance.now())
   },
  };
 }
-export async function pagePaymentRoute(router:PaymentRouter,request:PaymentRequest,assertCurrent?:()=>void){
+/** `typed` is what stands in the form: the request can already name one leg of that link, which no longer carries its amount. */
+export async function pagePaymentRoute(router:PaymentRouter,request:PaymentRequest,assertCurrent?:()=>void,typed=request.raw){
+ const asksAnother=linkAmountRefusal(typed,request.amount,request.assets?.length);
+ if(asksAnother)throw asksAnother;
  if(!bitcoinTarget(request.raw))return router.route(request);
  const [best]=await router.options(request,{disabled:['onchain']});
  assertCurrent?.();

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {indexedDB} from 'fake-indexeddb';
 import {ArkAddress,ConditionMultisigTapscript,ConditionWitness,ContractManager,DefaultVtxo,InMemoryContractRepository,InMemoryWalletRepository,MnemonicIdentity,P2A,ProviderUnavailableError,SingleKey,Transaction,UnilateralExit,VtxoScript,deriveDescriptorLeafPubKey,getNetwork,onchainRail,provisionClaimSecret,provisionRefundKey,resolveDescriptorSigner,sequenceToTimelock,setArkPsbtField,timelockToSequence,type Wallet} from '@arkade-os/sdk';
@@ -22,7 +23,7 @@ import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shiel
 import {recoveryLock} from '../src/shielded/lightning-recovery.ts';
 import {submitLightningSpend,validateLightningSpend,type LightningSpendRecord} from '../src/shielded/lightning-spend.ts';
 import {LightningSwapRepository} from '../src/shielded/lightning-receipt.ts';
-import {outcomeUnknown,pageActivityHistory,paymentStage} from '../app/src/shielded-page.ts';
+import {outcomeUnknown,pageActivityHistory,pagePaymentRoute,pageQuoteRoute,pageQuotes,paymentStage} from '../app/src/shielded-page.ts';
 import {NO_SWAP_LINE,UNCHECKED_NOTES,noSwapErrorText} from '../app/src/rollup-client.ts';
 import {receiveBranch,receiveDestination} from '../src/shielded/lnurl-receive.ts';
 import {PRIVATE_PAYOUT_WINDOW} from '../src/shielded/network-privacy.ts';
@@ -31,7 +32,7 @@ import {CSVMultisigTapscript,PaymentRouter,UnifiedHTLC} from '@arkade-os/sdk';
 import {createSwapClient} from '@arkade-os/swap';
 import {Address,OutScript} from '@scure/btc-signer';
 import {lightningRails} from '../src/shielded/lightning.ts';
-import {SHIELDED_PRIORITY} from '../src/shielded/rails.ts';
+import {NoteShortfall,SHIELDED_PRIORITY} from '../src/shielded/rails.ts';
 
 globalThis.indexedDB=indexedDB;
 const owner='owner',pool='pool',secret='11'.repeat(32);
@@ -947,8 +948,8 @@ function onchainAnswer(request:any){
    amount:String(give),htlc_refund_pk_script:'5120'+hex.encode(keyAt(9)),htlc_refund_delay:360_448,htlc_claim_delay:360_960,max_network_fee:String(fee)}};
 }
 
-async function bitcoinSendFixture(){
- const f=serviceFixture(),journal=new InMemoryLightningRepository(),requests:any[]=[],errors:Error[]=[],discovery_pubkey=hex.encode(keyAt(4));
+async function bitcoinSendFixture(onList:()=>Promise<void>=async()=>{},onOwnList:()=>Promise<void>=async()=>{}){
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),requests:any[]=[],errors:Error[]=[],discovery_pubkey=hex.encode(keyAt(4)),list:number[]=[];
  const asset={name:'Bitcoin',ticker:'BTC',decimals:8},card={solver:'solver',discovery_pubkey,transports:{nostr:{relays:['wss://relay.test']}},
   base_asset:{id:btcOn('arkade','mutinynet'),...asset},quote_asset:{id:btcOn('bitcoin','mutinynet'),...asset},fee_bps:50,
   min_base_amount:'1000',max_base_amount:'1000000',min_quote_amount:'1000',max_quote_amount:'1000000',source:'https://registry.example/mutinynet.json',sourceType:'registry' as const};
@@ -959,18 +960,23 @@ async function bitcoinSendFixture(){
   getTransactionHistory:async()=>{reads.push('history');return [];},getVtxos:async()=>{reads.push('payout scan');return [];},getOperatorInfo:async()=>({
   checkpointTapscript:hex.encode(CSVMultisigTapscript.encode({timelock:{type:'seconds',value:4096n},pubkeys:[server]}).script),
   signerPubkey:hex.encode(server),network:'mutinynet',dust:330n,vtxoMinAmount:0n,unilateralExitDelay:4096n,boardingExitDelay:8192n,deprecatedSigners:[]})});
- Object.assign(f.wallet,{account:{spendableNotes:()=>[{amount:100_000n}]},canWithdraw:(n:bigint)=>n<=100_000n});
+ // Two notes, so the shortfall names the largest and not the sum.
+ Object.assign(f.wallet,{account:{spendableNotes:()=>[{amount:100_000n},{amount:10_000n}]},canWithdraw:(n:bigint)=>n<=100_000n});
  const callbacks=new Set<(update:SwapUpdate)=>void>();
  const clientFactory=(config:SwapClientConfig)=>{
   const client=createSwapClient(config),onUpdate=client.onUpdate.bind(client);
   assert.equal((config.corridors?.onchain?.chain as {provider:unknown}).provider,chain);
-  return {...client,onUpdate(fn:(update:SwapUpdate)=>void){const off=onUpdate(fn);callbacks.add(fn);return ()=>{off();callbacks.delete(fn);};}} as SwapClient;
+  // As the library does, a payment's own client reads the market list once, with whichever of the two calls comes first.
+  let loaded:Promise<void>|undefined;const load=()=>loaded??=onOwnList();
+  const watched={...client,markets:async()=>{await load();return client.markets();},quote:async(...args:Parameters<SwapClient['quote']>)=>{await load();return client.quote(...args);},
+   onUpdate(fn:(update:SwapUpdate)=>void){const off=onUpdate(fn);callbacks.add(fn);return ()=>{off();callbacks.delete(fn);};}} as SwapClient;
+  return config.policy?.drive==='readonly'?{...watched,markets:async()=>{list.push(1);await onList();return client.markets();}} as SwapClient:watched;
  };
  const open=()=>createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,
   onError:error=>errors.push(error),discovery:{snapshot:[card]},transportFor:()=>({attestedResponder:discovery_pubkey,requestQuote:async(request:any)=>{requests.push(request);return onchainAnswer(request);},status:async()=>null,close:async()=>{}} as never)});
  const service=await open(),namespace=`shielded-lightning-${await lightningOwner(f.base)}-${pool}-lightning-0`,router=new PaymentRouter({wallet:f.wallet,prefs:{priority:SHIELDED_PRIORITY}});
  for(const rail of lightningRails(f.wallet,service))router.use(rail);
- return {...f,service,open,router,journal,requests,errors,callbacks,reads,repo:()=>f.repositories.get(namespace)!};
+ return {...f,service,open,router,journal,requests,errors,callbacks,reads,list,repo:()=>f.repositories.get(namespace)!};
 }
 
 test('Bitcoin intent quotes and accepts with the installed swap SDK, paying one claim budget and using independent recoverable keys',async()=>{
@@ -1050,7 +1056,9 @@ test('Bitcoin intent fails locally for impossible amounts, refuses an altered pa
  try{
   await assert.rejects(f.router.route({raw:bitcoinAddress,amount:200_000}),/unreserved/);
   await assert.rejects(f.router.route({raw:bitcoinAddress,amount:100}),/at least 330/);
-  await assert.rejects(f.router.route({raw:`bitcoin:${bitcoinAddress}?amount=0.0005`,amount:50_001}),/Check the Bitcoin address/);
+  await assert.rejects(f.router.route({raw:`bitcoin:${bitcoinAddress}?amount=0.0005`,amount:50_001}),
+   {message:'This payment link asks for 50,000 sats, not the 50,001 sats typed. Set the amount to 50,000 sats to pay it.'});
+  await assert.rejects(f.router.route({raw:`bitcoin:${bitcoinAddress}?amount=0.00000100`,amount:100}),/at least 330/,'a link below the swap minimum keeps its own refusal');
   assert.equal(f.requests.length,0);
   const q=await f.router.route({raw:bitcoinAddress,amount:50_000});
   const repo=f.repo(),get=repo.getSwapRecord.bind(repo);
@@ -1058,6 +1066,63 @@ test('Bitcoin intent fails locally for impossible amounts, refuses an altered pa
   await assert.rejects((await q.send()).settled({timeoutMs:1000}),/saved Bitcoin payout/);
   assert.deepEqual([f.funded.length,f.requests.length,exits],[0,1,0]);
  }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin payment that only its fee puts out of reach names the total and the largest note',async()=>{
+ const f=await bitcoinSendFixture();
+ try{
+  await assert.rejects(f.router.route({raw:bitcoinAddress,amount:100_000}),(error:unknown)=>{
+   assert.ok(error instanceof NoteShortfall);
+   assert.ok(error.total>100_000,`the total carries the fee: ${error.total}`);
+   assert.equal(error.message,`This payment needs ${error.total.toLocaleString('en-US')} sats with its fee. Your largest free note holds 100,000 sats.`);
+   return true;
+  });
+  assert.equal(f.requests.length,1);
+  assert.equal(f.funded.length,0);
+ }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin review closed while the market list loads tells the solver nothing',async()=>{
+ let release=()=>{},gate=Promise.resolve();
+ const f=await bitcoinSendFixture(()=>gate);
+ try{
+  const seen:{closed:string;reads:number;requests:number}[]=[];
+  for(const closed of ['never','before the quote','during the market list'] as const){
+   gate=new Promise<void>(resolve=>{release=resolve;});
+   const before=f.requests.length,read=f.list.length;
+   const quotes=pageQuotes(()=>{}),context={wallet:{},revision:0,key:closed};
+   quotes.load(context,assertCurrent=>{
+    const router=new PaymentRouter({wallet:f.wallet,prefs:{priority:SHIELDED_PRIORITY}});
+    for(const rail of lightningRails(f.wallet,f.service,undefined,assertCurrent))router.use(rail);
+    return pageQuoteRoute(()=>pagePaymentRoute(router,{raw:bitcoinAddress,amount:50_000},assertCurrent),()=>undefined,assertCurrent);
+   });
+   if(closed==='before the quote')quotes.invalidate(context,false);
+   await flushTasks();const during=f.list.length-read;
+   if(closed==='during the market list')quotes.invalidate(context,false);
+   release();await flushTasks();
+   seen.push({closed,reads:during,requests:f.requests.length-before});
+   // A quote that arrived holds a timer until it expires, which would keep this process alive.
+   quotes.clear();
+  }
+  assert.deepEqual(seen,[{closed:'never',reads:1,requests:1},{closed:'before the quote',reads:0,requests:0},{closed:'during the market list',reads:1,requests:0}]);
+ }finally{release();await f.service[Symbol.asyncDispose]();}
+});
+
+for(const list of ['shared','own'] as const)test(`a review closed while the ${list} market list loads never reaches the solver`,async()=>{
+ let release=()=>{},gate=Promise.resolve(),open=true,reads=0;
+ const held=()=>{reads++;return gate;},f=await (list==='shared'?bitcoinSendFixture(held):bitcoinSendFixture(undefined,held));
+ try{
+  gate=new Promise<void>(resolve=>{release=resolve;});
+  const quoting=f.service.quote({to:bitcoinAddress,amount:50_000n,amountOn:'take'},()=>{if(!open)throw new Error('Review cancelled');});
+  await flushTasks();
+  assert.equal(reads,1,'the list is read before the request');
+  open=false;release();
+  await assert.rejects(quoting,/Review cancelled/);
+  assert.equal(f.requests.length,0,'a review closed while that list loaded never reaches the solver');
+  gate=Promise.resolve();
+  await f.service.quote({to:bitcoinAddress,amount:50_000n,amountOn:'take'},()=>{});
+  assert.equal(f.requests.length,1,'the check belongs to the call that carries it, so the next review asks as before');
+ }finally{release();await f.service[Symbol.asyncDispose]();}
 });
 
 test('a saved pre-upgrade Lightning send resolves through the legacy driver without issuing new funding',async()=>{
@@ -1161,6 +1226,23 @@ test('reload resumes only an existing durable funding body for the same accepted
   assert.deepEqual((await f.journal.get(owner,pool,'lightning-fund-0'))!.body,f.record.body);
   assert.equal((await f.journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool)).length,1);
  }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a funding the pool dropped is never funded a second time by a reload, and every later pass reads the record first',async()=>{
+ const f=await interruptedFunding();
+ await f.journal.finish(owner,pool,'lightning-fund-0',{state:'dropped',reason:'pool rejected'});
+ for(const round of ['reload','restart on the same journal'] as const){
+  const service=await createPrivateLightning(f.options);
+  try{
+   // The same wait the test above needs to see the one funding of a record that was not dropped.
+   for(let i=0;i<20&&!f.funded.length;i++)await new Promise(resolve=>setTimeout(resolve,5));
+   assert.equal(f.funded.length,0,round);
+  }finally{await service[Symbol.asyncDispose]();}
+ }
+ // Every later pass goes through startSession, which reads the record first: acceptance recovery, the 20-second tick and a reload all stop there.
+ const source=readFileSync(new URL('../src/shielded/lightning-wallet.ts',import.meta.url),'utf8');
+ assert.match(source,/if\(!funding\|\|funding\.state==='dropped'\)\{await startClient\(session\);return;\}/);
+ assert.ok(f.starts.length>=2,'the client is started again instead');
 });
 
 test('a tab whose sibling holds a swap session still opens Lightning, and leaves that swap to the sibling',async()=>{
@@ -1505,7 +1587,7 @@ test('a Lightning quote that fails after its artifact is allocated ends that art
  const f=serviceFixture(),journal=new InMemoryLightningRepository();let checks=0;f.wallet.canWithdraw=()=>++checks===1;
  const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false});
  try{
-  await assert.rejects(service.quote({to:'invoice'}),/and its fee/);
+  await assert.rejects(service.quote({to:'invoice'}),(error:unknown)=>error instanceof NoteShortfall&&error.total===1003);
   assert.deepEqual((await journal.artifacts(hex.encode(await root.xOnlyPublicKey()),pool)).map(a=>[a.state,a.unaccepted]),[['ended',true]]);
  }finally{await service[Symbol.asyncDispose]();}
 });

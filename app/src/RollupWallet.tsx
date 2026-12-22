@@ -34,7 +34,7 @@ import WalletOnboarding from './WalletOnboarding.tsx';
 import PasskeyFallbackSheet from './PasskeyFallbackSheet.tsx';
 import WalletEntrance from './WalletEntrance.tsx';
 import WalletSyncStatus,{ActivityEmpty,ReadFailure} from './WalletSyncStatus.tsx';
-import {LINK_LINE,LinkReview,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,paymentReview,sendMax,type PaymentReview,type SendDraft} from './SendReview.tsx';
+import {LINK_LINE,LinkReview,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,swapEnded,paymentReview,sendMax,type PaymentReview,type SendDraft} from './SendReview.tsx';
 import {SendLimit,invoiceSats} from './SendLimit.tsx';
 import {createWalletOpeningProgress} from './wallet-opening-progress.ts';
 import {AppUpdateNotice} from './AppUpdates.tsx';
@@ -59,7 +59,6 @@ import WalletSettings from './WalletSettings.tsx';
 import {WalletBackupCard,WalletPhrasePanel,WalletSecurityMenu,wordBackupOffered,clearNeedsBackup,type WalletSecurityView} from './WalletSecurityMenu.tsx';
 import {bundledProvingFetch,isNativeHost,nativeClaimFetch,nativeNetwork,nativeOperationFetch,nativeSessionFetch,nativeSessionGuard,nativeSessionUrl,nativeSwapConfig,nativeWalletProviders} from '../../src/native/index.ts';
 import {bitcoinReceiveTerms,useBitcoinReceive} from './bitcoin-receive.ts';
-import {bitcoinTarget} from '../../src/shielded/rails.ts';
 import {EXECUTOR_BASE} from '../../src/shielded/network-privacy.ts';
 import {loadWalletPoseidon} from './wallet-crypto.ts';
 import {forceReleaseNativeJournal,pendingPoolNullifiers,pendingPoolOutpoints,reconcileNativeJournal,releasableNativeJournal} from '../../src/native/mutations.ts';
@@ -749,7 +748,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const sendVisible=tab==='send'&&(!docked||sheetOpen);
  const requestKey=JSON.stringify([tab,to,amount,assetId,carrier,String(units)]);
  const quoteContext={wallet:wallet??quotes,revision:wallet&&fundsRef.current?.wallet===wallet?fundsRef.current.watch.revision:0,key:requestKey};
- const {quote,error:quoteError,pending:quoting,expired:expiredQuote}=quotes.read(quoteContext);
+ const {quote,error:quoteError,needs:quoteNeeds,pending:quoting,expired:expiredQuote}=quotes.read(quoteContext);
  useLayoutEffect(()=>{
   quotes.invalidate(quoteContext,sendVisible);
  },[wallet,requestKey,quoteContext.revision,sendVisible]);
@@ -759,7 +758,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
   const funds=fundsRef.current;if(!wallet||quoteBlocked(busyRef.current)||funds?.wallet!==wallet)return;
   quotes.load({...quoteContext,revision:funds.watch.update()},assertCurrent=>{
    const request:PaymentRequest={raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),...(assetId?{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}:sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{})};
-   return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(assertCurrent),request,assertCurrent),()=>startingRef.current,assertCurrent);
+   return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(assertCurrent),request,assertCurrent,to.trim()),()=>startingRef.current,assertCurrent);
   });
  };
  const paidOut=coins.filter(c=>wallet?.isPoolPayout(c)&&!c.assets?.length),paidOutSats=paidOut.reduce((sum,c)=>sum+c.value,0);
@@ -799,7 +798,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
  const sendField=assetId?assetFieldOfId(assetId):0n,sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;
  const needsRecovery=new Set(wallet?.recovering.map(note=>note.nullifier)),recovering=new Set(wallet?.recoveryInFlight.map(note=>note.nullifier));
  const sendTo=sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),sendClass=sendKind(sendTo,!!assetId);
- const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass==='invoice'?invoiceSats(sendTo,sendSats):sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;
+ const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass==='invoice'?invoiceSats(sendTo,sendSats):sendSats,needs:quoteNeeds===undefined?undefined:BigInt(quoteNeeds),...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;
  const inFlight=!!wallet&&[...wallet.shieldedNotes(),...reserves.flatMap(id=>wallet.shieldedNotes(assetFieldOfId(id)))].some(note=>wallet.inFlight.has(note.nullifier)&&!recovering.has(note.nullifier));
  useEffect(()=>{
   const page=pageNode.current;
@@ -864,16 +863,22 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
    :<button type="button" className="stock-ghost stock-mini" onClick={event=>{const cell=event.currentTarget.closest('dd');flushSync(()=>setRevealed(r=>({...r,[item.id]:link})));cell?.querySelector<HTMLElement>('button.stock-txlink')?.focus();}}>Create a reveal link</button>}</dd></>;
  };
 
- const submit=()=>{if(quote){if(!quotes.confirmable(quoteContext))return;const from=draft.current;let started=false,owns=false;const dest=to.trim();void run(async()=>{setSent(review&&{review});payment.current=review;
+ const submit=()=>{if(quote){if(!quotes.confirmable(quoteContext))return;const from=draft.current;let started=false,owns=false,made:PaymentHandle|undefined;const dest=to.trim();
+  const remember=()=>{recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);};
+  void run(async()=>{setSent(review&&{review});payment.current=review;
   // The sheet and its spinning button stay until the payment exists; until then nothing else shows it started.
   const funds=fundsRef.current;if(!funds||funds.wallet!==wallet)throw new Error('Something changed after you reviewed this payment. Review it again.');
   const currentCoins=readsArkCoins(quote.railId)?await wallet!.coins():undefined;
   if(!mounted.current||restoring.current||fundsRef.current!==funds)throw new Error('Something changed after you reviewed this payment. Review it again.');
-  const handle=await quotes.send({...quoteContext,revision:funds.watch.update(currentCoins)},quote);started=true;if(mounted.current&&quote.railId!=='onchain-swap')setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;
+  const handle=await quotes.send({...quoteContext,revision:funds.watch.update(currentCoins)},quote);started=true;made=handle;if(mounted.current&&quote.railId!=='onchain-swap')setSheetOpen(false);setSent(s=>s&&{...s,started:true});return handle;
  },routeCopy(quote.railId).title,error=>{if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current)){setSent({review,result:failedSend(error,started)});sheetOwner.clear();}},()=>{owns=!!review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current);return sameDraft(from,draft.current);},()=>{
   if(review&&resultTakesPanel(sendShown.current,payment.current,review,from,draft.current))setSent({review,result:{funded:true}});
   if(sameDraft(from,draft.current))setAmount('');
- }).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}recordRecent(storage,dest);setContactsRevision(n=>n+1);if(contactAddressError(dest)===undefined&&contactNameOf(names,dest)===undefined)setOffer(dest);});}};
+  remember();
+  // Funded is the swap's middle, not its end: this wallet makes the last step, so the same panel takes how it ended.
+  const show=(result:{error?:string;unknown?:boolean;own?:boolean})=>setSent(s=>review?swapEnded(s,review,result):s);
+  if(made)void made.settled().then(()=>show({}),error=>show(failedSend(error,true)));
+ }).then(ok=>{if(!ok)return;if(review&&owns){setSent({review,result:{}});sheetOwner.clear();}remember();});}};
  const shownQuote=quote??expiredQuote,review=shownQuote&&paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),asset:assetId?assetText(units!,assetId,sendMeta):undefined}),maxText=sendMax({synced,maxSend,asset:sendAsset,decimals,to});
  const editPayment=()=>{flushSync(()=>{quotes.clear();setQuoteRevision(v=>v+1);});amountNode.current?.focus();};
  // sendShown is written during render, not in an effect: a payment's callbacks run later, outside React, and must see whether Send was on screen in the latest render even before its effects flush.
@@ -1105,7 +1110,7 @@ export default function RollupWallet({storage=globalThis.localStorage,reload=()=
      {carrierError&&<p id="stock-with-sats-error" className="stock-blocked" role="alert">{carrierError}</p>}
       {sendLimit?<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()} combineReason={combineNote?.asset===sendField?combineNote.reason:undefined}/>:<p className="stock-muted">{synced&&sendAsset?unshieldedLimitLine(formatAssetAmount(sendAsset.unshielded,decimals),unit):'Syncing your wallet…'}</p>}
      <details className="stock-more"><summary>Where each kind of payment goes</summary><p className="stock-muted">A shielded address pays privately inside the pool. An Arkade address leaves the pool, and the amount and destination become public.{lightningOn?' A Taproot Bitcoin address uses a swap. The Bitcoin amount and destination are public.':''}{batchStreams?' Other Bitcoin addresses use a batch swap.':lightningOn?' Private networking does not carry payments to other Bitcoin addresses yet.':' Private networking does not carry Bitcoin payments yet.'}{!lightningOn?' This server does not carry Lightning payments over private networking yet.':PRIVATE?` Lightning funds its swap directly from one pool note. With private networking on, it pays invoices and Lightning addresses at ${new URL(LNURL_BASE).host}, not addresses at other services yet.`:' Lightning funds its swap directly from one pool note.'} A claim link pays whoever opens it first.</p>{lightningOn&&to.trim()&&<p className="stock-muted">Review contacts the payment service for Lightning invoices and addresses. It shares the invoice or address and amount; payment happens after you confirm the quote.</p>}</details>
-     {lightningOn&&bitcoinTarget(to)&&<p className="stock-muted">Review requests a Bitcoin swap quote. The solver can see the amount. The payment goes on-chain only after you confirm.</p>}
+     {sendClass==='swap'&&sendLimit?.reviewable!==false&&<p className="stock-muted">Review requests a Bitcoin swap quote. The solver can see the amount. The payment goes on-chain only after you confirm.</p>}
      {quoteError&&<p className="stock-blocked">{quoteError}</p>}
      <button className="stock-primary" disabled={reviewDisabled||sendLimit?.reviewable===false} aria-busy={busy||quoting}>{busy||quoting?<><span className="stock-spinner" aria-hidden="true"/>{busy?'Preparing…':'Checking…'}</>:'Review'}</button>
      {!to.trim()&&sendAsset?.shielded!==0n&&<button type="button" className="stock-ghost" disabled={busy||restoring.current||!synced||sendLimit?.reviewable===false||!amount||sendBlocked} onClick={()=>setLinkReview(linkNow&&{...linkNow,at:performance.now()})}>Send as a link</button>}

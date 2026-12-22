@@ -10,6 +10,7 @@ import {lightningSpendConflict,sameLightningSpendRequest,validateLightningSpend,
 import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {SHIELD_FLOOR_MS,ShieldedWallet,shieldedKeysOf,type ShieldedProver,type ShieldedWalletConfig} from '../src/shielded/wallet.ts';
 import {openRollupNotes} from '../packages/protocol/src/rollup/wallet.ts';
+import {failedSend} from '../app/src/shielded-page.ts';
 import {rollupApi,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
 import {batchWitnessOutput} from './fixtures/batch-witness.ts';
 import {epochPool,fromBody,posted} from './fixtures/epoch-pool.ts';
@@ -141,6 +142,11 @@ test('only an explicit dropped status releases a Lightning reservation; retry ne
   await assert.rejects(wallet.fundLightning('dropped',PAYMENT,destination,700n,store),/conclusively refused/);
   assert.equal(wallet.inFlight.size,0);assert.equal(store.rows.get('dropped')!.state,'dropped');
   wallet.api=includedApi();await assert.rejects(wallet.fundLightning('dropped',PAYMENT,destination,700n,store),/conclusively refused/);
+  const refused=await wallet.fundLightning('dropped',PAYMENT,destination,700n,store).catch((error:unknown)=>error);
+  assert.deepEqual(failedSend(refused,true),{unknown:false,error:'conclusively refused'},'the notes are free again, so the result says Not sent');
+  const short=await wallet.fundLightning('too-big',PAYMENT,destination,1_000_000n,store).catch((error:unknown)=>error);
+  // Nothing was written before the note was picked, so the refusal is Not sent even once a payment of this review exists.
+  for(const started of [false,true])assert.deepEqual(failedSend(short,started),{unknown:false,error:'No single pool note covers the full Lightning payment.'},String(started));
   assert.equal(await wallet.fundLightning('retry',PAYMENT,destination,700n,store),TXID);
  }finally{await wallet.dispose();}
 });

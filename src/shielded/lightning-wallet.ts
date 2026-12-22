@@ -1,9 +1,9 @@
 import {ArkAddress,DefaultVtxo,DescriptorIdentity,IndexedDBContractRepository,IndexedDBWalletRepository,MnemonicIdentity,OnchainWallet,TxType,UnilateralExit,Wallet,deriveDescriptorLeafPubKey,identityDescriptor,isVtxoSpent,parseHDDescriptor,sequenceToTimelock,timelockToSequence,type Activity,type ExitQuote,type IWallet,type Identity,type NormalizedExtendedVirtualCoin,type SendParams,type WalletBalance,type WalletConfig} from '@arkade-os/sdk';
-import {UnsupportedRoute,createSwapClient,isBtcAssetLenient,type AssetSwapRepository,type CorridorSwapRecord,type Quote,type ReceiveOptions,type ReceiveRequest,type SwapClient,type SwapClientConfig,type SwapRailClient,type SwapUpdate} from '@arkade-os/swap';
+import {UnsupportedRoute,createSwapClient,isBtcAssetLenient,type AssetSwapRepository,type CorridorSwapRecord,type Quote,type QuoteInput,type ReceiveOptions,type ReceiveRequest,type SwapClient,type SwapClientConfig,type SwapRailClient,type SwapUpdate} from '@arkade-os/swap';
 import {hex} from '@scure/base';
 import {isCurrentContractVersion} from '@arkade-os/swap/advanced';
 import {bitcoinTerms} from './bitcoin-send.ts';
-import {bitcoinTarget} from './rails.ts';
+import {NoteShortfall,bitcoinTarget} from './rails.ts';
 import {recoveryPhraseOf} from '../../packages/protocol/src/wallet-keys.ts';
 import {depositFeeOf} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import {DUST} from './pool.ts';
@@ -24,6 +24,8 @@ export interface ExitPayout {
  release(outcome:{spent:boolean}):Promise<void>;
 }
 export interface PrivateLightningService extends SwapRailClient,Pick<SwapClient,'markets'|'receive'>,AsyncDisposable {
+ /** The review check runs again right before the solver is asked, so one closed while the market list loads reaches nobody. */
+ quote(input:QuoteInput,assertCurrent?:()=>void):Promise<Quote>;
  receiveBitcoin?(signal?:AbortSignal):Promise<BitcoinReceive>;
  exitPayout(poolAddress?:string):Promise<ExitPayout>;
  registerPayouts(records:LightningPayout[],signal?:AbortSignal):Promise<void>;
@@ -509,7 +511,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   const task=session.funding;
   void task.then(async()=>{if(artifactEnded(artifact))await close(session);}).catch(error=>{session.needsFundingRetry=true;report(error);}).finally(()=>{if(session.funding===task)session.funding=undefined;});
  };
- const quote:PrivateLightningService['quote']=async input=>{
+ const quote:PrivateLightningService['quote']=async(input,assertCurrent)=>{
   assertOpen();await wallet.restoreLightningSpends(journal);await discovery.markets();const resolution=await discovery.resolve(input),bitcoin=resolution.take.corridor==='onchain';
   const send=resolution.give.corridor==='arkade'&&(resolution.take.corridor==='lightning'||bitcoin),receive=resolution.give.corridor==='lightning'&&resolution.take.corridor==='arkade';
   if(!send&&!receive)throw new Error('Choose a Lightning or Bitcoin payment.');
@@ -527,8 +529,11 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   await journal.updateArtifact(owner,pool,artifact);
   const session=await open(artifact);
   try{
+   assertCurrent?.();
+   // The payment's own client reads the market list over the network before it asks, so the review is checked again once that list is there.
+   const ask=async()=>{await session.client.markets();assertCurrent?.();return session.client.quote(input);};
    // A never-used key has no payout to scan yet. Install its watch alongside the quote, before releasing either.
-   const [quoted]=await Promise.all([session.client.quote(input),watchArtifact(artifact).then(payout=>registerPayouts([payout],false))]);
+   const [quoted]=await Promise.all([ask(),watchArtifact(artifact).then(payout=>registerPayouts([payout],false))]);
    if(bitcoin){
     const terms=bitcoinTerms(quoted);
     if(terms.to!==bitcoinTarget(input.to!)||terms.amount!==amount)throw new Error('The Bitcoin quote does not match the requested payment.');
@@ -537,7 +542,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    if(!Number.isSafeInteger(quoted.expiresAt)||quoted.expiresAt<=0)throw new Error('Lightning quote has no valid funding deadline');
    const quotedFee=receive?feeOn(wallet,quoted.take.amount):0n;
    if(receive&&quoted.take.amount-quotedFee<BigInt(DUST))throw new Error(`The quoted individual Lightning payout is below the shielded pool minimum of ${DUST} sats${quotedFee?` after the pool's ${quotedFee}-sat deposit fee`:''}.`);
-   if(send&&!wallet.canWithdraw(quoted.give.amount))throw new Error('No single unreserved pool note covers this Lightning payment and its fee');
+   if(send&&!wallet.canWithdraw(quoted.give.amount))throw new NoteShortfall(Number(quoted.give.amount),biggestNote(wallet));
    artifact.state='quoted';artifact.quoteId=quoted.id;artifact.expiresAt=quoted.expiresAt;await journal.updateArtifact(owner,pool,artifact);session.quote=quoted;
    return quoted;
   }catch(error){artifact.state='ended';artifact.unaccepted=true;await journal.updateArtifact(owner,pool,artifact).catch(report);await close(session);throw error;}

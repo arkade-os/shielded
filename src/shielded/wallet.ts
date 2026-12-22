@@ -25,7 +25,7 @@ import type {LightningRepository} from './lightning-repository.ts';
 import {lightningRails} from './lightning.ts';
 import {feeRefused,sameLightningSpendRequest,submitLightningSpend,validateLightningSpend,type LightningSpendRecord,type LightningSpendStore} from './lightning-spend.ts';
 import {DUST,HELD_NOTES,POOL_NOT_ADMITTING,UNCHECKED_NOTES,depositFeeFor,noteCapped,pickNote,planFeeOf,poolApiOf,privateLimitLine,recentPoolStatus,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type ShieldPlanSkipReason,type SpendStatus} from './pool.ts';
-import {SHIELDED_PRIORITY,poolFundedExit,shieldedRail,shieldedWithdrawRail,unshieldedAssetRail} from './rails.ts';
+import {SHIELDED_PRIORITY,noteRefusal,poolFundedExit,shieldedRail,shieldedWithdrawRail,unshieldedAssetRail} from './rails.ts';
 import type {SentRecord,ShieldedNoteRepository,ShieldedSnapshot} from './repository.ts';
 import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './submit.ts';
 import {PRIVATE_SUBMIT_JITTER_MS,cacheVtxoSync,isPrivatePoolApi,isSealedFetch,markPrivatePoolApi,markPrivatePoolPage,privateInterval,privatePoolPage} from './network-privacy.ts';
@@ -312,7 +312,7 @@ export class ShieldedWallet extends Wallet {
   // Checked at quote, not in `available`: a payment the pool cannot make still routes here, and is refused with the reason.
   const fundedArk={...ark,quote:async(...args:Parameters<typeof ark.quote>)=>{
    const quote=await ark.quote(...args),have=(await this.getSpendableVtxos({withRecoverable:false,genericallySpendableOnly:true})).reduce((sum,coin)=>sum+coin.value,0);
-   if(have<quote.total)throw new Error(this.canWithdraw(BigInt(quote.amount))?`Your Arkade balance holds only ${sats(have)} sats.`:`No single note in the pool covers this amount, and your Arkade balance holds only ${sats(have)} sats.`);
+   if(have<quote.total)throw this.canWithdraw(BigInt(quote.amount))?new Error(`Your Arkade balance holds only ${sats(have)} sats.`):noteRefusal(this,quote.amount,quote.total,`No single note in the pool covers this amount, and your Arkade balance holds only ${sats(have)} sats.`);
    return quote;
   }};
   const router=new PaymentRouter({wallet:this,prefs:{priority:SHIELDED_PRIORITY}})
@@ -685,7 +685,7 @@ export class ShieldedWallet extends Wallet {
    const final=await submitLightningSpend(record,store,{api,identity,poolScript:this.poolScript,step}).catch(error=>this.settleUnsubmittable(record,store,error));
    if(final.status==='dropped'){
     this.notes.release(record.nullifiers.map(BigInt));if(record.coin)this.used.delete(`${record.coin.txid}:${record.coin.vout}`);
-    await this.restoreLightningSpends();this.changed();throw new Error(final.reason??'The pool dropped this Lightning spend.');
+    await this.restoreLightningSpends();this.changed();throw released(new Error(final.reason??'The pool dropped this Lightning spend.'));
    }
    await this.finish(final);this.changed();return final.txid!;
   })();
@@ -700,7 +700,7 @@ export class ShieldedWallet extends Wallet {
   const destination=address.encode(),program=address.pkScript.subarray(2);
   const record=await this.prepareLightning({id,reference:paymentHash,kind:'fund',paymentHash,destination,amount:String(amount),...(expiresAt!==undefined?{expiresAt}:{})},store,async()=>{
    const input=pickNote(this.account.spendableNotes(),amount,this.inFlight);
-   if(!input)throw new Error('No single pool note covers the full Lightning payment.');
+   if(!input)throw released(new Error('No single pool note covers the full Lightning payment.'));
    return {built:await this.account.spend({input,withdraw:amount,program},this.self),extra:{program}};
   });
   return this.runLightning(record,this.identity,store,undefined,signal);

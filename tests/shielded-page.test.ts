@@ -11,8 +11,11 @@ import * as page from '../app/src/shielded-page.ts';
 import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
 import {UNCHECKED_NOTES} from '../src/shielded/pool.ts';
 import {shieldedHandle} from '../src/shielded/handle.ts';
+import {shieldedSteps} from '../src/shielded/wallet.ts';
 
 const deferred=<T=void>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};};
+// A handle that never ends: a stub for the watcher tests, which read only its steps.
+const pending=()=>new Promise<never>(()=>{});
 const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const storageOf=()=>{
  const rows=new Map<string,string>();
@@ -436,7 +439,7 @@ test('legacy migration waits for catch-up and retains its log when saving fails 
 
 test('replacing a sheet unsubscribes, while dismissing it keeps tracking until the outcome',()=>{
  const states:unknown[]=[],callbacks:((s:{status:'pending'|'sent'})=>void)[]=[];let off=0;
- const fake=()=>({subscribe:(cb:typeof callbacks[number])=>{callbacks.push(cb);cb({status:'pending'});return()=>{off++;};}}) as never;
+ const fake=()=>({subscribe:(cb:typeof callbacks[number])=>{callbacks.push(cb);cb({status:'pending'});return()=>{off++;};},settled:pending}) as never;
  const sheet=pageSheet(s=>states.push(s)),first=fake();const a=sheet.watch(first,'A');sheet.watch(fake(),'B');
  assert.equal(off,1);callbacks[0]!({status:'sent'});a.fail('old failure');assert.equal(states.length,2);
  assert.equal((states.at(-1) as {title:string}).title,'B');assert.equal(sheet.watch(first,'A'),a);assert.equal(states.length,2);
@@ -445,7 +448,7 @@ test('replacing a sheet unsubscribes, while dismissing it keeps tracking until t
 
 test('a dismissed soundbar publishes the terminal payment outcome after the user returns',()=>{
  const states:any[]=[];let update:(state:any)=>void=()=>{};
- const handle={subscribe:(fn:typeof update)=>{update=fn;fn({status:'pending'});return()=>{};}} as never;
+ const handle={subscribe:(fn:typeof update)=>{update=fn;fn({status:'pending'});return()=>{};},settled:pending} as never;
  const sheet=pageSheet(s=>states.push(s));sheet.watch(handle,'Paying');
  sheet.clear();assert.equal(states.at(-1),undefined);
  update({status:'settled'});assert.equal(states.at(-1).done,true);assert.equal(states.at(-1).title,'Paying');
@@ -501,7 +504,7 @@ test('a shielded handle that fails on a paused deposit shows the page\'s words o
 
 test('the run\'s verdict stays on the sheet when the handle\'s own watcher reports again, and without one the sheet carries none',()=>{
  const states:any[]=[];let update:(state:any)=>void=()=>{};
- const handle={subscribe:(fn:typeof update)=>{update=fn;fn({status:'pending'});return()=>{};}} as never;
+ const handle={subscribe:(fn:typeof update)=>{update=fn;fn({status:'pending'});return()=>{};},settled:pending} as never;
  const owner=pageSheet(s=>states.push(s)).watch(handle,'Sending');
  owner.fail(new Error('Not a shielded address.'),false);
  assert.equal(states.at(-1).unknown,false);assert.equal(states.at(-1).error,'Not a shielded address.');
@@ -511,13 +514,16 @@ test('the run\'s verdict stays on the sheet when the handle\'s own watcher repor
 });
 
 test('the retry hint belongs only to the wallet\'s own shielding whose failure is proven: never to a user\'s Shielding again, never to an unresolved one',async()=>{
- const failing=(release:boolean)=>shieldedHandle({title:'Shielding 500 sats',steps:['Prepare','Included'],railId:page.AUTO_SHIELD_RAIL},async()=>{throw Object.assign(new Error('refused'),{release});});
- const last=async(o:{release:boolean;wallet:boolean})=>{const states:any[]=[],sheet=pageSheet(s=>states.push(s)),handle=failing(o.release);if(o.wallet)sheet.announce(handle,handle.title,false);else sheet.watch(handle,'Shielding again');await handle.settled().catch(()=>{});await flush();return states.at(-1);};
+ const failing=(release:boolean,o:{id?:string;steps?:readonly string[];railId?:string}={})=>shieldedHandle({...o,title:'Shielding 500 sats',steps:o.steps??shieldedSteps.shield,railId:o.railId??'shielded-deposit'},async()=>{throw Object.assign(new Error('refused'),{release});});
+ const last=async(o:{release:boolean;wallet:boolean;id?:string;steps?:readonly string[];railId?:string})=>{const states:any[]=[],sheet=pageSheet(s=>states.push(s)),handle=failing(o.release,o);if(o.wallet)sheet.announce(handle,handle.title,false);else sheet.watch(handle,'Shielding again');await handle.settled().catch(()=>{});await flush();return states.at(-1);};
  assert.deepEqual([(await last({release:true,wallet:true})).unknown,(await last({release:true,wallet:true})).retries],[false,true]);
  assert.equal((await last({release:false,wallet:true})).retries,undefined,'unresolved: amber, no hint');
  assert.equal((await last({release:true,wallet:false})).retries,undefined,'a user action is not retried by the wallet');
- assert.equal(page.AUTO_SHIELD_RAIL,'shielded-deposit');
- assert.ok(readFileSync('src/shielded/wallet.ts','utf8').includes("shieldedHandle({title:shieldTitle(plan,this.depositFeeOnPlan(plan)),steps:shieldedSteps.shield,railId:'shielded-deposit'}"),'the rail id the wallet gives its shield() handle, which auto-shield runs');
+ // A Lightning payout's deposit names its record, not its rail, and the shielding pass starts it again under a fresh id.
+ assert.equal((await last({release:true,wallet:true,id:'lightning-shield-ab:0',railId:'shielded-lightning-deposit'})).retries,true);
+ assert.equal((await last({release:true,wallet:true,steps:shieldedSteps.send,railId:'shielded'})).retries,undefined,'a payment the wallet announced is not shielding');
+ assert.ok(readFileSync('src/shielded/wallet.ts','utf8').includes("shieldedHandle({title:shieldTitle(plan,this.depositFeeOnPlan(plan)),steps:shieldedSteps.shield,railId:'shielded-deposit'}"),'the steps the wallet gives its shield() handle, which auto-shield runs');
+ assert.ok(readFileSync('src/shielded/wallet.ts','utf8').includes("steps:shieldedSteps.shield,railId:'shielded-lightning-deposit'"),'and the ones it gives a Lightning payout’s deposit');
 });
 
 test('any action the wallet started, proven not sent, is a failure; unproven it stays unconfirmed; the hint stays the auto-shield\'s',async()=>{
@@ -573,6 +579,18 @@ test('a Taproot request never drops to the batch rail while swaps start, even wi
  router.use({id:'shielded',match:()=>true,quote:async()=>quoteOf('shielded')});
  assert.equal((await page.pagePaymentRoute(router,{raw})).railId,'shielded');
  assert.equal(exits,0);
+});
+
+test('a payment link is paid at the amount it asks for, whichever rail would carry it',async()=>{
+ let asked=0;const tr='tb1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slua5fd',wpkh='tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l';
+ const router=new PaymentRouter({wallet:{} as Wallet,prefs:{priority:['shielded','shielded-exit','onchain-swap']}});
+ for(const id of ['shielded','shielded-exit','onchain-swap'])router.use({id,match:()=>true,quote:async()=>{asked++;return quoteOf(id);}});
+ const asset='ab'.repeat(34);
+ for(const raw of [`bitcoin:${wpkh}?amount=0.0001`,`bitcoin:${tr}?amount=0.0001`,`bitcoin:${tr}?amount=0.0001&ark=${asset}`,`bitcoin:${wpkh}?amount=0.0001&shielded=${asset}`])
+  await assert.rejects(page.pagePaymentRoute(router,{raw,amount:5000}),/asks for 10,000 sats, not the 5,000 sats typed/,raw);
+ assert.equal(asked,0,'neither amount is quoted');
+ assert.equal((await page.pagePaymentRoute(router,{raw:`bitcoin:${wpkh}?amount=0.0001&assetid=${asset}`,amount:330,assets:[{assetId:asset,amount:5n}]})).railId,'shielded','an asset link names units, not the carrier sats');
+ assert.equal((await page.pagePaymentRoute(router,{raw:`bitcoin:${wpkh}?amount=0.0001`,amount:10_000})).railId,'shielded');
 });
 
 test('Bitcoin funding releases only the form while the swap is still confirming',async()=>{
@@ -743,6 +761,10 @@ test('editing a payment invalidates a pending quote without requesting another o
  assert.equal(quotes.read(edited).pending,undefined);assert.equal(quotes.read(context).pending,undefined);
  result.resolve(quoteOf('lightning'));await flush();
  assert.equal(routes,1);assert.equal(quotes.read(context).quote,undefined);assert.equal(quotes.read(edited).quote,undefined);
+});
+
+test('the page builds its router through the review guard, so a closed review asks nobody again',()=>{
+ assert.ok(readFileSync('app/src/RollupWallet.tsx','utf8').includes('return pageQuoteRoute(()=>pagePaymentRoute(wallet.router(assertCurrent),request,assertCurrent,to.trim()),()=>startingRef.current,assertCurrent);'));
 });
 
 test('a cancelled review never starts routing in the queued microtask',async()=>{
@@ -1048,7 +1070,7 @@ test('a quote cannot be confirmed in the first moment it is shown, so a double a
 });
 
 test('an action the wallet announces while a user payment owns the sheet leaves that payment\'s progress and failure on it',()=>{
- const states:any[]=[],fake=()=>({subscribe:(cb:(s:{status:'pending'})=>void)=>{cb({status:'pending'});return()=>{};}}) as never;
+ const states:any[]=[],fake=()=>({subscribe:(cb:(s:{status:'pending'})=>void)=>{cb({status:'pending'});return()=>{};},settled:pending}) as never;
  const sheet=pageSheet(s=>states.push(s)),payment=fake();
  sheet.begin('Private payment');sheet.announce(payment,'Sending 500 sats',true);
  const owner=sheet.watch(payment,'Private payment');assert.equal(states.at(-1).title,'Sending 500 sats','the handle keeps its own title');
@@ -1079,6 +1101,17 @@ test('a funded Bitcoin swap frees the page while the sheet follows it to its con
  assert.deepEqual([calls,!!states.at(-1).done],[['funded','finished'],false]);
  gate.resolve();await handle.settled();await flush();
  assert.equal(states.at(-1).done,true);
+ // The page keeps the same handle after this returns, so the funded panel can still take how the swap ended.
+ const {SwapPaymentFailedError}=await import('@arkade-os/swap'),stop=deferred();
+ const ended=makeHandle('btc',async emit=>{emit({status:'sent',result});await stop.promise;throw new SwapPaymentFailedError('onchain-swap','refunded' as never,{id:'swap-1'} as never);});
+ assert.equal(await page.runPageAction(sheet,'Bitcoin swap',async()=>ended,{funded:call('funded')}),false);
+ stop.resolve();
+ const REFUND='The payment did not happen. The sats came back. Activity shows when they are in your private balance.';
+ assert.deepEqual(page.failedSend(await ended.settled().catch((error:unknown)=>error),true),{unknown:false,error:REFUND});
+ await flush();
+ const {soundbarItem}=await import('../app/src/wallet-soundbar.tsx');
+ assert.deepEqual(soundbarItem({sheet:states.at(-1),recovering:false,inFlight:false,recoveryLine:''}),
+  {title:'Bitcoin swap didn’t go through.',line:REFUND,state:'failed',steps:states.at(-1)},'the bar says what the panel says, with no run() left to word it');
 });
 
 test('an empty renewal keeps a running background action on the sheet through completion',async()=>{

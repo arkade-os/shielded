@@ -239,13 +239,19 @@ test('the send limit names the route\'s own limit, blocks Review where only pool
  assert.deepEqual([undefined,5000n].map(amount=>limit('other',amount)),[[capped,true,true],[capped,true,false]],'a Lightning address keeps today\'s line');
  assert.deepEqual((['private','invoice','swap','other','bitcoin','arkade'] as const).map(kind=>limit(kind,100n,{unchecked:true})),[[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,false,false],[UNCHECKED_NOTES,true,false],[UNCHECKED_NOTES,true,false]]);
  assert.deepEqual([limit('invoice',100n,{lightning:false}),limit('invoice',100n,{lightning:false,unchecked:true}),limit('other',5000n,{lightning:false})],[[off,false,false],[off,false,false],[capped,true,false]]);
+ assert.deepEqual([limit('swap',400n,{needs:450n}),limit('swap',400n,{needs:1001n}),limit('invoice',400n,{needs:401n}),limit('other',5000n,{needs:450n})],
+  [[swap,false,true],[swap,false,false],[lightning,false,true],[capped,false,true]],'a quoted total no free note covers answers for one note, whatever the class');
+ assert.deepEqual([limit('swap',400n,{needs:400n}),limit('swap',400n,{needs:450n,unchecked:true})],[[swap,true,false],[UNCHECKED_NOTES,false,false]]);
+ assert.deepEqual([undefined,900n,901n,1001n].map(amount=>limit('lnaddress',amount)),[[capped,true,true],[capped,true,false],[capped,false,true],[capped,false,false]],'a Lightning address is paid from three notes');
+ assert.deepEqual([limit('lnaddress',901n,{all:held}),limit('lnaddress',100n,{unchecked:true}),limit('lnaddress',100n,{lightning:false})],[[HELD_NOTES,false,false],[UNCHECKED_NOTES,false,false],[off,false,false]]);
 });
 
 test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Merge keeps the amount',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;'));
  assert.ok(wallet.includes('const sendTo=sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),sendClass=sendKind(sendTo,!!assetId);'));
- assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass===\'invoice\'?invoiceSats(sendTo,sendSats):sendSats,...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
+ assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass===\'invoice\'?invoiceSats(sendTo,sendSats):sendSats,needs:quoteNeeds===undefined?undefined:BigInt(quoteNeeds),...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
+ assert.ok(wallet.includes('const {quote,error:quoteError,needs:quoteNeeds,pending:quoting,expired:expiredQuote}=quotes.read(quoteContext);'),'the limit reads the shortfall total the standing refusal carries');
  assert.ok(wallet.includes('sendSats!==undefined&&!invoiceCarriesAmount(to)?{amount:Number(sendSats)}:{}'),'the quote drops a typed amount the invoice overrides, as the limit does');
  assert.ok(wallet.includes('<SendLimit limit={sendLimit} busy={walletBusy} onCombine={()=>combineNotes()} combineReason='));
  assert.match(wallet,/run\(\(\)=>wallet!\.mergeLargest\(sendField,[^\n]+,'Merging two notes',undefined,\(\)=>false\)/);
@@ -1103,12 +1109,15 @@ test('a picked contact fills To as typed, not through fill',()=>{
  assert.doesNotMatch(page,/onPick=\{[^}]*fill\(/);
 });
 
-test('only a settled send records a recent or offers to save',()=>{
+test('a send that reached the chain records a recent or offers to save; one that failed does not',()=>{
  const page=walletPage(),submit=page.slice(page.indexOf('const submit=()=>'),page.indexOf('const fill=('));
  assert.match(submit,/const dest=to\.trim\(\);[\s\S]*void run\(/);
- assert.match(submit,/\.then\(ok=>\{if\(!ok\)return;[\s\S]*recordRecent\(storage,dest\)/);
- assert.match(submit,/contactAddressError\(dest\)===undefined&&contactNameOf\(names,dest\)===undefined/);
- assert.equal(submit.indexOf('recordRecent(')>submit.indexOf('.then(ok=>'),true);
+ assert.match(submit,/const remember=\(\)=>\{recordRecent\(storage,dest\);[\s\S]*?contactAddressError\(dest\)===undefined&&contactNameOf\(names,dest\)===undefined\)setOffer\(dest\);\};/);
+ assert.equal(submit.indexOf('recordRecent(')<submit.indexOf('void run('),true,'built before the send, from the destination captured then');
+ assert.match(submit,/\.then\(ok=>\{if\(!ok\)return;[\s\S]*remember\(\);/,'a settled payment');
+ const funded=submit.slice(submit.indexOf('setSent({review,result:{funded:true}})'),submit.indexOf('}).then(ok=>'));
+ assert.match(funded,/remember\(\);/,'and a funded swap, whose funding is already on chain');
+ assert.equal(submit.match(/remember\(\);/g)?.length,2,'those two ways out and no other');
 });
 
 test('the save offer shows only while To still holds the paid address',()=>{

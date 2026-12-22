@@ -20,7 +20,8 @@ import {WATCHDOG_MS,epochCatchUp} from '../src/shielded/epoch-sync.ts';
 import {epochFreshAccount,epochMatchesPool} from '../src/shielded/epoch-checkpoint.ts';
 import {epochTransferBody,type EpochSpendBody} from '../src/shielded/epoch-pool.ts';
 import type {SubmitMember} from '../src/shielded/submit.ts';
-import {poolApiOf,rejected,type ArkCoin,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
+import {HELD_NOTES,UNCHECKED_NOTES,poolApiOf,rejected,type ArkCoin,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
+import {POOL_FLOOR_LINE} from '../src/shielded/rails.ts';
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
 import {errorText,failedSend,historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
@@ -1401,6 +1402,21 @@ test('an Arkade payment the pool leaves to the public rail is refused at quote t
   wallet.getSpendableVtxos=async()=>[{value:300},{value:200}] as never;
   assert.equal((await wallet.router().route({raw:POOL_ADDRESS,amount:500})).railId,'ark');
   await assert.rejects(wallet.router().route({raw:POOL_ADDRESS,amount:501}),{message:'No single note in the pool covers this amount, and your Arkade balance holds only 500 sats.'});
+  wallet.getSpendableVtxos=async()=>[] as never;
+  await assert.rejects(wallet.router().route({raw:POOL_ADDRESS,amount:329}),{message:POOL_FLOOR_LINE},'below the pool minimum, not a missing note');
+  wallet.notes.inFlight.add(wallet.account.notes().find(n=>n.amount===500n)!.nullifier);
+  await assert.rejects(wallet.router().route({raw:POOL_ADDRESS,amount:500}),{message:HELD_NOTES},'a note that would cover it is held by an earlier payment');
+ }finally{await wallet.dispose();}
+});
+
+test('an unchecked wallet hears the pool\'s own check, and still pays from its Arkade balance when that can',async()=>{
+ const {wallet}=await offlineWallet(),decoded=ArkAddress.decode(POOL_ADDRESS);
+ const elsewhere=new ArkAddress(decoded.serverPubKey,new Uint8Array(32).fill(7),decoded.hrp).encode();
+ try{
+  assert.equal(wallet.unchecked,true);
+  await assert.rejects(wallet.router().route({raw:elsewhere,amount:8000}),{message:UNCHECKED_NOTES},'not a missing note: the saved snapshot is only unchecked');
+  wallet.getSpendableVtxos=async()=>[{value:8000}] as never;
+  assert.equal((await wallet.router().route({raw:elsewhere,amount:8000})).railId,'ark');
  }finally{await wallet.dispose();}
 });
 
