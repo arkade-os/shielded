@@ -6,6 +6,7 @@ import {base64,hex} from '@scure/base';
 import {BATCH_SLOTS} from '../packages/protocol/src/rollup/constants.ts';
 import {EpochState} from '../packages/protocol/src/rollup/epoch.ts';
 import {ctDigestOf,ROLLUP_RECORD_BYTES} from '../packages/protocol/src/rollup/wallet.ts';
+import type {RollupEpochSpend} from '../src/rollup/epoch-operator.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
 import {rollupEpochPin} from '../src/rollup/service.ts';
 import {epochHarness} from './fixtures/epoch.ts';
@@ -25,7 +26,9 @@ const pathsOf=(value:unknown,path=''):string[]=>{
 async function world(batches:number){
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-golden-'),record=epochRecord(EPOCH_LEN);
  writeFileSync(join(directory,'secrets.json'),JSON.stringify({wallet:'03'.repeat(32),operator:'04'.repeat(32)}));
- const genesis=await ready(net,directory,keys,String(EPOCH_LEN));
+ // A pool draws the places of its batch, so the bytes below are pinned against the queue order the option holds it to.
+ const queued={providers:{...net.providers,order:(units:RollupEpochSpend[][])=>units}};
+ const genesis=await ready(net,directory,keys,String(EPOCH_LEN),queued);
  if(!batches)return {net,directory,service:genesis,request:await listen(genesis)};
  genesis.close();
  const saved=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8')),replica=EpochState.genesis(hash,EPOCH_LEN,false),bodies=join(directory,'operator','batches');
@@ -35,7 +38,7 @@ async function world(batches:number){
  for(let n=0;n<batches;n++)writeFileSync(join(bodies,`${n}.json`),JSON.stringify(record(n)));
  writeFileSync(join(directory,'genesis.json'),JSON.stringify({...saved,archive:{...saved.archive,head,batches}}));
  // The option is not the genesis's 68: a persisted epoch length must win, or a changed setting would reshape a live pool.
- const service=await ready(net,directory,keys,'128');
+ const service=await ready(net,directory,keys,'128',queued);
  return {net,directory,service,request:await listen(service)};
 }
 let baked:ReturnType<typeof world>|undefined,fresh:ReturnType<typeof world>|undefined;
@@ -138,7 +141,7 @@ async function land(){
   const ciphertext=Uint8Array.from({length:ROLLUP_RECORD_BYTES},(_,i)=>(i+n)%251),built=deposit(mirror,0n,{ctDigest:ctDigestOf(ciphertext)});
   return {id:hex.encode(Uint8Array.from({length:16},()=>n+1)),slot:built.slot,publics:built.publicSignals,proof,ciphertext};
  });
- // Ten spends fill a batch, so none of the random padding proved in the background rides in it; the record's `at` is the wall clock and is left out.
+ // Ten spends fill a batch, so it carries no padding at all; the record's `at` is the wall clock and is left out.
  await Promise.all(spends.map(s=>service.submit(s as never)));
  await until('the batch is published',()=>service.status().pool!.lastBatch?.batch===0,net);
  return spends;

@@ -17,7 +17,7 @@ import {inputNullifierOf,type ClientInput,type ClientSpend} from '../packages/pr
 import {EpochState} from '../packages/protocol/src/rollup/epoch.ts';
 import {EPOCH_DERIVED_FIELDS,epochClientInput,epochPaddingTransfer} from '../packages/protocol/src/rollup/epoch-circuit.ts';
 import type {RollupEpochRecord} from '../packages/protocol/src/rollup/epoch-record.ts';
-import {akOf,outputRhoOf,ownerOf} from '../packages/protocol/src/rollup/notes.ts';
+import {akOf,groupIdOf,outputRhoOf,ownerOf} from '../packages/protocol/src/rollup/notes.ts';
 import {rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {rollupEpochPoolTree,rollupProofItems,ROLLUP_STATE_PACKET,type RollupCoin,type SnarkProof} from '../src/rollup/covenant.ts';
 import {openRollupEpochOperator,slotOf,type RollupEpochSpend,type RollupTransport} from '../src/rollup/epoch-operator.ts';
@@ -48,7 +48,7 @@ const depositor=SingleKey.fromHex('03'.repeat(32)),userCollab=MultisigTapscript.
 const userTree=new VtxoScript([userCollab,CSVMultisigTapscript.encode({timelock:{type:'seconds',value:2048n},pubkeys:[user]}).script]);
 const tokenPacket=asset.Packet.create([asset.AssetGroup.create(asset.AssetId.fromString(token),null,[asset.AssetInput.create(0,1n)],[asset.AssetOutput.create(0,1n)],[])]);
 const genesisPacket=Uint8Array.from([...le32(EpochState.genesis(hash,EPOCH_LEN).commitment()),...le32(0n),...le32(0n)]);
-const parent=offlineNativeFixture([{script:pool.tree.pkScript,amount:100_330n},{script:userTree.pkScript,amount:1000n},{script:userTree.pkScript,amount:1000n}],[tokenPacket,new UnknownPacket(ROLLUP_STATE_PACKET,genesisPacket)]);
+const parent=offlineNativeFixture([{script:pool.tree.pkScript,amount:100_330n},...Array.from({length:4},()=>({script:userTree.pkScript,amount:1000n}))],[tokenPacket,new UnknownPacket(ROLLUP_STATE_PACKET,genesisPacket)]);
 const coin=(vout:number):RollupCoin=>({txid:parent.id,vout,value:1000,sourceTx:parent.toBytes(),tapTree:userTree.encode(),leaf:userTree.findLeaf(hex.encode(userCollab))});
 
 const proved:{kind:EpochBatchKind;input:Record<string,unknown>;expected:readonly bigint[];proof:SnarkProof;ms:number}[]=[],vm:{ok:boolean;error?:string;ms:number;forged?:{ok:boolean;error?:string}}[]=[];
@@ -64,12 +64,23 @@ const batchProver=(kind:EpochBatchKind)=>{
  return {prove:async(input:Record<string,unknown>,expected:readonly bigint[])=>{const at=Date.now(),proof=await real.prove(input,expected);proved.push({kind,input,expected,proof,ms:Date.now()-at});return proof;}};
 };
 const clientProver={spend:createRollupProver(artifacts('epoch-spend')),join:createRollupProver(artifacts('epoch-join'))};
+/** The operator's own padding: one zero-value spend or join against the root it names, proved beside the batch. */
+const makePad=async(kind:'spend'|'join',anchor:{rPrev:bigint;rCur:{epoch:number;root:bigint}})=>{
+ const built=await epochPaddingTransfer(hash,{rPrev:anchor.rPrev,rCur:anchor.rCur,self:recipient,width:kind==='join'?2:1});
+ return {slot:built.slot,publics:built.witness.publicSignals as unknown as Spend['publics'],ciphertext:built.ciphertext,
+  prove:()=>clientProver[kind].prove(built.witness.input,built.witness.publicSignals)};
+};
 // Every batch lands, so a refusal is reported per batch rather than ending the run; the VM's cosigned transaction becomes the next head.
 // Batch 0 has no earlier proof, and its deposit signatures would refuse any forged copy first.
+/** A copy carrying the previous batch's proof, or why it cannot even be built: a signed deposit input commits to the output it rewrites. */
+const forgedRun=async(request:StockWireRequest,proof:SnarkProof)=>{
+ try{return await executeVmBinary(DEFAULT_VM_BINARY,forged(request,proof));}
+ catch(error){return {ok:false,error:'the copy cannot be built: '+(error as Error).message};}
+};
 const transport:RollupTransport={
  submit:async request=>{
   const at=Date.now(),r=await executeVmBinary(DEFAULT_VM_BINARY,request),signed=r.ok?{arkTx:r.arkTx!,checkpoints:r.checkpoints!}:request,ms=Date.now()-at,n=vm.length;
-  vm.push({ok:r.ok,...(r.error?{error:r.error}:{}),ms,...(n?{forged:await executeVmBinary(DEFAULT_VM_BINARY,forged(request,proved[n-1]!.proof))}:{})});
+  vm.push({ok:r.ok,...(r.error?{error:r.error}:{}),ms,...(n?{forged:await forgedRun(request,proved[n-1]!.proof)}:{})});
   return {txid:Transaction.fromPSBT(base64.decode(signed.arkTx)).id,checkpointTxids:signed.checkpoints.map(c=>Transaction.fromPSBT(base64.decode(c)).id),signedArkTx:signed.arkTx,signedCheckpointTxs:signed.checkpoints,weights:{ark:0,checkpoints:[]},network:'mutinynet',finality:'operator-preconfirmed'};
  },
  lookup:async()=>undefined,verify:()=>{},unspent:async()=>true,
@@ -83,7 +94,7 @@ const op=await openRollupEpochOperator({directory:join(dir,'operator'),epochLen:
  pin:rollupEpochPin({leaves,manifest:readFileSync(join(keys,'manifest.json')),checkpoint:checkpoint.script,genesisTxid:parent.id,serverKey:hex.encode(server),emulatorKey:hex.encode(emulator)}),
  genesis:{version:1,head:{txid:parent.id,vout:0,value:100_330,sourceTxHex:hex.encode(parent.toBytes())},reserves:{},batches:0},
  clientKey:{spend:vkey('epoch-spend'),join:vkey('epoch-join'),recover:vkey('epoch-spend')},
- prover:{spend:batchProver('spend'),join:batchProver('join'),recover:batchProver('recover')},onDrop:(ids,reason)=>console.log(`dropped ${ids.length}: ${reason}`)});
+ prover:{spend:batchProver('spend'),join:batchProver('join'),recover:batchProver('recover')},makePad,onDrop:(ids,reason)=>console.log(`dropped ${ids.length}: ${reason}`)});
 
 const ask=7n,nk=8n,owner=ownerOf(hash,ROLLUP_DOMAIN,akOf(hash,ask),nk),recipient=rollupRecipientOf(hash,randomField(),randomField(),x25519.utils.randomSecretKey());
 let counter=1000n;
@@ -96,19 +107,12 @@ const client=async(spend:ClientSpend,sel:bigint[],recover?:{origin:number;root:b
  const {root:anchor,...rest}=w.slot,proof=await clientProver[spend.inputs.length===2?'join':'spend'].prove(w.input,w.publicSignals);
  return {id:randomBytes(8).toString('hex'),slot:{...rest,anchor,...(recover?{origin:recover.origin}:{rCur})},publics:w.publicSignals as unknown as Spend['publics'],proof,...(recover?{origin:recover.origin}:{})};
 };
-/** service.ts's padding loop, verbatim but for its queue target. */
-const pad=async(kind:'spend'|'join')=>{
- const {state}=op,built=await epochPaddingTransfer(hash,{rPrev:state.nextAnchorRoot(),rCur:{epoch:state.epoch,root:state.latestRoot()},self:recipient,width:kind==='join'?2:1});
- const proof=await clientProver[kind].prove(built.witness.input,built.witness.publicSignals);
- return {id:'pad-'+randomBytes(8).toString('hex'),slot:built.slot,publics:built.witness.publicSignals as unknown as Spend['publics'],proof,ciphertext:built.ciphertext,receivedAt:Infinity};
-};
 
 const mirror=EpochState.genesis(hash,EPOCH_LEN),rows:string[]=[],failures:string[]=[];
 const fail=(label:string,why:string)=>{failures.push(`${label}: ${why}`);console.log(`FAIL ${label}: ${why}`);};
 async function land(label:string,kind:EpochBatchKind,clients:()=>Promise<Spend[]>){
  const at=Date.now(),list=await clients(),n=op.status().archive.batches,rotates=op.state.rotatesNext();
  for(const s of list)await op.submit(s);
- if(kind!=='recover')op.addPadding(await Promise.all(Array.from({length:BATCH_SLOTS-list.length},()=>pad(kind))));
  const ticked=Date.now(),tick=await op.tick();
  assert.ok(tick&&'txid' in tick,`${label}: ${JSON.stringify(tick)}`);
  const record=JSON.parse(readFileSync(join(dir,'operator','batches',`${n}.json`),'utf8')) as RollupEpochRecord,p=proved[n]!,v=vm[n]!;
@@ -149,6 +153,12 @@ try{
  await land('recover A, the rotation into epoch 2 that archives epoch 0','recover',async()=>[await recover(A!)]);
  await land('recover B, epoch 2, from the epoch-0 archive file','recover',async()=>[await recover(B!)]);
  assert.deepEqual([op.state.epoch,op.state.archive.has(0),[A!,B!].map(note=>op.state.recovered.has(inputNullifierOf(hash,ROLLUP_DOMAIN,note)))],[2,true,[true,true]]);
+ // Group members must fill consecutive slots in their own order, so a real batch is the only proof that the drawn places keep them there.
+ const dummies=[dummy(),dummy()],groupId=groupIdOf(hash,dummies.map(d=>inputNullifierOf(hash,ROLLUP_DOMAIN,d)));
+ const members=dummies.map(d=>({...spendOf([d],[1000n,0n],1000n),groupId,groupSize:2}));
+ const group=await land('spend, epoch 2, a two-member group with its deposits','spend',async()=>Promise.all(members.map((m,i)=>client(m,[0n]).then(s=>({...s,coin:coin(3+i)})))));
+ const placed=group.record.slots.findIndex(s=>s.groupId===String(groupId));
+ assert.deepEqual(group.record.slots.slice(placed,placed+2).map(s=>s.groupSize),[2,2],'the group is still two consecutive slots');
 }catch(error){fail('run',(error as Error).stack??String(error));}
 op.close();
 console.log(`\n${rows.length} batches in ${secs(Date.now()-started)}; ${failures.length?`${failures.length} failure(s):\n${failures.join('\n')}`:'every batch proof verified, and the covenant VM accepted every batch and refused each one carrying the previous batch\'s proof'}`);

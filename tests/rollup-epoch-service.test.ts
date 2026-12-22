@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import fs,{cpSync,existsSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
-import {join} from 'node:path';
+import {basename,join} from 'node:path';
 import {after,test,type TestContext} from 'node:test';
 import {CSVMultisigTapscript,MultisigTapscript,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
 import {x25519} from '@noble/curves/ed25519.js';
@@ -80,7 +80,7 @@ test('an epoch service opens an epoch pool, rotates, and lands a recover batch t
  const recoverTx=net.landed.at(-1)!;
  assert.deepEqual(scriptFromTapLeafScript(recoverTx.getInput(0).tapLeafScript![0]!),pool.batchRecover,'the recover batch spends the head through the recover leaf');
  assert.ok(net.proved.includes('epoch-batch-recover')&&net.proved.includes('epoch-batch-spend'));
- assert.ok(['epoch-spend','epoch-join'].every(c=>net.proved.includes(c)),'padding is proved with the epoch client circuits');
+ assert.ok(net.proved.includes('epoch-spend'),'a spend batch proves its padding with the epoch spend circuit');
  follow(65,1);
  assert.equal(service.status().pool!.root,String(mirror.latestRoot()));
  assert.notEqual(service.status().pool!.root,opened);
@@ -168,11 +168,38 @@ test('epoch padding is proved against the root the next batch opens against',asy
  state.apply('join',joins.map(p=>p.slot));
 });
 
+test('an idle pool proves nothing, and a batch proves the padding it needs itself',async()=>{
+ const net=offline(),service=await ready(net,scratch('rollup-epoch-idle-'),keySet('epoch'),'64');
+ await new Promise(r=>setTimeout(r,3000));
+ assert.deepEqual([net.proved,service.status().pool!.padding],[[],0],'nothing is proved and nothing is in stock while nobody pays');
+ await service.submit(epochSpend(deposit(anchors(service),0n)));
+ await until('the batch lands',()=>service.status().pool!.batches===1,net);
+ assert.deepEqual([net.proved.filter(c=>c==='epoch-spend').length,net.proved.filter(c=>c==='epoch-batch-spend').length],[BATCH_SLOTS-1,1],'nine padding proofs and one batch proof');
+ assert.deepEqual([service.status().pool!.padding,batchesOf(service,0,1)[0]!.slots.length],[0,BATCH_SLOTS]);
+});
+
+test('a pool computes one spend and one batch witness at its opening, and proves nothing',async()=>{
+ const net=offline(),warmed:string[]=[],inputs:unknown[]=[];
+ const prover=(a:{zkey:string})=>({...net.providers.prover(a),warm:async(input:Record<string,unknown>)=>{warmed.push(basename(a.zkey,'.zkey'));inputs.push(input);}});
+ const service=await ready(net,scratch('rollup-epoch-warm-'),keySet('epoch'),'64',{providers:{...net.providers,prover}});
+ await until('both warm-ups are done',()=>warmed.length===2,net);
+ assert.deepEqual([warmed.sort(),net.proved,service.status().pool!.batches],[['epoch-batch-spend','epoch-spend'],[],0]);
+ assert.deepEqual(inputs.map(i=>typeof i),['object','object'],'each warm-up was handed a circuit input');
+});
+
+test('a warm-up that fails is reported once and the pool still lands its first batch',async()=>{
+ const net=offline();
+ const prover=(a:{zkey:string})=>({...net.providers.prover(a),warm:async()=>{throw new Error('the circuit file is unreadable');}});
+ const service=await ready(net,scratch('rollup-epoch-warm-fail-'),keySet('epoch'),'64',{providers:{...net.providers,prover}});
+ await until('the warm-up is reported',()=>net.logs.some(line=>line.startsWith('warm-up: ')),net);
+ await service.submit(epochSpend(deposit(anchors(service),0n)));
+ await until('the batch lands',()=>service.status().pool!.batches===1,net);
+ assert.equal(net.logs.filter(line=>line.startsWith('warm-up: ')).length,1);
+});
+
 test('the stall across a rotation is measured and the pool resumes',async t=>{
  const {net,service}=await bakedPool({epochLen:64,batches:63,record:epochRecord(64)}),pool=()=>service.status().pool!;
  const spend=()=>{const p=pool(),view={epoch:p.epoch,latestRoot:()=>BigInt(p.root),nextAnchorRoot:()=>BigInt(rotatesAt(p.batches,64)?p.root:p.prevNoteRoot!)};return epochSpend(deposit(view as unknown as EpochState,0n));};
- // Two kinds at PADDING_TARGET, filled before the delay starts. A full batch of clients takes no pad, so all of them are stale at the rotation.
- await until('both padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
  net.delay(100);
  await Promise.all(Array.from({length:BATCH_SLOTS},()=>service.submit(spend())));
  await until('the last batch of epoch 0 lands',()=>pool().batches===64,net);
@@ -211,7 +238,6 @@ const userTree=new VtxoScript([collab,CSVMultisigTapscript.encode({timelock:{typ
 async function openAbandonedDeposit(){
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-abandoned-'),state=EpochState.genesis(hash,64);
  const service=await ready(net,directory,keys,'64'),pool=()=>service.status().pool!;
- await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
  const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
  const spend={...epochSpend(deposit(state,BigInt(sats))) as object,coin:await service.depositCoin(ref)} as never;
  const {id,slot}=spend as Stored,sent=net.transport.submit;
@@ -262,7 +288,6 @@ test('a spend admitted when its record cannot be written is still admitted, and 
 
 test('a deposit whose drop can neither be written nor its stale record removed stays pending, and the pool goes on landing',async t=>{
  const net=offline(),directory=scratch('rollup-epoch-unsaved-drop-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
- await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
  const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
  const spend={...epochSpend(deposit(anchors(service),BigInt(sats))) as object,coin:await service.depositCoin(ref)} as never,{id}=spend as Stored,sent=net.transport.submit;
  net.transport.submit=async()=>{throw Object.assign(new Error('the Arkade Service refused the batch'),{refused:true});};
@@ -296,7 +321,6 @@ async function lostRecordBatch(t:TestContext,lose:(directory:string,id:string)=>
  let published=false;
  net.transport.submit=async(request,first)=>{if(published)throw new Error('the emulator already knows this batch');published=true;await submit(request,first);throw new Error('proxy timeout');};
  t.after(()=>{net.transport.submit=submit;});
- await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
  const spend=epochSpend(deposit(anchors(service),0n)) as Stored,opening=service.status().pool!.instance;
  if(atAdmission)lose(directory,spend.id);await service.submit(spend as never);if(!atAdmission)lose(directory,spend.id);
  await until('the batch is published and its answer lost',()=>net.landed.length===1&&net.logs.some(line=>line.includes('proxy timeout')),net);
@@ -324,7 +348,6 @@ test('control: with its record intact, a spend in an unresolved published batch 
 
 test('a dropped deposit whose drop could not be written is removed, so a restart neither knows nor re-admits it',async t=>{
  const net=offline(),directory=scratch('rollup-epoch-drop-restart-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
- await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
  const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
  const spend={...epochSpend(deposit(anchors(service),BigInt(sats))) as object,coin:await service.depositCoin(ref)} as never,{id}=spend as Stored,sent=net.transport.submit;
  net.transport.submit=async()=>{throw Object.assign(new Error('the Arkade Service refused the batch'),{refused:true});};
@@ -526,7 +549,6 @@ test('a dropped deposit whose correction to included cannot be written still rea
 
 test('a spend whose drop can be neither written nor removed is reported once, not on every tick',async t=>{
  const net=offline(),directory=scratch('rollup-epoch-flood-'),service=await ready(net,directory,keySet('epoch'),'64'),pool=()=>service.status().pool!;
- await until('the padding queues are full',()=>pool().padding===4*BATCH_SLOTS,net);
  const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
  const spend={...epochSpend(deposit(anchors(service),BigInt(sats))) as object,coin:await service.depositCoin(ref)} as never,{id}=spend as Stored,sent=net.transport.submit;
  net.transport.submit=async()=>{throw Object.assign(new Error('the Arkade Service refused the batch'),{refused:true});};
@@ -597,7 +619,6 @@ test('/external waits for the batch in flight, then follows the winner though th
  other.addPadding(Array.from({length:BATCH_SLOTS-1},()=>({...epochSpend(deposit(other.state,0n)) as object,receivedAt:Infinity}) as never));
  assert.ok('txid' in (await other.tick())!);
  const winner=net.landed.at(-1)!.id,service=await ready(net,directory,keys);
- await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
  const order:string[]=[],sent=net.transport.submit;
  let reached=false,release=()=>{};
  const waiting=new Promise<void>(r=>{release=r;});
@@ -621,7 +642,6 @@ async function ownBatchLost(t:TestContext,dated?:(first:number)=>Date){
  net.transport.submit=async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await submit(request,first);throw new Error('proxy timeout');};
  net.transport.lookup=async()=>undefined;
  t.after(()=>{net.transport.submit=submit;net.transport.lookup=lookup;net.indexer.getVtxos=getVtxos;});
- await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
  const spend=epochSpend(deposit(anchors(service),0n)) as {id:string};
  await service.submit(spend as never);
  await until('the batch landed and its lost answer blocks the pool',()=>net.landed.length===1&&net.logs.some(line=>line.includes('proxy timeout')),net);
@@ -670,7 +690,6 @@ test('a spend that rode the pool\'s own batch, given up past the grace and follo
  net.transport.submit=async(request,first)=>{if(landed)throw new Error('the emulator already knows this batch');landed=true;await submit(request,first);throw new Error('proxy timeout');};
  net.transport.lookup=async()=>undefined;
  t.after(()=>{net.transport.submit=submit;net.transport.lookup=lookup;});
- await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
  const spend=epochSpend(deposit(anchors(service),0n)) as {id:string};
  await service.submit(spend as never);
  await until('the batch landed and its lost answer blocks the pool',()=>net.landed.length===1&&net.logs.some(line=>line.includes('proxy timeout')),net);
@@ -709,7 +728,6 @@ test('/external of the pool\'s own batch whose answer was lost settles it from i
  net.transport.submit=async(request,first)=>{found.set(request.arkTx,await submit(request,first));throw new Error('proxy timeout');};
  net.transport.lookup=async request=>{if(!indexed)return undefined;looked++;return found.get(request.arkTx);};
  t.after(()=>{net.transport.submit=submit;net.transport.lookup=lookup;});
- await until('the padding queues are full',()=>service.status().pool!.padding===4*BATCH_SLOTS,net);
  const spend=epochSpend(deposit(anchors(service),0n)) as {id:string};
  await service.submit(spend as never);
  await until('the batch landed and its lost answer blocks the pool',()=>net.landed.length===1&&net.logs.some(line=>line.includes('proxy timeout')),net);

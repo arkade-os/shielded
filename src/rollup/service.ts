@@ -13,7 +13,7 @@ import {randomField} from '../../packages/protocol/src/rollup/account.ts';
 import {parseDepositFee,type DepositFee} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import {parseViewKey} from '../../packages/protocol/src/rollup/disclosure.ts';
 import {EpochState} from '../../packages/protocol/src/rollup/epoch.ts';
-import {epochPaddingTransfer} from '../../packages/protocol/src/rollup/epoch-circuit.ts';
+import {epochBatchInput,epochPaddingTransfer} from '../../packages/protocol/src/rollup/epoch-circuit.ts';
 import type {RollupEpochRecord} from '../../packages/protocol/src/rollup/epoch-record.ts';
 import {encodeEpochScan,rotatesAt} from '../../packages/protocol/src/rollup/epoch-scan.ts';
 import {checkpointOf} from '../../packages/protocol/src/rollup/frontier.ts';
@@ -30,18 +30,19 @@ import {rollupEpochPoolTree,ROLLUP_STATE_PACKET,type RollupCoin,type RollupEpoch
 import {epochNfArchivePath} from './epoch-archive-file.ts';
 import {openRollupEpochOperator,type RollupArchive,type RollupEpochOperator,type RollupEpochOperatorOptions,type RollupEpochSpend,type RollupEpochStatus,type RollupPoolCoin,type RollupTimings,type RollupTransport} from './epoch-operator.ts';
 import {loadRollupEpochLeaves,type RollupLeavesSpec} from './leaves.ts';
-import {createRollupProver,type CircuitArtifacts,type RollupProver,type verifyRollupProof} from './prover.ts';
+import {createRollupProver,createWitnessProgram,type CircuitArtifacts,type RollupProver,type verifyRollupProof,type WitnessProgram} from './prover.ts';
 import {carriedReserves,flushRollupIntent,leftoverRenewal,renewalChunks,renewedRollupPool,renewRollupPool,rollupPoolPoints,rollupRenewalDue} from './renewal.ts';
 import {listingsOf,MAX_RESERVES} from './listings.ts';
 import {decodeEpochSpend,encodeEpochSpend,openSpendStore,type CoinRef,type EncodedEpochSpend} from './spend-store.ts';
 import {createRollupTransport} from './transport.ts';
 
 const EPOCH_CIRCUITS=['epoch-spend','epoch-join','epoch-batch-spend','epoch-batch-join','epoch-batch-recover'];
+// The two circuits every lone payment needs keep their witness program running; a join or a recovery is rare enough to pay the start each time.
+const WARM_CIRCUITS=['epoch-spend','epoch-batch-spend'];
 export const EPOCH_KEY_FILES:readonly string[]=['manifest.json',...EPOCH_CIRCUITS.flatMap(c=>[`${c}.wasm`,`${c}.zkey`,`${c}.vkey.json`])];
 const ARCHIVE_FILE=/^epoch-(0|[1-9][0-9]*)\.nf$/;
 export const EPOCH_LEN_FLOOR=64;
-// A batch closes as soon as a spend is admitted, and a lone spend takes ten pads, so two batches' worth stay ready.
-const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000,PADDING_TARGET=2*BATCH_SLOTS;
+const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000;
 // The batch-join setup alone peaked at 4.11 GiB single-threaded; the server process needs room beside it.
 const SETUP_MEMORY_BYTES=6*1024**3,SETUP_ATTEMPTS=3,SETUP_RETRY_MS=10*60_000;
 // arkd sweeps a pool coin at its batch expiry, so the pool moves to a fresh round well before. A batch inherits its
@@ -76,6 +77,7 @@ export interface RollupServiceProviders {
  transport?:RollupTransport;
  prover?(artifacts:CircuitArtifacts):RollupProver;
  verify?:typeof verifyRollupProof;
+ order?:RollupEpochOperatorOptions['order'];
 }
 
 const sha=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('hex');
@@ -214,6 +216,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  let follow:<T>(work:()=>Promise<T>)=>Promise<T>=work=>work();
  // The transaction last seen spending the head, and when: a follow's landing time when the indexer gives none, so the operator's own-batch grace still runs out.
  let spender:{txid:string;at:number}|undefined;
+ const programs:WitnessProgram[]=[];
  const timers=new Set<ReturnType<typeof setTimeout>>();
  const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn();},ms);timers.add(t);return t;};
  const checkpointTimes:number[]=[];
@@ -336,7 +339,13 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  const connect=async(network:StockNetworkInfo)=>{
   const fundingAddress=await withArkWallet(()=>p.wallet?.()??openCustomerArkWallet(identity,network),async ark=>ark.address),info=await (p.info?.()??new RestArkProvider(network.arkUrl).getInfo());
   const checkpoint=validateStockCheckpoint(info.checkpointTapscript,info.forfeitPubkey),indexer=p.indexer??new RestIndexerProvider(network.indexerUrl??network.arkUrl);
-  const prover=(name:string)=>(p.prover??(artifacts=>createRollupProver(artifacts,o.rapidsnark)))({wasm:join(keys,`${name}.wasm`),zkey:join(keys,`${name}.zkey`)});
+  const prover=(name:string)=>{
+   const artifacts={wasm:join(keys,`${name}.wasm`),zkey:join(keys,`${name}.zkey`)};
+   if(p.prover)return p.prover(artifacts);
+   const witness=o.rapidsnark&&WARM_CIRCUITS.includes(name)?createWitnessProgram(artifacts.wasm):undefined;
+   if(witness)programs.push(witness);
+   return createRollupProver(artifacts,o.rapidsnark,undefined,witness);
+  };
   return {fundingAddress,checkpoint,indexer,prover,transport:p.transport??createRollupTransport(network),verify:p.verify};
  };
  const onDrop=(ids:string[],reason:string)=>{for(const id of ids)if(tracked.get(id)?.status==='pending')settle(id,{status:'dropped',reason});};
@@ -349,21 +358,44 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  async function openEpoch(network:StockNetworkInfo,saved:Genesis,epochLen:number){
   const leaves=await epochSpec(saved.token),pool=rollupEpochPoolTree(hex.decode(network.serverKey),hex.decode(network.emulatorKey),leaves,network.exitDelay);
   const {fundingAddress,checkpoint,indexer,prover,transport,verify}=await connect(network),spendKey=readJson(join(keys,'epoch-spend.vkey.json'));
+  const batchProvers={spend:prover('epoch-batch-spend'),join:prover('epoch-batch-join'),recover:prover('epoch-batch-recover')};
+  const clientProvers={spend:prover('epoch-spend'),join:prover('epoch-join')};
+  const padRecipient={spend:padRecipientOf(),join:padRecipientOf()};
+  /** One zero-value spend or join against the root the operator names, sealed to this opening's own recipient for that kind. */
+  const makePad=async(kind:'spend'|'join',anchor:{rPrev:bigint;rCur:{epoch:number;root:bigint}})=>{
+   const built=await epochPaddingTransfer(hash,{rPrev:anchor.rPrev,rCur:anchor.rCur,self:padRecipient[kind],width:kind==='join'?2:1});
+   return {slot:built.slot,publics:built.witness.publicSignals as unknown as RollupSpend['publics'],ciphertext:built.ciphertext,
+    prove:()=>clientProvers[kind].prove(built.witness.input,built.witness.publicSignals)};
+  };
   const operator=await openRollupEpochOperator({directory:join(o.directory,'operator'),epochLen,
    pin:rollupEpochPin({leaves,manifest:readFileSync(join(keys,'manifest.json')),checkpoint:checkpoint.script,genesisTxid:saved.txid,serverKey:network.serverKey,emulatorKey:network.emulatorKey}),
    genesis:saved.archive,leaves,token:saved.token,serverKey:hex.decode(network.serverKey),emulatorKey:hex.decode(network.emulatorKey),exitDelay:network.exitDelay,checkpoint,
    // A recover slot carries the spend client proof, as the recover leaf does.
    clientKey:{spend:spendKey,join:readJson(join(keys,'epoch-join.vkey.json')),recover:spendKey},hash,
-   prover:{spend:prover('epoch-batch-spend'),join:prover('epoch-batch-join'),recover:prover('epoch-batch-recover')},transport,signDeposits,depositFloorMs:DEPOSIT_FLOOR_MS,dustSats:network.dust,batchWaitMs:BATCH_WAIT_MS,joinWaitMs:BATCH_WAIT_MS,
-   onDrop,verify,...(fee?{depositFee:fee.operator}:{})});
+   prover:batchProvers,transport,signDeposits,depositFloorMs:DEPOSIT_FLOOR_MS,dustSats:network.dust,batchWaitMs:BATCH_WAIT_MS,joinWaitMs:BATCH_WAIT_MS,
+   onDrop,verify,makePad,...(p.order?{order:p.order}:{}),...(fee?{depositFee:fee.operator}:{})});
   const address=new ArkAddress(hex.decode(network.serverKey),pool.tree.pkScript.subarray(2),'tark').encode();
   live={operator,network,genesis:saved,address,pool,leaves,indexer};
   await restore(operator);if(stopped)return;instance=randomBytes(8).toString('hex');
   status={...status,phase:'ready',message:'The rollup pool is open.',fundingAddress};
-  run({spend:prover('epoch-spend'),join:prover('epoch-join')});
+  void warmCircuits(operator,clientProvers.spend,batchProvers.spend);
+  run();
  }
 
- function run(clientProvers:Record<'spend'|'join',ReturnType<typeof createRollupProver>>){
+ const padRecipientOf=()=>rollupRecipientOf(hash,randomField(),randomField(),x25519.utils.randomSecretKey());
+ /** One pad witness and one batch witness while the pool is still quiet, so the first payment after a restart is not the slow one. */
+ async function warmCircuits(operator:RollupEpochOperator,client:RollupProver,batch:RollupProver){
+  if(!client.warm&&!batch.warm)return;
+  try{
+   const state=operator.state.clone(),self=padRecipientOf();
+   const pads=[];
+   for(let i=0;i<BATCH_SLOTS;i++)pads.push(await epochPaddingTransfer(hash,{rPrev:state.nextAnchorRoot(),rCur:{epoch:state.epoch,root:state.latestRoot()},self,width:1}));
+   await client.warm?.(pads[0]!.witness.input);
+   await batch.warm?.(epochBatchInput(state.apply('spend',pads.map(p=>p.slot)).witness));
+  }catch(error){log('warm-up: '+(error as Error).message);}
+ }
+
+ function run(){
   const {operator}=live!;let paused=false,ticking:Promise<unknown>|undefined,lastError='',lock:Promise<unknown>=Promise.resolve();
   /** Renewal, listing and /external move the head or reserves, so batches pause and they run one at a time; only a follow goes while a batch is unresolved, since following the winner is what drops it. */
   const exclusive=<T>(work:()=>Promise<T>,following=false)=>{const turn=lock.then(async()=>{paused=true;try{await ticking?.catch(()=>{});if(!following&&operator.status().pending)throw new Error('a submitted batch is unresolved; this waits.');return await work();}finally{paused=false;}});lock=turn.catch(()=>{});return turn;};
@@ -396,20 +428,6 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   };
   // An admitted spend can make a batch due at once; the next scheduled tick would only add up to a second.
   kick=()=>{if(running)again=true;else schedule(0);};
-  /** Keeps a batch's worth of zero spends (one dummy input) or zero joins (two) proved and ready. */
-  const pad=async(kind:'spend'|'join')=>{
-   const recipient=rollupRecipientOf(hash,randomField(),randomField(),x25519.utils.randomSecretKey());
-   while(!stopped){
-    if(operator.padding(kind)>=PADDING_TARGET){await sleep(2000);continue;}
-    try{
-     const {state}=operator;
-     // The root the next batch opens against, not prevNoteRoot: a pad proved just before a rotation then survives it.
-     const built=await epochPaddingTransfer(hash,{rPrev:state.nextAnchorRoot(),rCur:{epoch:state.epoch,root:state.latestRoot()},self:recipient,width:kind==='join'?2:1});
-     const proof=await clientProvers[kind].prove(built.witness.input,built.witness.publicSignals);
-     operator.addPadding([{id:'pad-'+randomBytes(8).toString('hex'),slot:built.slot,publics:built.witness.publicSignals as unknown as RollupSpend['publics'],proof,ciphertext:built.ciphertext,receivedAt:Infinity}]);
-    }catch(error){note(`${kind} padding: `+(error as Error).message);await sleep(10_000);}
-   }
-  };
   const renewalPath=join(o.directory,'renewal.json');
   const settleRenewal=async()=>{
    if(!existsSync(renewalPath))return;
@@ -464,7 +482,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    }catch(error){note('listing: '+(error as Error).message);}
    later(list,LIST_CHECK_MS);
   };
-  const start=()=>{void tick();void pad('spend');void pad('join');void renew();void list();};
+  const start=()=>{void tick();void renew();void list();};
   // A batch started before the leftover intent clears would only be refused, and its deposits dropped.
   if(existsSync(renewalPath))void exclusive(settleRenewal).catch(error=>note('renewal: '+(error as Error).message)).finally(start);else start();
  }
@@ -590,7 +608,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    if(!same(signed.arkTx,s.arkTx)||!same(signed.checkpoint,s.checkpoints[s.vin]!))throw new Error('The signed transactions are not this batch.');
    s.signed=signed;
   },
-  close:()=>{stopped=true;instance=undefined;for(const t of timers)clearTimeout(t);setup?.kill();live?.operator.close();},
+  // The witness programs go before the operator, whose close may throw while a batch is published, so no child is left behind.
+  close:()=>{stopped=true;instance=undefined;for(const t of timers)clearTimeout(t);setup?.kill();for(const program of programs)program.close();live?.operator.close();},
  };
 }
 export type RollupService=Awaited<ReturnType<typeof openRollupService>>;
