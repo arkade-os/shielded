@@ -76,7 +76,7 @@ jobs:
           done
           exit 1
       - run: npm ci
-      - run: node --test tools/native-host.test.mjs tools/native-artifacts.test.mjs
+      - run: node --test tools/native-host.test.mjs tools/native-artifacts.test.mjs tools/native-frontend.test.mjs
       - name: Check Apple entitlement preparation with plutil
         if: runner.os == 'macOS'
         run: node tools/apple-entitlements.check.mjs
