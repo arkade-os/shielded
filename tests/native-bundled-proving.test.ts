@@ -82,12 +82,13 @@ test('opening Send loads both circuit files of a spend from the package and asks
  answers.set('/proving/'+digests['epoch-spend.zkey']+'.bin',()=>new Response(zkey));
  const {loadProvingFile,prefetchProvingKeys}=await import('../src/shielded/prover.ts');
  const status={proving:{spend:{wasm:digests['epoch-spend.wasm'],zkey:digests['epoch-spend.zkey']}}} as RollupPoolStatus;
- const fetcher=bundledProvingFetch(network,digests);
+ const fetcher=bundledProvingFetch(network,digests),packaged=[digests['epoch-spend.wasm'],digests['epoch-spend.zkey']].map(digest=>'/proving/'+digest+'.bin').sort();
  prefetchProvingKeys(status,'spend','',fetcher);
+ assert.deepEqual([...page].sort(),packaged,'opening Send alone starts both reads');
  const urls=epochCircuitUrls('spend',status.proving!);
  assert.deepEqual(await Promise.all([loadProvingFile(urls.wasm,'auto',fetcher),loadProvingFile(urls.zkey,'auto',fetcher)]),[wasm,zkey]);
  assert.deepEqual(asked,[],'a send makes no request for a proving file');
- assert.deepEqual(page.sort(),[digests['epoch-spend.wasm'],digests['epoch-spend.zkey']].map(digest=>'/proving/'+digest+'.bin').sort());
+ assert.deepEqual(page.sort(),packaged,'and the payment reads neither a second time');
 });
 
 test('a package file whose body cannot be read is asked for once, and the payment goes on through the server',async()=>{
