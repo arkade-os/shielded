@@ -66,6 +66,45 @@ test('the Nostr key is derived from the OHTTP key',async()=>{
  const made=await generateOhttpKey();assert.equal(made.nostrPublic,(await loadOhttpKey(made.env))!.nostrPublic);assert.notEqual(made.nostrPublic,key.nostrPublic);
 });
 
+test('a previous key is opened beside the current one, which alone is published',async()=>{
+ const suite=new CipherSuite(KEM_DHKEM_X25519_HKDF_SHA256,KDF_HKDF_SHA256,AEAD_AES_128_GCM);
+ const previousEnv=(await generateOhttpKey()).env,previous=(await loadOhttpKey(previousEnv))!,env=(await generateOhttpKey(previous.keyId)).env;
+ const key=(await loadOhttpKey(env,previousEnv))!,current=(await loadOhttpKey(env))!;
+ assert.deepEqual(key.config,current.config,'/ohttp-keys serves the current key alone');
+ assert.deepEqual([key.previous?.keyId,key.previous?.nostrPublic],[previous.keyId,previous.nostrPublic]);
+ for(const config of [key.config,previous.config]){
+  const client=new OHTTPClient(suite,KeyConfig.select(suite,KeyConfig.parseMultiple(config)),{maxMessageSize:5<<20});
+  const {init,context}=await client.encapsulateRequest(new Request('https://target.example/v1/info'));
+  const opened=await key.server.decapsulateRequest(new Request('https://gateway.example/ohttp',init));
+  assert.equal(opened.request.url,'https://target.example/v1/info');
+  assert.equal((await context.decapsulateResponse(await opened.context.encapsulateResponse(new Response(null,{status:204})))).status,204);
+ }
+});
+
+test('two keys with one id stop the start, and a previous key without a current one leaves the gateway off',async t=>{
+ const {env}=await generateOhttpKey(),{secret,keyId}=split(env);
+ await assert.rejects(loadOhttpKey(env,env),(error:Error)=>{
+  assert.match(error.message,/SHIELDED_OHTTP_PREVIOUS_KEY/);assert.match(error.message,/different key id/);
+  assert.ok(!error.message.includes(secret),'the message must not repeat the key');
+  return true;
+ });
+ await assert.rejects(loadOhttpKey(`${keyId}:${(await generateOhttpKey()).env.split(':')[1]}`,env),/different key id/,'the id alone decides, not the key');
+ const lines:string[]=[];t.mock.method(console,'log',(line:string)=>{lines.push(line);});
+ for(const leaving of [env,`256:${secret}`])assert.equal(await loadOhttpKey(undefined,leaving),undefined,'the gateway is off on SHIELDED_OHTTP_KEY alone');
+ assert.equal(lines.length,2,'and says so, once for each start');
+ assert.ok(lines.every(line=>line.includes('SHIELDED_OHTTP_PREVIOUS_KEY')&&!line.includes(secret)),lines.join(' '));
+ await assert.rejects(loadOhttpKey(env,`256:${secret}`),/SHIELDED_OHTTP_PREVIOUS_KEY/);
+ assert.equal((await loadOhttpKey(env,'  '))!.previous,undefined,'a blank previous key leaves one key live');
+});
+
+test('a generated key never draws the id it is told to avoid',async()=>{
+ const drawn=new Set<number>();
+ for(let i=0;i<64;i++)drawn.add(split((await generateOhttpKey(7)).env).keyId);
+ assert.ok(!drawn.has(7),'the id in use is never drawn again');
+ assert.ok(drawn.size>1,'the other ids are still random');
+ for(const avoid of [-1,256,1.5,Number.NaN])await assert.rejects(generateOhttpKey(avoid),/0 to 255/,String(avoid));
+});
+
 test('the keygen tool writes the key only to a new private file and prints just the id, config and Nostr key',async(t)=>{
  const dir=mkdtempSync(join(tmpdir(),'ohttp-keygen-')),file=join(dir,'ohttp.key'),run=(...args:string[])=>promisify(execFile)(process.execPath,['--import','tsx','tools/ohttp-keygen.ts',...args]);
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -78,4 +117,8 @@ test('the keygen tool writes the key only to a new private file and prints just 
  assert.equal(readFileSync(file,'utf8'),line,'a second run leaves the first key alone');
  await assert.rejects(run(),/Usage/);
  await assert.rejects(run(file,'extra'),/Usage/);
+ await assert.rejects(run(file,'256'),/0 to 255/);
+ const rotated=join(dir,'rotated.key'),{stdout:second}=await run(rotated,String(key.keyId));
+ assert.notEqual(Number(second.slice('key id: '.length,second.indexOf('\n'))),key.keyId,'a rotation draws an id the gateway can hold beside the one in use');
+ assert.ok(!second.includes(secret));
 });

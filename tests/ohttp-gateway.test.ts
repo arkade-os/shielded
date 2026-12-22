@@ -7,21 +7,22 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import express from 'express';
 import {AEAD_AES_128_GCM,CipherSuite,KDF_HKDF_SHA256,KEM_DHKEM_X25519_HKDF_SHA256} from 'hpke';
 import {KeyConfig,OHTTPClient} from 'ohttp-ts';
+import {NATIVE_RELEASE_ENDPOINT} from '../src/native-release.ts';
 import {EXECUTOR_BASE,permitsExecutor} from '../src/shielded/network-privacy.ts';
-import {createOhttpGateway,type OhttpOpen} from '../src/rollup/ohttp-gateway.ts';
+import {createOhttpGateway,gatewayLimits,OHTTP_RATE,type OhttpOpen} from '../src/rollup/ohttp-gateway.ts';
 import {generateOhttpKey,loadOhttpKey,type OhttpGatewayKey} from '../src/rollup/ohttp-keys.ts';
 
 const SUITE=new CipherSuite(KEM_DHKEM_X25519_HKDF_SHA256,KDF_HKDF_SHA256,AEAD_AES_128_GCM);
 const LOOPBACK='http://127.0.0.1:9',TOKEN='per-process-token',ARK='https://ark.example/v1/info';
 const UPSTREAMS=[{origin:'https://ark.example',prefix:'/v1/'},{origin:'https://esplora.example',prefix:'/api/'}];
 const clientOf=(config:Uint8Array)=>new OHTTPClient(SUITE,KeyConfig.select(SUITE,KeyConfig.parseMultiple(config)),{maxMessageSize:5<<20});
-type Options=Partial<Parameters<typeof createOhttpGateway>[0]>&{reply?:(init:RequestInit,url:string)=>Response|Promise<Response>;before?:express.RequestHandler};
-const optionsOf=(key:OhttpGatewayKey,options:Options={})=>({key,upstreams:UPSTREAMS,poolOrigin:'https://pool.example',poolLoopback:LOOPBACK,gatewayToken:TOKEN,...options});
+type Options=Partial<Parameters<typeof createOhttpGateway>[0]>&{reply?:(init:RequestInit,url:string)=>Response|Promise<Response>;before?:express.RequestHandler;env?:string;previousEnv?:string};
+const optionsOf=(key:OhttpGatewayKey,options:Omit<Options,'env'|'previousEnv'>={})=>({key,upstreams:UPSTREAMS,poolOrigin:'https://pool.example',poolLoopback:LOOPBACK,gatewayToken:TOKEN,...options});
 const waits=(init:RequestInit)=>new Promise<Response>((_,reject)=>init.signal!.addEventListener('abort',()=>reject(init.signal!.reason)));
 const until=async(ok:()=>boolean)=>{for(let i=0;i<500&&!ok();i++)await sleep(10);assert.ok(ok(),'the condition never held');};
 
-async function gateway(t:TestContext,{reply=()=>Response.json({ok:true}),before,...options}:Options={}){
- const key=(await loadOhttpKey((await generateOhttpKey()).env))!,calls:{url:string;init:RequestInit}[]=[];
+async function gateway(t:TestContext,{reply=()=>Response.json({ok:true}),before,env,previousEnv,...options}:Options={}){
+ const key=(await loadOhttpKey(env??(await generateOhttpKey()).env,previousEnv))!,calls:{url:string;init:RequestInit}[]=[];
  const upstream=(async(url:string,init:RequestInit)=>{calls.push({url,init});return reply(init,url);}) as unknown as typeof fetch;
  const app=express(),router=createOhttpGateway(optionsOf(key,{fetch:upstream,...options}));if(before)app.use(before);app.use('/api/rollup',router);
  const server=app.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(resolve=>server.close(resolve)));
@@ -86,6 +87,17 @@ test('a pool and an upstream on one origin are told apart by path',async t=>{
  assert.deepEqual(g.calls.map(({url,init})=>[url,new Headers(init.headers).get('x-shielded-gateway')]),[['https://shared.example/v1/info',null],[LOOPBACK+'/api/rollup/status',TOKEN],[LOOPBACK+'/api/ROLLUP/status',TOKEN],['https://shared.example/api/blocks/tip/height',null]],'the token goes to the pool alone, and no spelling of the gateway path leaves');
 });
 
+test('the release list passes to the pool, and no other path under /api/native/',async t=>{
+ const g=await gateway(t),at=(path:string)=>'https://pool.example'+path;
+ assert.equal((await g.open(at(NATIVE_RELEASE_ENDPOINT))).status,200);
+ for(const [path,method] of [[NATIVE_RELEASE_ENDPOINT,'POST'],[NATIVE_RELEASE_ENDPOINT+'/','GET'],[NATIVE_RELEASE_ENDPOINT+'/latest','GET'],['/api/NATIVE/releases','GET'],['/api/Native/Releases','GET'],
+  ['/api/native/release','GET'],['/api/native/','GET'],['/api/native/releases%2f','GET'],['/api/native//releases','GET'],['/api/native/../api/rollup/ohttp','GET'],
+  ['/api/native/release%73','GET'],['/api/native/releases?wallet=hidden','GET']] as const)
+  assert.equal((await g.open(at(path),{method,...(method==='GET'?{}:{body:'{}'})})).status,403,`${method} ${path}`);
+ assert.equal((await g.open(at(NATIVE_RELEASE_ENDPOINT+'?'))).status,200,'an empty query is no query');
+ assert.deepEqual(g.calls.map(({url,init})=>[url,new Headers(init.headers).get('x-shielded-gateway')]),[[LOOPBACK+NATIVE_RELEASE_ENDPOINT,TOKEN],[LOOPBACK+NATIVE_RELEASE_ENDPOINT,TOKEN]],'the pool only ever sees the one path it serves');
+});
+
 test('hostile headers never reach the upstream',async t=>{
  const g=await gateway(t),hostile={'x-forwarded-for':'203.0.113.7',host:'evil.example',cookie:'session=1',authorization:'Bearer stolen','x-shielded-gateway':'guessed'};
  const headers={...hostile,'content-type':'application/json',accept:'application/json'},sealed=await g.seal('https://pool.example/api/rollup/spends',{method:'POST',headers,body:'{"id":"ab"}'});
@@ -148,17 +160,26 @@ test('limits answer instead of hanging',async t=>{
  const stalls=(init:RequestInit)=>new Response(new ReadableStream({start:c=>{c.enqueue(new Uint8Array(1));init.signal!.addEventListener('abort',()=>c.error(init.signal!.reason));}}));
  for(const reply of [waits,stalls])assert.equal((await (await gateway(t,{reply,timeoutMs:500})).open(ARK)).status,504);
  let clock=0;
- const busy=await gateway(t,{rate:2,now:()=>clock});
+ const busy=await gateway(t,{rate:2,burst:2,now:()=>clock});
  for(let i=0;i<2;i++)assert.equal((await busy.open(ARK)).status,200);
  const refused=await busy.post((await busy.seal(ARK)).init.body!);
  assert.equal(refused.status,429);assert.equal(refused.headers.get('retry-after'),'1');assert.equal(busy.calls.length,2);
- clock+=1000;assert.equal((await busy.open(ARK)).status,200,'the next second admits again');
+ clock+=500;assert.equal((await busy.open(ARK)).status,200,'the bucket fills as the clock runs, so half a second buys one');
  for(const rate of [0,1.5,Number('twenty')])assert.throws(()=>createOhttpGateway(optionsOf(busy.key,{rate})),/rate/,`${rate} is not a whole number of requests per second`);
+});
+
+test('an opening wallet spends the burst at once, and every other limit follows the rate',async t=>{
+ let clock=0;const g=await gateway(t,{now:()=>clock});
+ for(let i=0;i<30;i++)assert.equal((await g.open(ARK)).status,200,`request ${i+1} of a wallet opening`);
+ assert.equal((await g.post((await g.seal(ARK)).init.body!)).status,429,'the next one in the same instant waits');
+ clock+=1000;assert.equal((await g.open(ARK)).status,200);
+ assert.deepEqual(gatewayLimits(OHTTP_RATE),{burst:30,slots:32,publications:64,publicationBurst:64,statuses:5,statusBurst:30});
+ assert.deepEqual(gatewayLimits(100),{burst:100,slots:100,publications:200,publicationBurst:200,statuses:25,statusBurst:100},'a higher rate lifts the slots and the events with it');
 });
 
 test('requests beyond the in-flight cap are shed with 503',async t=>{
  let clock=0,hold=true;const gates:(()=>void)[]=[];
- const g=await gateway(t,{rate:33,now:()=>clock,reply:()=>hold&&gates.length<32?new Promise<Response>(resolve=>gates.push(()=>resolve(Response.json({ok:true})))):Response.json({ok:true})});
+ const g=await gateway(t,{rate:33,burst:33,maxInFlight:32,now:()=>clock,reply:()=>hold&&gates.length<32?new Promise<Response>(resolve=>gates.push(()=>resolve(Response.json({ok:true})))):Response.json({ok:true})});
  const held=Array.from({length:32},()=>g.open(ARK));await until(()=>gates.length===32);
  const shed=await g.seal(ARK),refused=await g.post(shed.init.body!);
  assert.equal(refused.status,503);assert.equal(refused.headers.get('retry-after'),'1');assert.equal(g.calls.length,32,'a shed request is never opened');
@@ -228,6 +249,18 @@ test('a request sealed to another key id is refused 400',async t=>{
  assert.equal(g.calls.length,0);
 });
 
+test('a request sealed to the key on its way out is opened, while /ohttp-keys serves the current one alone',async t=>{
+ const previousEnv=(await generateOhttpKey()).env,previous=(await loadOhttpKey(previousEnv))!;
+ const g=await gateway(t,{env:(await generateOhttpKey(previous.keyId)).env,previousEnv});
+ assert.deepEqual(g.config,g.key.config);assert.equal(g.key.previous?.keyId,previous.keyId);
+ assert.notDeepEqual(new Uint8Array(await (await fetch(g.base+'/ohttp-keys')).arrayBuffer()),previous.config,'the key on its way out is not published');
+ const sealed=await clientOf(previous.config).encapsulateRequest(new Request(ARK,{headers:{'x-date':new Date().toUTCString()}}));
+ const outer=await g.post(sealed.init.body!);
+ assert.equal(outer.status,200);assert.equal((await sealed.context.decapsulateResponse(outer)).status,200);
+ assert.equal((await g.open(ARK)).status,200,'the current key opens as before');
+ assert.equal(g.calls.length,2);
+});
+
 test('an outer request typed anything but exactly message/ohttp-req is refused 400',async t=>{
  const g=await gateway(t),sealed=await g.seal(ARK);
  for(const type of ['application/octet-stream','message/ohttp-req; charset=utf-8'])assert.equal((await g.post(sealed.init.body!,type)).status,400,type);
@@ -266,12 +299,12 @@ test('open() answers a sealed request like the HTTP route',async t=>{
 
 test('open() sheds and rate-limits before opening',async t=>{
  let release=()=>{};const held=new Promise<void>(resolve=>{release=resolve;});
- const shed=await gateway(t,{maxInFlight:1,rate:2,now:()=>0,reply:async()=>{await held;return Response.json({ok:true});}});
+ const shed=await gateway(t,{maxInFlight:1,rate:2,burst:2,now:()=>0,reply:async()=>{await held;return Response.json({ok:true});}});
  const first=through(shed.router,await shed.seal(ARK)),again=await shed.seal(ARK);await until(()=>shed.calls.length===1);
  assert.deepEqual(await shed.router.open(bytesOf(again)),{kind:'busy',status:503,retryAfter:1});assert.equal(shed.calls.length,1);
  release();assert.equal((await first).status,200);
  assert.equal((await through(shed.router,again)).status,200,'the shed bytes were neither opened nor counted against the rate');
- let clock=0;const rated=await gateway(t,{rate:1,now:()=>clock});
+ let clock=0;const rated=await gateway(t,{rate:1,burst:1,now:()=>clock});
  assert.equal((await through(rated.router,await rated.seal(ARK))).status,200);
  const over=await rated.seal(ARK);
  assert.deepEqual(await rated.router.open(bytesOf(over)),{kind:'busy',status:429,retryAfter:1});assert.equal(rated.calls.length,1);
@@ -280,7 +313,7 @@ test('open() sheds and rate-limits before opening',async t=>{
 
 test('open() asks room after the replay check: a spent room sheds with 503 and takes neither the rate nor the register',async t=>{
  const lines:string[]=[];t.mock.method(console,'log',(line:string)=>{lines.push(line);});
- let clock=0;const g=await gateway(t,{rate:1,now:()=>clock}),sealed=await g.seal(ARK);
+ let clock=0;const g=await gateway(t,{rate:1,burst:1,now:()=>clock}),sealed=await g.seal(ARK);
  assert.deepEqual(await g.router.open(bytesOf(sealed),{room:()=>false}),{kind:'busy',status:503,retryAfter:1});assert.equal(g.calls.length,0);
  assert.equal((await through(g.router,sealed,{room:()=>true})).status,200,'the shed recorded nothing, and the one rate slot was still free');
  clock=60_000;assert.deepEqual(await g.router.open(bytesOf(sealed),{room:()=>{throw new Error('asked');}}),{kind:'refused'},'a replay never asks');
@@ -298,7 +331,7 @@ test('open() refuses garbage and replays, sharing the register with the HTTP rou
 
 test('open() refuses a copy of a request it already opened, at the cap and over the rate, instead of telling it busy',async t=>{
  let release=()=>{};const held=new Promise<void>(resolve=>{release=resolve;});
- const g=await gateway(t,{maxInFlight:1,rate:2,now:()=>0,reply:async()=>{await held;return Response.json({ok:true});}});
+ const g=await gateway(t,{maxInFlight:1,rate:2,burst:2,now:()=>0,reply:async()=>{await held;return Response.json({ok:true});}});
  const first=await g.seal(ARK),running=through(g.router,first);await until(()=>g.calls.length===1);
  assert.deepEqual(await g.router.open(bytesOf(first)),{kind:'refused'},'a copy of the running request is refused, not shed');
  assert.deepEqual(await g.router.open(bytesOf(await g.seal(ARK))),{kind:'busy',status:503,retryAfter:1},'fresh bytes at the cap are still shed');

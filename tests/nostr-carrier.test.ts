@@ -20,18 +20,24 @@ const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const advance=async(t:TestContext,ms:number)=>{for(let at=0;at<ms;at+=1000){t.mock.timers.tick(1000);await settle();}};
 const holding=()=>{let release=()=>{};const held=new Promise<Response>(resolve=>{release=()=>resolve(Response.json({ok:true}));});return {held,release};};
 
-async function rig(t:TestContext,{relays=[A],reply=()=>Response.json({ok:true}),gateway={},now,open,restarting,cacheBytes}:{relays?:string[];reply?:(url:string)=>Response|Promise<Response>;gateway?:Partial<Parameters<typeof createOhttpGateway>[0]>;now?:()=>number;open?:OhttpOpen;restarting?:{key:OhttpGatewayKey;bus:ReturnType<typeof createNostrBus>};cacheBytes?:number}={}){
- const key=restarting?.key??(await loadOhttpKey((await generateOhttpKey()).env))!,calls:string[]=[],outcomes:string[]=[],bus=restarting?.bus??createNostrBus();
+const clientOf=(config:Uint8Array)=>new OHTTPClient(SUITE,KeyConfig.select(SUITE,KeyConfig.parseMultiple(config)),{maxMessageSize:5<<20});
+
+/** Two keys with different ids, as a rotation holds them. */
+const pair=async()=>{const previousEnv=(await generateOhttpKey()).env,previous=(await loadOhttpKey(previousEnv))!;return {previousEnv,previous,env:(await generateOhttpKey(previous.keyId)).env};};
+
+async function rig(t:TestContext,{relays=[A],reply=()=>Response.json({ok:true}),gateway={},now,open,restarting,cacheBytes,env,previousEnv,rate}:{relays?:string[];reply?:(url:string)=>Response|Promise<Response>;gateway?:Partial<Parameters<typeof createOhttpGateway>[0]>;now?:()=>number;open?:OhttpOpen;restarting?:{key:OhttpGatewayKey;bus:ReturnType<typeof createNostrBus>};cacheBytes?:number;env?:string;previousEnv?:string;rate?:number}={}){
+ const key=restarting?.key??(await loadOhttpKey(env??(await generateOhttpKey()).env,previousEnv))!,calls:string[]=[],outcomes:string[]=[],bus=restarting?.bus??createNostrBus();
  const upstream=(async(url:string)=>{calls.push(url);return reply(url);}) as unknown as typeof fetch;
  const router=createOhttpGateway({key,upstreams:[{origin:'https://ark.example',prefix:'/v1/'}],poolOrigin:'https://pool.example',poolLoopback:'http://127.0.0.1:9',gatewayToken:'token',fetch:upstream,...gateway});
  const opener:OhttpOpen=async(sealed,options)=>{const outcome=await (open??router.open)(sealed,options);outcomes.push(outcome.kind);return outcome;};
- const carrier=startNostrCarrier({open:opener,secret:key.nostrSecret,relays,pool:bus.pool,...(now?{now}:{}),cacheBytes});t.after(()=>carrier.close());await settle();
- const client=new OHTTPClient(SUITE,KeyConfig.select(SUITE,KeyConfig.parseMultiple(key.config)),{maxMessageSize:5<<20});
- const ask=async(url:string,{to=[A],listen=to}:{to?:string[];listen?:string[]}={})=>{
-  const sealed=await client.encapsulateRequest(new Request(url,{headers:{'x-date':new Date().toUTCString()}})),bytes=sealed.init.body as Uint8Array,event=requestEvent(bytes,key.nostrPublic,Date.now()),x=addressOf(bytes),heard=new Map<string,Event[]>();
-  for(const relay of listen){heard.set(relay,[]);bus.pool.subscribeMany([relay],{kinds:[NOSTR_ANSWER_KIND],authors:[key.nostrPublic],'#x':[x]},{onevent:answer=>heard.get(relay)!.push(answer)});}
+ const carrier=startNostrCarrier({open:opener,secret:key.nostrSecret,...(key.previous?{previous:key.previous}:{}),relays,pool:bus.pool,...(now?{now}:{}),...(rate!==undefined?{rate}:{}),cacheBytes});t.after(()=>carrier.close());await settle();
+ const client=clientOf(key.config);
+ const ask=async(url:string,{to=[A],listen=to,as}:{to?:string[];listen?:string[];as?:{client:OHTTPClient;name:string}}={})=>{
+  const name=as?.name??key.nostrPublic;
+  const sealed=await (as?.client??client).encapsulateRequest(new Request(url,{headers:{'x-date':new Date().toUTCString()}})),bytes=sealed.init.body as Uint8Array,event=requestEvent(bytes,name,Date.now()),x=addressOf(bytes),heard=new Map<string,Event[]>();
+  for(const relay of listen){heard.set(relay,[]);bus.pool.subscribeMany([relay],{kinds:[NOSTR_ANSWER_KIND],authors:[name],'#x':[x]},{onevent:answer=>heard.get(relay)!.push(answer)});}
   await Promise.all(bus.pool.publish(to,event));
-  const answer=(relay=listen[0]!)=>readAnswer(heard.get(relay)!,x,key.nostrPublic);
+  const answer=(relay=listen[0]!)=>readAnswer(heard.get(relay)!,x,name);
   const inner=async(relay=listen[0]!)=>{const got=answer(relay);assert.ok(got?.kind==='sealed');return sealed.context.decapsulateResponse(new Response(Buffer.from(got.bytes),{headers:{'content-type':'message/ohttp-res'}}));};
   return {event,bytes,heard,answer,inner};
  };
@@ -75,17 +81,19 @@ test('a shed request gets a status event and no upstream call',async t=>{
  release();await until(()=>first.answer()?.kind==='sealed');assert.equal(g.calls.length,1);
 });
 
-test('status events are capped at 5 a second of the monotonic clock, the rest are counted, and the next second publishes again',async t=>{
+test('statuses draw on a bucket as wide as the gateway burst, so one opening wallet hears every refusal, and the rest are counted',async t=>{
  const lines:string[]=[];t.mock.method(console,'log',(line:string)=>{lines.push(line);});
  let clock=0,tick=0;t.mock.method(performance,'now',()=>tick);
  const {held,release}=holding(),g=await rig(t,{now:()=>clock,gateway:{maxInFlight:1,rate:1000},reply:()=>held});
  await g.ask(ARK);await until(()=>g.calls.length===1);
- for(let i=0;i<8;i++)await g.ask(ARK,{listen:[]});
- await until(()=>g.outcomes.length===8);await quiet();
- assert.equal(g.statuses().length,5,'eight requests were shed, five were told');
- tick=1000;await g.ask(ARK,{listen:[]});await until(()=>g.statuses().length===6);
+ for(let i=0;i<33;i++)await g.ask(ARK,{listen:[]});
+ await until(()=>g.outcomes.length===33);await quiet();
+ assert.equal(g.statuses().length,30,'33 were shed and a whole opening burst was told');
+ tick=1000;for(let i=0;i<6;i++)await g.ask(ARK,{listen:[]});
+ await until(()=>g.outcomes.length===39);await quiet();
+ assert.equal(g.statuses().length,35,'a second fills a quarter of the rate');
  clock=60_000;await Promise.all(g.bus.pool.publish([A],g.forged('not base64!')));await quiet();
- assert.deepEqual(lines,['[nostr] busy 6, status-capped 3, dropped 1']);
+ assert.deepEqual(lines,['[nostr] busy 35, status-capped 4, dropped 1']);
  release();await quiet();
 });
 
@@ -219,6 +227,15 @@ test('a spent outbound budget sheds a new request with a 503 before any upstream
  tick+=1000;await answered();assert.equal(g.calls.length,7);
 });
 
+test('a status does not draw on the outbound budget admission reads',async t=>{
+ t.mock.method(performance,'now',()=>0);let room=()=>true;
+ const relays=Array.from({length:12},(_,i)=>`wss://r${i}.example`);
+ const g=await rig(t,{relays,open:async(_sealed,options)=>{room=options!.room!;await settle();await settle();return {kind:'busy',status:429,retryAfter:1};}});
+ for(let i=0;i<6;i++){const sent=await g.ask(ARK,{to:relays,listen:[relays[0]!]});await until(()=>sent.answer(relays[0]!)?.kind==='status');}
+ assert.equal(g.statuses().length,6,'six refusals went out on twelve relays each, past the 64 of the budget');
+ assert.ok(room(),'and the budget the next request is admitted from is untouched');
+});
+
 test('a re-published answer draws on the outbound budget',async t=>{
  t.mock.method(performance,'now',()=>0);let room=()=>true;
  const g=await rig(t,{relays:[A,B],open:async(_sealed,options)=>{room=options!.room!;return {kind:'sealed',bytes:new Uint8Array(32<<15)};}});
@@ -271,7 +288,7 @@ test('an answer a relay refuses is counted, not thrown',async t=>{
  g.bus.relay(A).accept=false;release();await until(()=>lookups.mock.callCount()>before);await sleep(10);
  assert.equal(sent.answer(),undefined);
  g.bus.relay(A).accept=true;clock=60_000;await Promise.all(g.bus.pool.publish([A],g.forged('not base64!')));await quiet();
- assert.deepEqual(lines,['[nostr] answered 1, unpublished 1, dropped 1']);
+ assert.deepEqual(lines,['[nostr] answered 1, unpublished 1 (a.example), dropped 1']);
 });
 
 test('the carrier logs counts by kind, never an id, a relay or a body',async t=>{
@@ -343,7 +360,7 @@ test('an answer for a relay that cannot be reached is counted unpublished, and t
  release();await until(()=>sent.answer(A)?.kind==='sealed');
  assert.equal(sent.heard.get(B)!.length,0);
  clock=60_000;await Promise.all(g.bus.pool.publish([A],g.forged('not base64!')));await quiet();
- assert.deepEqual(lines,['[nostr] duplicate 1, lost 1, answered 1, unpublished 1, dropped 1']);
+ assert.deepEqual(lines,['[nostr] duplicate 1, lost 1 (b.example), answered 1, unpublished 1 (b.example), dropped 1']);
 });
 
 test('after many requests there is still one subscription per relay, and none was lost',async t=>{
@@ -372,11 +389,63 @@ test('a relay that does not echo the canary in 15 s is closed and subscribed aga
  t.mock.timers.enable({apis:['setTimeout','setInterval']});
  let clock=0;const g=await rig(t,{relays:[A,B],now:()=>clock});g.bus.relay(B).deliver=false;
  await advance(t,30_000);clock=60_000;await advance(t,15_000);
- assert.deepEqual([g.bus.openSubscriptions(),lines],[1,['[nostr] deaf 1']]);
+ assert.deepEqual([g.bus.openSubscriptions(),lines],[1,['[nostr] deaf 1 (b.example)']]);
  g.bus.relay(B).deliver=true;await advance(t,30_000);
  assert.equal(g.bus.openSubscriptions(),2);
  t.mock.timers.reset();
  const sent=await g.ask(ARK,{to:[B],listen:[B]});await until(()=>sent.answer(B)?.kind==='sealed');
+});
+
+test('a relay that keeps refusing is asked again after 30 s, a minute, two, four and eight, then every 15 minutes, and one echo puts it back on every 30 s',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const g=await rig(t,{relays:[A],now:()=>0});
+ Object.assign(g.bus.relay(A),{accept:false,refusal:'blocked'});
+ const canaries=()=>g.bus.attempted.filter(({event})=>event.pubkey===g.key.nostrPublic).length;
+ const asked=async(from:number,to:number)=>{const ticks:number[]=[];for(let tick=from;tick<=to;tick++){const before=canaries();t.mock.timers.tick(30_000);await settle();if(canaries()>before)ticks.push(tick);}return ticks;};
+ assert.deepEqual(await asked(1,92),[1,2,4,8,16,32,62,92],'30 s, then 1, 2, 4 and 8 minutes, then every 15');
+ assert.equal(g.bus.openSubscriptions(),1,'a refusing relay is never closed for it');
+ g.bus.relay(A).accept=true;
+ assert.deepEqual(await asked(93,124),[122,123,124],'one echo puts it back on every 30 s');
+});
+
+test('a relay that cannot be reached, while another one is listening, is tried again on the same steps',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const g=await rig(t,{relays:[A,B]});
+ const lookups=t.mock.method(g.bus.pool,'ensureRelay');
+ g.bus.relay(A).unreachable=true;g.bus.drop(A);
+ await settle();
+ for(const [ms,count] of [[30_000,1],[30_000,1],[30_000,2],[60_000,2],[60_000,3]] as const){t.mock.timers.tick(ms);await settle();await settle();assert.equal(lookups.mock.callCount(),count,`after ${ms} ms`);}
+});
+
+test('while no relay is listening at all, every relay is tried again at the first step',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const g=await rig(t,{relays:[A,B]});
+ const lookups=t.mock.method(g.bus.pool,'ensureRelay');
+ for(const url of [A,B])g.bus.relay(url).unreachable=true;
+ g.bus.drop();
+ await settle();
+ for(const count of [2,4,6]){t.mock.timers.tick(30_000);await settle();await settle();assert.equal(lookups.mock.callCount(),count,'a gateway nobody can reach keeps asking every 30 s');}
+ g.bus.relay(B).unreachable=false;
+ t.mock.timers.tick(30_000);await settle();await settle();
+ assert.equal(g.bus.openSubscriptions(),1,'so it is listening again 30 s after the network is back');
+});
+
+test('a relay that refused and then dropped its socket is subscribed again on the first step, and checked at the next tick',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const g=await rig(t,{relays:[A,B],now:()=>0});
+ Object.assign(g.bus.relay(A),{accept:false,refusal:'blocked'});
+ const canaries=()=>g.bus.attempted.filter(({url,event})=>url===A&&event.pubkey===g.key.nostrPublic).length;
+ await advance(t,240_000);
+ assert.equal(canaries(),4,'four refusals, the fourth bought four minutes');
+ g.bus.relay(A).accept=true;g.bus.drop(A);
+ await advance(t,60_000);
+ assert.equal(g.bus.openSubscriptions(),2,'a lost connection counts apart from a refusal, so it waits the first step');
+ assert.equal(canaries(),5,'and the canary the subscription is checked by is not held back by the refusals');
+ await advance(t,30_000);
+ assert.equal(canaries(),6,'the echo put it back on every 30 s');
+ g.bus.drop(A);
+ await advance(t,30_000);
+ assert.equal(g.bus.openSubscriptions(),2,'and the echo cleared the lost connection it had counted too');
 });
 
 test('a relay that refuses the canary is not taken for deaf and stays subscribed, but one whose canary times out is closed',async t=>{
@@ -385,9 +454,65 @@ test('a relay that refuses the canary is not taken for deaf and stays subscribed
  let clock=0;const g=await rig(t,{relays:[A,B],now:()=>clock});Object.assign(g.bus.relay(B),{accept:false,refusal:'rate-limited: slow down'});
  await advance(t,30_000);clock=60_000;await advance(t,15_000);assert.equal(g.bus.openSubscriptions(),2);
  await Promise.all(g.bus.pool.publish([A],g.forged('not base64!')));await advance(t,1000);
- assert.deepEqual(lines,['[nostr] canary-refused 1, dropped 1']);
+ assert.deepEqual(lines,['[nostr] canary-refused 1 (b.example), dropped 1']);
  Object.assign(g.bus.relay(B),{accept:true,timesOut:true,deliver:false});await advance(t,30_000);
  assert.equal(g.bus.openSubscriptions(),1);
+});
+
+test('a request addressed to the key on its way out is answered under that name, and nothing is signed with the current one',async t=>{
+ const {env,previousEnv,previous}=await pair(),g=await rig(t,{env,previousEnv});
+ const sent=await g.ask(ARK,{as:{client:clientOf(previous.config),name:previous.nostrPublic}});
+ await until(()=>sent.answer()?.kind==='sealed');
+ assert.equal((await sent.inner()).status,200);
+ assert.deepEqual([g.calls,g.answers().length],[[ARK],0]);
+});
+
+test('a request on the key on its way out is told busy under that name too',async t=>{
+ const {env,previousEnv,previous}=await pair(),{held,release}=holding();
+ const g=await rig(t,{env,previousEnv,gateway:{maxInFlight:1},reply:()=>held});
+ const as={client:clientOf(previous.config),name:previous.nostrPublic};
+ const first=await g.ask(ARK,{as});await until(()=>g.calls.length===1);
+ const second=await g.ask(ARK,{as});await until(()=>second.answer()!==undefined);
+ assert.deepEqual(second.answer(),{kind:'status',status:503,retryAfter:1,request:second.event.id});
+ assert.deepEqual(g.bus.published.filter(event=>event.tags.some(tag=>tag[0]==='status')).map(event=>event.pubkey),[previous.nostrPublic],'a wallet hears nothing signed by a name it does not know');
+ assert.equal(g.statuses().length,0,'and the current name says nothing');
+ release();await until(()=>first.answer()?.kind==='sealed');
+});
+
+test('the carrier follows a rate other than the default',async t=>{
+ t.mock.method(performance,'now',()=>0);
+ const g=await rig(t,{rate:100,open:async()=>({kind:'busy',status:429,retryAfter:1})});
+ for(let i=0;i<40;i++)await g.ask(ARK,{listen:[]});
+ await until(()=>g.outcomes.length===40);await quiet();
+ assert.equal(g.statuses().length,40,'the status bucket is as wide as the burst its rate gives, not the default one');
+});
+
+test('a copy re-addressed to the other name is answered under the key its bytes were sealed to',async t=>{
+ const {env,previousEnv,previous}=await pair(),g=await rig(t,{env,previousEnv,relays:[A]});
+ const sent=await g.ask(ARK,{to:[],listen:[A]});
+ await Promise.all(g.bus.pool.publish([A],requestEvent(sent.bytes,previous.nostrPublic,Date.now())));
+ await until(()=>sent.answer(A)?.kind==='sealed');
+ assert.equal((await sent.inner()).status,200);
+ assert.equal(g.bus.published.filter(event=>event.pubkey===previous.nostrPublic).length,0,'the wallet that sealed the bytes hears the answer, whoever re-addressed the copy');
+});
+
+test('an event signed by either gateway key is taken for its own echo, never for a request',async t=>{
+ const lines:string[]=[];t.mock.method(console,'log',(line:string)=>{lines.push(line);});
+ let clock=0;const {env,previousEnv,previous}=await pair(),g=await rig(t,{env,previousEnv,now:()=>clock});
+ g.bus.relay(A).unfiltered=true;
+ for(const secret of [g.key.nostrSecret,previous.nostrSecret])
+  await Promise.all(g.bus.pool.publish([A],finalizeEvent({kind:NOSTR_REQUEST_KIND,tags:[['p',g.key.nostrPublic]],content:base64.encode(randomBytes(40)),created_at:0},secret)));
+ await quiet();
+ clock=60_000;await Promise.all(g.bus.pool.publish([A],g.forged('not base64!')));await quiet();
+ assert.deepEqual([g.outcomes,lines],[[],['[nostr] dropped 1']]);
+});
+
+test('with two keys each relay still holds one subscription, which asks for both names',async t=>{
+ const {env,previousEnv,previous}=await pair(),g=await rig(t,{env,previousEnv,relays:[A,B]});
+ assert.equal(g.bus.openSubscriptions(),2);
+ const sent=await g.ask(ARK,{to:[B],listen:[B],as:{client:clientOf(previous.config),name:previous.nostrPublic}});
+ await until(()=>sent.answer(B)?.kind==='sealed');
+ assert.deepEqual(g.calls,[ARK]);
 });
 
 test('close() destroys the pool, then closes each relay that holds a subscription',async t=>{

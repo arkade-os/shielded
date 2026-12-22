@@ -31,7 +31,8 @@ const app=express();app.disable('x-powered-by');app.set('trust proxy','loopback,
 app.get('/health',(_req,res)=>{const phase=service?.status().phase??'starting';res.status(phase==='blocked'?503:200).json({ok:phase!=='blocked',ready:phase==='ready',phase});});
 app.get('/readyz',(_req,res)=>res.status(service?.ready()?200:503).json({ready:!!service?.ready()}));
 // Off without a key; a malformed key, rate, upstream or relay list, or a PORT or HOST the gateway cannot reach the pool through, stops startup instead. The token is minted per process and never logged: it is the loopback header the pool's per-address limit exempts.
-const ohttpKey=await loadOhttpKey(process.env.SHIELDED_OHTTP_KEY),gatewayToken=ohttpKey?randomBytes(32).toString('hex'):undefined,ohttpHttp=process.env.SHIELDED_OHTTP_HTTP==='1';
+const ohttpKey=await loadOhttpKey(process.env.SHIELDED_OHTTP_KEY,process.env.SHIELDED_OHTTP_PREVIOUS_KEY),gatewayToken=ohttpKey?randomBytes(32).toString('hex'):undefined,ohttpHttp=process.env.SHIELDED_OHTTP_HTTP==='1';
+const ohttpRate=process.env.SHIELDED_OHTTP_RATE?Number(process.env.SHIELDED_OHTTP_RATE):undefined;
 let gateway:ReturnType<typeof createOhttpGateway>|undefined,carrier:{close():void}|undefined,nostrRelays:readonly string[]=[];
 if(ohttpKey&&gatewayToken){
  if(!port)throw new Error('PORT must be a fixed port number while SHIELDED_OHTTP_KEY is set: the gateway reaches the pool at http://127.0.0.1:$PORT.');
@@ -43,11 +44,11 @@ if(ohttpKey&&gatewayToken){
  // The Lightning address service alone gets PATCH and the wallet's bearer, and its pay requests only on this one origin, so no payee can name the host.
  gateway=createOhttpGateway({key:ohttpKey,gatewayToken,http:ohttpHttp,poolOrigin:process.env.SHIELDED_PUBLIC_ORIGIN||'https://shielded.mutinynet.arkade.sh',poolLoopback:`http://127.0.0.1:${port}`,
   upstreams:[{origin:EXECUTOR_BASE,prefix:'/v1/',permits:permitsExecutor},{origin:ark,prefix:'/v1/'},{origin:indexer,prefix:'/v1/indexer/'},{origin:esplora.origin,prefix:esplora.pathname.replace(/\/?$/,'/')},{origin:lnurl,prefix:'/lnurl/',methods:['PATCH'],headers:['authorization']},{origin:lnurl,prefix:'/.well-known/lnurlp/'}],
-  ...(process.env.SHIELDED_OHTTP_RATE?{rate:Number(process.env.SHIELDED_OHTTP_RATE)}:{})});
+  ...(ohttpRate!==undefined?{rate:ohttpRate}:{})});
  app.use('/api/rollup',gateway);
  app.use('/api/rollup',createRendezvousRouter({relays:rfqRelays,fromGateway:gatewayCaller(gatewayToken)}),createSolverRegistryMirror());
 }
-console.log(ohttpKey?`Oblivious HTTP gateway on (key id ${ohttpKey.keyId}, Nostr ${ohttpKey.nostrPublic.slice(0,8)}…, ${nostrRelays.length} relays, HTTP route ${ohttpHttp?'on':'off'}).`:'Oblivious HTTP gateway off.');
+console.log(ohttpKey?`Oblivious HTTP gateway on (key id ${ohttpKey.keyId}, Nostr ${ohttpKey.nostrPublic.slice(0,8)}…, ${ohttpKey.previous?`previous key id ${ohttpKey.previous.keyId}, Nostr ${ohttpKey.previous.nostrPublic.slice(0,8)}…, `:''}${nostrRelays.length} relays, HTTP route ${ohttpHttp?'on':'off'}).`:'Oblivious HTTP gateway off.');
 app.use('/api/rollup',createRollupRouter(()=>service,{allowedOrigins:process.env.SHIELDED_ALLOWED_ORIGINS?.split(',').map(origin=>origin.trim()).filter(Boolean),gatewayToken,privateLightning:!!gateway}));
 for(const old of ['/stock-wallet','/rollup','/lab'])app.get(old,(_req,res)=>res.redirect(301,'/wallet'));
 serveWeb(app,web,data);
@@ -64,7 +65,7 @@ const step=async()=>{
  await service!.step();
  if(service!.ready()){
   // Listening starts only now, so a request is never opened while another instance still owns the pool.
-  if(gateway&&ohttpKey&&!carrier&&!stopping){gateway.listen();carrier=startNostrCarrier({open:gateway.open,secret:ohttpKey.nostrSecret,relays:nostrRelays});console.log(`Nostr carrier listening on ${nostrRelays.length} relays.`);}
+  if(gateway&&ohttpKey&&!carrier&&!stopping){gateway.listen();carrier=startNostrCarrier({open:gateway.open,secret:ohttpKey.nostrSecret,...(ohttpKey.previous?{previous:ohttpKey.previous}:{}),...(ohttpRate!==undefined?{rate:ohttpRate}:{}),relays:nostrRelays});console.log(`Nostr carrier listening on ${nostrRelays.length} relays.`);}
   // v1 data goes only once this instance owns the pool, so the previous instance has stopped using it.
   try{const removed=dropLegacyData(data);if(removed.length)console.log('Removed retired v1 data: '+removed.join(', '));}catch(error){console.error('Could not remove retired v1 data: '+(error as Error).message);}
   return;

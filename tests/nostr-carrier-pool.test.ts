@@ -11,7 +11,7 @@ import {AbstractSimplePool} from 'nostr-tools/abstract-pool';
 import {matchFilters,type Filter} from 'nostr-tools/filter';
 import {finalizeEvent,generateSecretKey,getPublicKey,verifyEvent,type Event} from 'nostr-tools/pure';
 import WebSocket,{WebSocketServer} from 'ws';
-import {addressOf,NOSTR_REQUEST_KIND,readAnswer,requestEvent} from '../packages/protocol/src/nostr-carrier.ts';
+import {addressOf,NOSTR_REQUEST_KIND,readAnswer,refusedByRelay,requestEvent} from '../packages/protocol/src/nostr-carrier.ts';
 import {CappedSocket,startNostrCarrier} from '../src/rollup/nostr-carrier.ts';
 import {createOhttpGateway} from '../src/rollup/ohttp-gateway.ts';
 import {generateOhttpKey,loadOhttpKey} from '../src/rollup/ohttp-keys.ts';
@@ -193,7 +193,7 @@ test('a relay that never answers the upgrade is given up after 10 s and tried ag
  let clock=0;const started=performance.now(),carrier=startNostrCarrier({open:async()=>({kind:'refused'}),secret:generateSecretKey(),relays:[`ws://127.0.0.1:${(server.address() as AddressInfo).port}`],now:()=>clock});t.after(()=>carrier.close());
  const [socket]=await once(server,'connection');clock=60_000;
  await once(socket,'close');const waited=performance.now()-started;
- assert.ok(waited>=9_500&&waited<12_000,`given up after ${Math.round(waited)} ms`);assert.deepEqual(lines,['[nostr] lost 1']);
+ assert.ok(waited>=9_500&&waited<12_000,`given up after ${Math.round(waited)} ms`);assert.deepEqual(lines,['[nostr] lost 1 (127.0.0.1)']);
  const again=once(server,'connection');t.mock.timers.tick(30_000);await again;
 });
 
@@ -240,6 +240,31 @@ test('a socket with more than 4 MiB unsent drops further events, never a REQ or 
  for(const [unsent,type,id] of [[4<<20,'EVENT','at'],[(4<<20)+1,'EVENT','over'],[(4<<20)+1,'REQ','req'],[(4<<20)+1,'CLOSE','close'],[0,'EVENT','after']] as const){Object.defineProperty(socket,'bufferedAmount',{value:unsent,configurable:true});socket.send(JSON.stringify([type,id]));}
  await until(()=>heard.includes('after'));
  assert.deepEqual(heard,['at','req','close','after']);
+});
+
+test('what a real relay refusing, stalling or dropping looks like to refusedByRelay',{timeout:30_000},async t=>{
+ const {url,server}=await relay(t),pool=new AbstractSimplePool({verifyEvent,maxWaitForConnection:3000,websocketImplementation:CappedSocket as never});
+ t.after(()=>pool.destroy());
+ // The event's content names the verdict, so one relay answers each case the way NIP-01 allows.
+ server.on('connection',(socket:any)=>socket.on('message',(data:Buffer)=>{
+  const [type,event]=JSON.parse(String(data)) as [string,Event];
+  if(type!=='EVENT')return;
+  const verdict=event.content;
+  if(verdict==='drop'){socket.close();return;}
+  if(verdict==='silence')return;
+  socket.send(JSON.stringify(verdict==='ok'?['OK',event.id,true,'']:['OK',event.id,false,verdict==='empty'?'':verdict]));
+ }));
+ const secret=generateSecretKey(),send=async(content:string)=>{
+  const relay=await pool.ensureRelay(url);
+  try{await relay.publish(finalizeEvent({kind:NOSTR_REQUEST_KIND,tags:[],content,created_at:Math.floor(Date.now()/1000)},secret));return 'taken';}
+  catch(error){return {message:error instanceof Error?error.message:String(error),refused:refusedByRelay(error)};}
+ };
+ assert.equal(await send('ok'),'taken');
+ for(const [content,refused] of [['blocked',true],['blocked: no new kinds',true],['empty',true],['rate-limited: slow down',true],['duplicate: have this event',false]] as const)
+  assert.deepEqual(await send(content),{message:content==='empty'?'':content,refused},content);
+ assert.deepEqual(await send('silence'),{message:'publish timed out',refused:false},'a local deadline is no refusal');
+ const dropped=await send('drop');
+ assert.ok(typeof dropped==='object'&&!dropped.refused&&/^relay connection closed/.test(dropped.message),`a lost connection is no refusal, not ${JSON.stringify(dropped)}`);
 });
 
 test('two copies of a shed request that arrive in one read each get a status naming their own event',async t=>{

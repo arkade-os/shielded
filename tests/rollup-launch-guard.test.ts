@@ -105,6 +105,15 @@ test('an unset environment still yields epoch 128, and a set one overrides it',(
  for(const value of ['','x'])assert.throws(()=>rollupEpochLenOf({epochLen:given(value)}),/epoch length/,`'${value}' must fail closed`);
 });
 
+test('server.ts opens both gateway keys and hands the carrier the previous key and the rate',()=>{
+ const source=readFileSync('src/server.ts','utf8'),load=/loadOhttpKey\(([^)]*)\)/.exec(source);
+ assert.ok(load,'the key is loaded');
+ for(const name of ['SHIELDED_OHTTP_KEY','SHIELDED_OHTTP_PREVIOUS_KEY'])assert.ok(load[1]!.includes(name),`${name} reaches the loader, or a rotation cuts off every app on the old key`);
+ const at=source.indexOf('startNostrCarrier('),call=source.slice(at,source.indexOf(';',at));
+ assert.ok(at>0,'the carrier is started');
+ for(const handed of ['previous:','rate:'])assert.ok(call.includes(handed),`the carrier is handed ${handed.slice(0,-1)}`);
+});
+
 test('server.ts mounts the gateway ahead of the pool router',()=>{
  const source=readFileSync('src/server.ts','utf8'),gateway=source.indexOf("app.use('/api/rollup',gateway)"),router=source.indexOf("app.use('/api/rollup',createRollupRouter(");
  assert.ok(gateway>0&&router>gateway,"the relay's POST /ohttp must never meet the per-address limit, the starting 503 or the cross-origin check");
