@@ -1,5 +1,10 @@
 {
   "android": { "tor": 4, "direct": 0 },
-  "windows": { "tor": 1, "direct": 0 },
-  "steps": "line-check,first-start,new-wallet"
+  "windows": { "tor": 2, "direct": 0 },
+  "steps": [
+    "first-start,new-wallet,cold-restart,slow-line,diagnostics",
+    "first-start,new-wallet,pull,network-gone",
+    "line-check,first-start,new-wallet,away,network-change",
+    "first-start,new-wallet,pull,away"
+  ]
 }

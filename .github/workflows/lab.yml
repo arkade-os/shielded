@@ -24,7 +24,6 @@ jobs:
     outputs:
       build: ${{ steps.plan.outputs.build }}
       drive: ${{ steps.plan.outputs.drive }}
-      steps: ${{ steps.plan.outputs.steps }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -107,10 +106,10 @@ jobs:
       - name: Start the phone
         if: matrix.platform == 'android'
         shell: bash
-        run: bash lab/emulator.sh ${{ matrix.repeat }}
+        run: bash lab/emulator.sh
       - name: Drive the app
         shell: bash
-        run: node lab/drive.mjs ${{ matrix.platform }} ${{ matrix.mode }} ${{ matrix.repeat }} ${{ matrix.version }} kept out ${{ needs.plan.outputs.steps }}
+        run: node lab/drive.mjs ${{ matrix.platform }} ${{ matrix.mode }} ${{ matrix.repeat }} ${{ matrix.version }} kept out ${{ matrix.steps }}
       - if: ${{ always() && matrix.platform == 'android' }}
         shell: bash
         run: mkdir -p out && grep -vi 'pubkey\|public key' "$RUNNER_TEMP/emulator.log" > out/emulator.log

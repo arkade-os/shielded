@@ -45,8 +45,11 @@ export function phone(kept, note) {
   return {
     shell,
     emulator: (...words) => raw(['emu', ...words]).then(text => text.replace(/\s+/g, ' ')),
-    root: async () => { const said = await raw(['root']).catch(error => error.output); await sleep(3000); await raw(['wait-for-device']); return `${said.trim()}, ${await shell('id -u')}`; },
     async prepare() {
+      // Only the lab's own shell becomes root, for the delay on the line. The app runs as it always does.
+      await raw(['root']).catch(error => note(`root: ${error.output}`));
+      await sleep(3000);
+      await raw(['wait-for-device']);
       await raw(['install', '-r', join(kept, 'app.apk')], { timeout: 300_000 });
       activity = (await shell(`cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${name}`)).split('\n').pop().trim();
       note(`Android ${await shell('getprop ro.build.version.release')}, WebView ${(await shell('dumpsys webviewupdate | grep -m1 "Current WebView package"')).replace(/^.*?:\s*/, '')}, ${await shell('uname -r')}`);
@@ -70,8 +73,11 @@ export function phone(kept, note) {
     network: on => shell(`svc wifi ${on ? 'enable' : 'disable'}; svc data ${on ? 'enable' : 'disable'}`),
     wifi: on => shell(`svc wifi ${on ? 'enable' : 'disable'}`),
     online: async () => /\d/.test((await shell('dumpsys connectivity | grep -m1 "Active default network"')).split(':')[1] ?? ''),
-    // Not on the page: how long Tor allows a circuit, as it saved it.
-    learned: () => shell(`run-as ${name} find . -name circuit_timeouts.json -exec cat {} \\;`).catch(() => ''),
+    /** Every packet the phone sends leaves `extra` ms later, on Wi-Fi and on mobile data, so every round trip takes that much longer. */
+    delay: extra => shell(['eth0', 'wlan0'].map(line => extra ? `tc qdisc replace dev ${line} root netem delay ${extra}ms limit 10000` : `tc qdisc del dev ${line} root`).join('; ')),
+    // Not on the page: the round trip the system measures on every open connection of the phone, and the time Tor allows a circuit, as it saved it.
+    trips: async () => [...(await shell('ss -tin state established')).matchAll(/\brtt:([\d.]+)/g)].map(match => Math.round(match[1])),
+    learned: () => shell(`find /data/data/${name} -name circuit_timeouts.json -exec cat {} \\;`).catch(() => ''),
     crashes: () => raw(['logcat', '-d', '-b', 'crash']).then(text => text.slice(-6000)).catch(() => ''),
     async why() {
       const front = await shell('dumpsys window | grep mCurrentFocus | tail -1').catch(error => error.message);

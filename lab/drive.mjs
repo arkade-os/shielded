@@ -1,5 +1,6 @@
 // Drives one app through a list of steps by its own page and records what the page says, and when.
 //   node lab/drive.mjs <android|windows> <tor|direct> <repeat> <version> <folder with the app> <folder for the results> [steps]
+import { resolve4 } from 'node:dns/promises';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pc, phone } from './devices.mjs';
@@ -92,6 +93,8 @@ async function shot(name) {
   try {
     sensitive = await page.run('window.__lab.hasPhrase()').catch(() => sensitive);
     if (sensitive) return 'none, the page shows words that stay private';
+    // An emulator draws without a graphics chip and is a moment behind its page.
+    if (platform === 'android') await sleep(2000);
     writeFileSync(join(out, file), await device.picture(page));
     return file;
   } catch (error) { return `none, ${error.message}`; }
@@ -235,6 +238,14 @@ async function newWallet(step) {
   await shot(`${step} home`);
 }
 
+async function reconnect(step) {
+  try {
+    await press(DIAL);
+    const { t } = await press(/^Reconnect\b/i, { root: '[role=region],[role=dialog]' });
+    await reach(step, 'up to date after Reconnect', upToDate, t, { limit: 120 });
+    return true;
+  } catch (error) { note(`${step}: ${error.message}`); return false; }
+}
 async function coldRestarts(step) {
   for (let turn = 1; turn <= 5; turn++) {
     const from = await again(), pressed = [];
@@ -250,14 +261,7 @@ async function coldRestarts(step) {
     if (await reach(step, 'balance shows', isHome, from, { each })) await receive(step, from, false);
     await reach(step, 'says connected', connected, from, { each });
     const fresh = await reach(step, 'up to date', upToDate, from, { each });
-    if (!fresh) {
-      try {
-        await press(DIAL);
-        const { t } = await press(/^Reconnect\b/i, { root: '[role=region],[role=dialog]' });
-        pressed.push('Reconnect in the connection panel');
-        await reach(step, 'up to date after Reconnect', upToDate, t, { limit: 120 });
-      } catch (error) { note(`${step} ${turn}: ${error.message}`); }
-    }
+    if (!fresh && await reconnect(step)) pressed.push('Reconnect in the connection panel');
     record(step, 'came up without a press', { from, outcome: fresh && !pressed.length ? 'ok' : pressed.length ? `pressed ${pressed.join(', ')}` : 'never', picture: await shot(`${step} ${turn} end`) });
   }
 }
@@ -295,7 +299,7 @@ async function networkGone(step) {
       const spot = await page.run('window.__lab.spot()').catch(() => undefined);
       if (spot) await device.pull(page, spot);
     }
-    await watch(gone + time * 1000 - 1500);
+    await watch(gone + time * 1000 - 5000);
     record(step, `${name}: while it is gone`, { from: gone, outcome: 'says', words: (await look()).text, picture: await shot(`${step} ${name} gone`) });
     await watch(gone + time * 1000);
     const from = now();
@@ -316,47 +320,82 @@ async function networkChange(step) {
   await sleep(15_000);
 }
 
+/** What was copied, read by pasting it into a field of the lab's own. */
+async function pasted() {
+  await page.run(`(() => { const field = document.createElement('textarea'); field.id = 'lab-paste'; (document.activeElement?.closest('dialog,[role=dialog],[role=region]') ?? document.body).append(field); field.focus(); })()`);
+  await page.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'v', code: 'KeyV', modifiers: 2, windowsVirtualKeyCode: 86, commands: ['paste'] });
+  await sleep(1000);
+  return page.run(`(() => { const field = document.getElementById('lab-paste'); field.remove(); return window.__lab.mask(field.value); })()`);
+}
+
 /** A later version can copy what its connections did. The text stays with the results. */
 async function diagnostics(step) {
   await press(DIAL);
   await sleep(500);
-  if (!await find(/^Copy diagnostics\b/i)) { note(`${step}: this version has no "Copy diagnostics"`); await press(DIAL); return; }
+  if (!await find(/^Copy diagnostics\b/i)) {
+    note(`${step}: this version has no "Copy diagnostics"`);
+    await press(DIAL);
+    await press(/^Receive$/i, { root: 'nav[aria-label="Wallet navigation"]' });
+    await press(/^Copy (address|payment link)$/i);
+    await sleep(1500);
+    return note(`${step}: a copied address comes back as "${await pasted()}"`);
+  }
   const { t } = await press(/^Copy diagnostics\b/i);
   await sleep(1500);
-  const text = await page.run(`window.__lab.mask(${JSON.stringify(await device.clipboard(page))})`);
+  const text = await pasted();
   writeFileSync(join(out, 'diagnostics.txt'), text);
   record(step, 'the text is there', { from: t, to: text.trim() ? now() : undefined, picture: await shot(step) });
 }
 
-/** Whether a delay on the line can be made here, and by which means. */
+/** How long it takes to connect and get one answer: two round trips. */
+async function answerTime(name) {
+  const [address] = await resolve4('connectivitycheck.gstatic.com'), took = [];
+  for (let i = 0; i < 5; i++) {
+    const asked = now(), said = await device.shell(`printf 'HEAD /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | nc -w 9 ${address} 80 | head -1`).catch(error => error.message);
+    took.push(/204/.test(said) ? now() - asked : `none after ${now() - asked}`);
+  }
+  const near = (await device.shell('ping -c 6 -i 0.3 10.0.2.2 | tail -1').catch(() => '')).replace(/^.*= /, '');
+  note(`${name}: connected and answered after ${took.join(', ')} ms; ping to the router ${near || 'none'}`);
+}
+
+/** The start on a line on which every round trip takes 600 ms longer. */
+async function slowLine(step) {
+  await settle(step);
+  note(`${step}: Tor saved ${(await device.learned()).replace(/\s+/g, '').slice(0, 300)}; round trips now ${(await device.trips()).join(', ')} ms`);
+  await answerTime(`${step}, before`);
+  await device.delay(600);
+  await answerTime(`${step}, with the delay`);
+  const from = await again();
+  await paints(step, from);
+  await reach(step, 'says connected', connected, from, { limit: SLOW_LIMIT });
+  await reach(step, 'balance shows', isHome, from, { limit: SLOW_LIMIT });
+  const fresh = await reach(step, 'up to date', upToDate, from, { limit: SLOW_LIMIT });
+  note(`${step}: round trips ${(await device.trips()).join(', ')} ms; Tor saved ${(await device.learned()).replace(/\s+/g, '').slice(0, 300)}`);
+  await shot(`${step} end`);
+  if (!fresh) await reconnect(step);
+  await device.delay(0);
+}
+
+/** Which kinds of delay this phone obeys, and how fast its two networks are without one. */
 async function lineCheck(step) {
   if (platform !== 'android') return;
   const say = async command => note(`${command}\n${(await device.shell(command).catch(error => `failed: ${error.output ?? error.message}`)).slice(0, 1500)}`);
-  const time = async name => {
-    const took = [];
-    for (let i = 0; i < 4; i++) {
-      const asked = now(), said = await device.shell(`printf 'HEAD /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | nc -w 5 connectivitycheck.gstatic.com 80 | head -1`).catch(error => `failed ${error.output ?? error.message}`);
-      took.push(`${now() - asked} ms ${said.trim()}`);
-    }
-    note(`${step} ${name}: to connect and get an answer: ${took.join(' | ')}`);
-  };
-  await say('dumpsys connectivity | grep -m1 "Active default network"');
-  await time('Wi-Fi, no delay');
-  note(`emulator: ${await device.emulator('network', 'delay', '600')} ${await device.emulator('network', 'status')}`);
-  await time('Wi-Fi, emulator delay 600');
+  await answerTime('Wi-Fi');
+  for (const command of ['cmd wifi force-low-latency-mode enabled', 'cmd wifi force-hi-perf-mode enabled', 'iw dev wlan0 get power_save; iw dev wlan0 set power_save off; iw dev wlan0 get power_save']) { await say(command); await answerTime('Wi-Fi after it'); }
+  await say('cmd wifi force-low-latency-mode disabled; cmd wifi force-hi-perf-mode disabled');
+  await answerTime('Wi-Fi with both off again');
+  await device.emulator('network', 'delay', '600');
+  await answerTime('Wi-Fi, the emulator told to wait 600 ms');
   await device.wifi(false); await sleep(8000);
-  await say('dumpsys connectivity | grep -m1 "Active default network"');
-  await time('mobile, emulator delay 600');
+  await answerTime('mobile data, the emulator told to wait 600 ms');
   await device.emulator('network', 'delay', 'none');
-  await time('mobile, no delay');
-  note(`root: ${await device.root()}`);
-  for (const line of ['eth0', 'wlan0']) {
-    if (line === 'wlan0') { await device.wifi(true); await sleep(12_000); }
-    await say(`tc qdisc add dev ${line} root netem delay 600ms; tc qdisc show dev ${line}`);
-    await time(`${line}, tc delay 600`);
-    await say(`tc qdisc del dev ${line} root; tc qdisc show dev ${line}`);
-  }
-  await time('Wi-Fi again, no delay');
+  await answerTime('mobile data');
+  await device.delay(600);
+  await answerTime('mobile data, tc 600 ms');
+  await device.wifi(true); await sleep(12_000);
+  await answerTime('Wi-Fi, tc 600 ms');
+  await device.delay(0);
+  await answerTime('Wi-Fi again');
 }
 
 const STEPS = [
@@ -368,15 +407,16 @@ const STEPS = [
   ['away', '5 away', away],
   ['network-gone', '6 network gone', networkGone],
   ['network-change', '7 Wi-Fi to mobile data', networkChange],
+  ['slow-line', '8 slower line', slowLine],
   ['diagnostics', '10 Copy diagnostics', diagnostics],
 ];
-const plan = STEPS.filter(([id]) => only === 'all' ? id !== 'line-check' && (mode === 'tor' || /start|wallet|diagnostics/.test(id)) && (platform === 'android' || id !== 'network-change') : only.split(',').includes(id));
+const plan = STEPS.filter(([id]) => only === 'all' ? id !== 'line-check' && (mode === 'tor' || /start|wallet|diagnostics/.test(id)) && (platform === 'android' || !/^(network-change|slow-line)$/.test(id)) : only.split(',').includes(id) && (platform === 'android' || id !== 'slow-line'));
 
 await device.prepare();
 let home = false;
 for (const [id, step, run] of plan) {
   console.log(`== ${step}`);
-  if (/restart|pull|away|network|diagnostics/.test(id) && !home) { record(step, 'the step', { from: now(), outcome: 'not started, there is no wallet' }); continue; }
+  if (/restart|pull|away|network|slow|diagnostics/.test(id) && !home) { record(step, 'the step', { from: now(), outcome: 'not started, there is no wallet' }); continue; }
   try { await run(step); } catch (error) {
     record(step, 'the lab', { from: now(), outcome: `stopped: ${error.message}`, words: (await look()).text, picture: await shot(`${step} stopped`) });
   }
