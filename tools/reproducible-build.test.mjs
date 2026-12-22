@@ -60,6 +60,21 @@ test('release package downloads use bounded retries', () => {
   assert.match(read('tools/check-native-model.mjs'), /attempt <= 3/);
 });
 
+test('the Windows build packages an update without the browser runtime and gates its size', () => {
+  const desktop = read('.github/workflows/native.yml').split(/\r?\n  desktop:\r?\n/)[1]?.split(/\r?\n  android:\r?\n/)[0];
+  assert.ok(desktop);
+  assert.match(desktop, /retry-command\.mjs node tools\/native-build\.mjs windows-update \$\{\{ env\.NATIVE_BUILD_FLAG \}\}/);
+  const build = desktop.indexOf('native-build.mjs desktop build'), bundle = desktop.indexOf('native-build.mjs windows-update');
+  assert.ok(build > 0 && build < bundle && bundle < desktop.indexOf('native-artifacts.mjs collect'));
+  assert.match(desktop, /UPDATE_PACKAGE_MAX_BYTES: '104857600'/);
+  assert.match(desktop, /wc -c "\$full" "\$update"/);
+  assert.match(desktop, /test "\$\(wc -c < "\$update"\)" -lt "\$UPDATE_PACKAGE_MAX_BYTES"/);
+  assert.match(desktop, /test "\$\(wc -c < "\$full"\)" -gt "\$UPDATE_PACKAGE_MAX_BYTES"/);
+  const windows = desktop.split(/\r?\n      - /).filter(item => /windows-update|UPDATE_PACKAGE_MAX_BYTES/.test(item));
+  assert.equal(windows.length, 2);
+  for (const step of windows) assert.match(step, /if: runner\.os == 'Windows'/);
+});
+
 test('Android builds reuse only Gradle dependencies on main and back off on cold downloads', () => {
   const native = read('.github/workflows/native.yml');
   const android = native.split(/\r?\n  android:\r?\n/)[1]?.split(/\r?\n  android-update-data:\r?\n/)[0];

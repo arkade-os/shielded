@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WINDOWS_UPDATE_FORMAT } from './native-build.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const origin = 'https://shielded.mutinynet.arkade.sh';
@@ -31,7 +32,7 @@ function groups(platform, profile) {
   const desktop = `src-tauri/target/${profile}/bundle`;
   const mac = `src-tauri/target/universal-apple-darwin/${profile}/bundle`;
   switch (platform) {
-    case 'windows-x86_64': return [{ directory: `${desktop}/nsis`, extension: '.exe', profile }];
+    case 'windows-x86_64': return [{ directory: `${desktop}/nsis`, extension: '-setup.exe', profile, exclude: WINDOWS_UPDATE_FORMAT }, { directory: `${desktop}/nsis`, extension: WINDOWS_UPDATE_FORMAT, profile }];
     case 'linux-x86_64': return [{ directory: `${desktop}/deb`, extension: '.deb', profile }, { directory: `${desktop}/appimage`, extension: '.AppImage', profile }];
     case 'macos-universal': return [{ directory: `${mac}/dmg`, extension: '.dmg', profile }, { directory: `${mac}/macos`, extension: '.app.zip', profile }];
     case 'android-arm64': return [profile, ...(profile === 'release' ? ['debug'] : [])].map(selected => ({ directory: 'src-tauri/gen/android/app/build/outputs/apk', extension: '.apk', profile: selected, segment: selected, requiresSigning: selected === 'release' }));
@@ -45,7 +46,7 @@ export function collectNativeArtifacts(projectRoot, platform, profile, commit) {
   verifyMutinynet(projectRoot);
   const selected = groups(platform, profile).flatMap(group => {
     const directory = join(projectRoot, group.directory);
-    const matches = files(directory).filter(path => path.endsWith(group.extension) && (!group.segment || relative(directory, path).split(/[\\/]/).includes(group.segment)));
+    const matches = files(directory).filter(path => path.endsWith(group.extension) && !(group.exclude && path.endsWith(group.exclude)) && (!group.segment || relative(directory, path).split(/[\\/]/).includes(group.segment)));
     if (!matches.length) throw new Error(`Missing ${group.profile} ${group.extension} artifact in ${group.directory}`);
     return matches.map(path => ({ path, profile: group.profile, requiresSigning: !!group.requiresSigning }));
   });
@@ -79,6 +80,7 @@ export function collectNativeArtifacts(projectRoot, platform, profile, commit) {
     `Reproduction environment: Node ${environment.node}, Rust ${environment.rust}, SOURCE_DATE_EPOCH ${environment.sourceDateEpoch}.`,
     `Lockfile SHA-256 (UTF-8 text, CRLF/CR normalized to LF): npm ${lockfileSha256}; Cargo ${rustLockfileSha256}.`,
     'Wallet networking uses embedded Tor; this workflow does not configure a direct mode.',
+    'Windows builds contain two installers: install the -setup.exe, which carries the offline WebView2 runtime. The -update-setup.exe is only the in-app update for an installation that already has that runtime.',
     'macOS archives preserve the app bundle and executable permissions. These builds are not notarized by this workflow.',
     'The iPhone device IPA is unsigned and needs your own signing and provisioning before installation. The simulator archive runs only in an iOS simulator.',
     'These legacy Android artifacts contain an unsigned release APK and a debug APK using the runner development key.',

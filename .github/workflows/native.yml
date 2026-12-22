@@ -91,6 +91,21 @@ jobs:
         run: node tools/apple-passkey-linkage.check.mjs
       - name: Build desktop package
         run: node tools/retry-command.mjs node tools/native-build.mjs desktop build ${{ env.NATIVE_BUILD_FLAG }} --bundles ${{ matrix.bundle }} ${{ runner.os == 'macOS' && '--target universal-apple-darwin' || '' }}
+      - name: Package the Windows update without the browser runtime
+        if: runner.os == 'Windows'
+        run: node tools/retry-command.mjs node tools/native-build.mjs windows-update ${{ env.NATIVE_BUILD_FLAG }}
+      - name: Check that the browser runtime has not returned to the Windows update
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          UPDATE_PACKAGE_MAX_BYTES: '104857600'
+        run: |
+          nsis="src-tauri/target/$NATIVE_PROFILE/bundle/nsis"
+          update=$(ls -1 "$nsis/"*-update-setup.exe)
+          full=$(ls -1 "$nsis/"*-setup.exe | grep -v -- '-update-setup\.exe$')
+          wc -c "$full" "$update"
+          test "$(wc -c < "$update")" -lt "$UPDATE_PACKAGE_MAX_BYTES"
+          test "$(wc -c < "$full")" -gt "$UPDATE_PACKAGE_MAX_BYTES"
       - name: Verify universal macOS bundle
         if: runner.os == 'macOS'
         shell: bash

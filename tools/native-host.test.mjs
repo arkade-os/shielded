@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { androidVersionCode, nativeArguments, prepareAndroid, protectAndroidManifest } from './native-build.mjs';
+import { androidVersionCode, bundleWindowsUpdate, nativeArguments, prepareAndroid, protectAndroidManifest, WINDOWS_UPDATE_FORMAT } from './native-build.mjs';
 import * as nativeBuild from './native-build.mjs';
 
 const root = new URL('../src-tauri/', import.meta.url);
@@ -85,6 +85,47 @@ test('native hosts register only the supported payment schemes', () => {
     desktop: { schemes: ['bitcoin', 'lightning', 'arkade'] },
     mobile: [{ scheme: ['bitcoin', 'lightning', 'arkade'], appLink: false }],
   });
+});
+
+test('the Windows update package repackages the built program without the browser runtime', () => {
+  const workspace = mkdtempSync(fileURLToPath(new URL('./.native-windows-update-', import.meta.url)));
+  try {
+    for (const profile of ['release', 'debug']) {
+      const nsis = resolve(workspace, 'src-tauri/target', profile, 'bundle/nsis');
+      mkdirSync(nsis, { recursive: true });
+      writeFileSync(resolve(nsis, 'Shielded_0.1.0_x64-setup.exe'), 'full installer with the offline runtime');
+      const calls = [];
+      const execute = (args, cwd) => { calls.push({ args, cwd }); writeFileSync(resolve(nsis, 'Shielded_0.1.0_x64-setup.exe'), 'update installer'); };
+      const args = profile === 'debug' ? ['--debug'] : [];
+      bundleWindowsUpdate(workspace, args, execute);
+      bundleWindowsUpdate(workspace, args, execute);
+      assert.equal(readFileSync(resolve(nsis, 'Shielded_0.1.0_x64-setup.exe'), 'utf8'), 'full installer with the offline runtime');
+      assert.equal(readFileSync(resolve(nsis, `Shielded_0.1.0_x64${WINDOWS_UPDATE_FORMAT}`), 'utf8'), 'update installer');
+      assert.deepEqual(calls[0].args.slice(0, 3 + args.length), ['bundle', '--bundles', 'nsis', ...args]);
+      assert.equal(calls[0].cwd, workspace);
+      assert.deepEqual(JSON.parse(calls[0].args.at(-1)), { bundle: { windows: { webviewInstallMode: { type: 'skip', silent: null } } } });
+      rmSync(resolve(nsis, 'Shielded_0.1.0_x64-setup.exe'));
+      assert.throws(() => bundleWindowsUpdate(workspace, args, execute), /full Windows installer/);
+    }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
+
+test('a Windows update run that left the full installer parked puts it back before packaging again', () => {
+  const workspace = mkdtempSync(fileURLToPath(new URL('./.native-windows-parked-', import.meta.url)));
+  try {
+    const nsis = resolve(workspace, 'src-tauri/target/release/bundle/nsis'), full = 'Shielded_0.1.0_x64-setup.exe';
+    mkdirSync(nsis, { recursive: true });
+    const execute = () => writeFileSync(resolve(nsis, full), 'update installer');
+    const park = () => writeFileSync(resolve(nsis, '..', `${full}.full`), 'full installer with the offline runtime');
+    for (const leftover of ['update installer', undefined]) {
+      park();
+      if (leftover === undefined) rmSync(resolve(nsis, full), { force: true }); else writeFileSync(resolve(nsis, full), leftover);
+      bundleWindowsUpdate(workspace, [], execute);
+      assert.equal(readFileSync(resolve(nsis, full), 'utf8'), 'full installer with the offline runtime');
+      assert.equal(readFileSync(resolve(nsis, `Shielded_0.1.0_x64${WINDOWS_UPDATE_FORMAT}`), 'utf8'), 'update installer');
+      assert.deepEqual(readdirSync(resolve(nsis, '..')), ['nsis']);
+    }
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
 test('build commands reject incompatible hosts and forward Tauri arguments without a shell', () => {
