@@ -1,0 +1,132 @@
+// What a hand does to the machine: start and end the app, press, pull, put it away, take the network.
+import { execFile, spawn } from 'node:child_process';
+import { copyFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const sh = (file, args, options = {}) => new Promise((done, fail) => execFile(file, args, { timeout: 60_000, maxBuffer: 64 << 20, windowsHide: true, ...options },
+  (error, stdout, stderr) => error ? fail(Object.assign(error, { output: `${stdout}${stderr}` })) : done(stdout)));
+const PULL = 280;
+
+export function phone(kept, note) {
+  const name = 'io.arkade.shielded', tool = join(process.env.ANDROID_HOME, 'platform-tools', 'adb');
+  const raw = (args, options) => sh(tool, ['-s', 'emulator-5554', ...args], options);
+  const shell = command => raw(['shell', command]).then(text => text.trim());
+  let corner, activity;
+
+  // The system can put its own window over the app. A person would answer it, so the lab does, and says so.
+  const clear = async () => {
+    const front = await shell('dumpsys window | grep mCurrentFocus | tail -1').catch(() => '');
+    if (front.includes(name) && !/Not Responding/i.test(front)) return;
+    const view = await shell('uiautomator dump /sdcard/lab.xml > /dev/null; cat /sdcard/lab.xml').catch(() => '');
+    note(`in front of the app: ${front.replace(/^.*?\{\S+ \S+ /, '').replace(/\}.*$/, '')}: ${[...view.matchAll(/ text="([^"]+)"/g)].map(match => match[1]).join(' / ').slice(0, 200)}`);
+    const button = ['Wait', 'Don’t allow', "Don't allow", 'Got it', 'OK'].map(text => view.match(new RegExp(` text="${text}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`))).find(Boolean);
+    if (button) { const [left, top, right, bottom] = button.slice(1).map(Number); await shell(`input tap ${(left + right) >> 1} ${(top + bottom) >> 1}`); await sleep(1000); }
+  };
+  const calibrate = async page => {
+    const [width, height] = (await shell('wm size')).match(/(\d+)x(\d+)\s*$/).slice(1).map(Number), x = width >> 1, y = Math.round(height * .45);
+    for (let attempt = 0; attempt < 3 && !corner; attempt++) {
+      await page.run('window.__lab.listen()');
+      const until = Date.now() + 4300;
+      await shell(`input tap ${x} ${y}`);
+      while (Date.now() < until) {
+        const heard = await page.run('window.__lab.heard()');
+        if (heard) corner = { left: x - heard.x * heard.dpr, top: y - heard.y * heard.dpr, dpr: heard.dpr };
+        await sleep(300);
+      }
+      if (!corner) await clear();
+    }
+    if (!corner) throw new Error('touches do not reach the page');
+    note(`the page sits at ${Math.round(corner.left)}, ${Math.round(corner.top)} of ${width}x${height}, scale ${corner.dpr}`);
+  };
+  const place = ({ x, y }) => `${Math.round(x * corner.dpr + corner.left)} ${Math.round(y * corner.dpr + corner.top)}`;
+
+  return {
+    shell,
+    emulator: (...words) => raw(['emu', ...words]).then(text => text.replace(/\s+/g, ' ')),
+    root: async () => { const said = await raw(['root']).catch(error => error.output); await sleep(3000); await raw(['wait-for-device']); return `${said.trim()}, ${await shell('id -u')}`; },
+    async prepare() {
+      await raw(['install', '-r', join(kept, 'app.apk')], { timeout: 300_000 });
+      activity = (await shell(`cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${name}`)).split('\n').pop().trim();
+      note(`Android ${await shell('getprop ro.build.version.release')}, WebView ${(await shell('dumpsys webviewupdate | grep -m1 "Current WebView package"')).replace(/^.*?:\s*/, '')}, ${await shell('uname -r')}`);
+    },
+    launch: () => shell(`am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n ${activity}`),
+    end: () => shell(`am force-stop ${name}`),
+    alive: () => shell(`pidof ${name}`).catch(() => ''),
+    async port() {
+      const pid = await shell(`pidof ${name}`);
+      if (!(await shell('cat /proc/net/unix')).includes(`webview_devtools_remote_${pid}`)) throw new Error('the app has no page yet');
+      await raw(['forward', 'tcp:9222', `localabstract:webview_devtools_remote_${pid}`]);
+      return 9222;
+    },
+    clear,
+    async tap(page, spot) { if (!corner) await calibrate(page); await clear(); await shell(`input tap ${place(spot)}`); },
+    async pull(page, spot) { if (!corner) await calibrate(page); await clear(); await shell(`input swipe ${place(spot)} ${place({ x: spot.x, y: spot.y + PULL })} 500`); },
+    away: () => shell('input keyevent KEYCODE_HOME'),
+    back() { return this.launch(); },
+    picture: () => raw(['exec-out', 'screencap', '-p'], { encoding: 'buffer' }),
+    network: on => shell(`svc wifi ${on ? 'enable' : 'disable'}; svc data ${on ? 'enable' : 'disable'}`),
+    wifi: on => shell(`svc wifi ${on ? 'enable' : 'disable'}`),
+    online: async () => /\d/.test((await shell('dumpsys connectivity | grep -m1 "Active default network"')).split(':')[1] ?? ''),
+    // Not on the page: how long Tor allows a circuit, as it saved it.
+    learned: () => shell(`run-as ${name} find . -name circuit_timeouts.json -exec cat {} \\;`).catch(() => ''),
+    crashes: () => raw(['logcat', '-d', '-b', 'crash']).then(text => text.slice(-6000)).catch(() => ''),
+  };
+}
+
+export function pc(kept, note) {
+  const app = resolve(kept, 'app.exe'), rule = 'NativeLab';
+  let child;
+  const powershell = command => sh('powershell', ['-NoProfile', '-NonInteractive', '-Command', command]).then(text => text.trim());
+  const show = how => powershell(`Add-Type -Namespace Lab -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);'; [Lab.Window]::ShowWindow((Get-Process -Id ${child.pid}).MainWindowHandle, ${how})`);
+  const firewall = (on, program = app) => on
+    ? sh('netsh', ['advfirewall', 'firewall', 'delete', 'rule', `name=${rule}`])
+    : sh('netsh', ['advfirewall', 'firewall', 'add', 'rule', `name=${rule}`, 'dir=out', 'action=block', `program=${program}`, 'enable=yes', 'profile=any']);
+  const running = () => child && child.exitCode === null && child.signalCode === null;
+
+  return {
+    powershell,
+    async prepare() {
+      note(`Windows ${await powershell('[Environment]::OSVersion.Version.ToString()')}`);
+      // The rule is only worth something if it stops a program, so a copy of curl goes first.
+      const probe = resolve(kept, 'probe.exe'), ask = () => sh(probe, ['-s', '-o', 'NUL', '-m', '10', '-w', '%{http_code}', 'http://www.msftconnecttest.com/connecttest.txt']).catch(error => `none (${error.code})`);
+      copyFileSync('C:\\Windows\\System32\\curl.exe', probe);
+      note(`firewall ${(await powershell('(Get-NetFirewallProfile | ForEach-Object { $_.Name + "=" + $_.Enabled }) -join " "'))}`);
+      const before = await ask(); await firewall(false, probe);
+      const during = await ask(); await firewall(true);
+      note(`a program reaches the network: ${before}; with the rule: ${during}; after it: ${await ask()}`);
+    },
+    async launch() {
+      child = spawn(app, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' }, stdio: 'ignore' });
+      child.on('error', error => note(`the app did not start: ${error.message}`));
+    },
+    // The window is closed as a person closes it; only an app that stays is stopped by its number.
+    async end() {
+      if (!running()) return;
+      await sh('taskkill', ['/PID', String(child.pid)]).catch(() => {});
+      for (let i = 0; i < 40 && running(); i++) await sleep(250);
+      if (running()) { note('the app did not end when its window was closed, so it was stopped'); await sh('taskkill', ['/PID', String(child.pid), '/T', '/F']).catch(() => {}); }
+      for (let i = 0; i < 40; i++) { if (!await fetch('http://127.0.0.1:9333/json/version', { signal: AbortSignal.timeout(1000) }).then(() => true, () => false)) return; await sleep(250); }
+    },
+    alive: async () => running() ? String(child.pid) : '',
+    async port() { if (!running()) throw new Error('the app is not running'); return 9333; },
+    clear: async () => {},
+    async tap(page, { x, y }) {
+      for (const [type, buttons] of [['mouseMoved', 0], ['mousePressed', 1], ['mouseReleased', 0]]) await page.call('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1 });
+    },
+    async pull(page, { x, y }) {
+      const mouse = (type, at) => page.call('Input.dispatchMouseEvent', { type, x, y: at, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
+      await mouse('mousePressed', y);
+      for (let i = 1; i <= 20; i++) { await mouse('mouseMoved', y + PULL * i / 20); await sleep(20); }
+      await mouse('mouseReleased', y + PULL);
+    },
+    away: () => show(6),
+    back: () => show(9),
+    picture: async page => Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' }, 30_000)).data, 'base64'),
+    network: on => firewall(on),
+    online: async () => true,
+    learned: () => readFile(join(process.env.APPDATA, 'io.arkade.shielded', 'tor', 'state', 'state', 'circuit_timeouts.json'), 'utf8').catch(() => ''),
+    crashes: async () => '',
+  };
+}

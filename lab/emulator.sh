@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Creates a disposable phone, starts it without a window and waits until it is quiet.
+set -euo pipefail
+export ANDROID_AVD_HOME="$RUNNER_TEMP/lab-avd"
+tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+adb="$ANDROID_HOME/platform-tools/adb"
+image='system-images;android-35;google_apis;x86_64'
+"$tools/sdkmanager" 'platform-tools' 'emulator' "$image" > "$RUNNER_TEMP/sdkmanager.log" || { tail -n 40 "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+mkdir -p "$ANDROID_AVD_HOME"
+echo no | "$tools/avdmanager" create avd --name NativeLab --package "$image" --device pixel_6
+sudo chmod 666 /dev/kvm
+"$ANDROID_HOME/emulator/emulator" -avd NativeLab -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+timeout 300 "$adb" -s emulator-5554 wait-for-device
+for _ in $(seq 1 150); do
+  [[ "$("$adb" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && break
+  sleep 2
+done
+[[ "$("$adb" -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] || { tail -n 80 "$RUNNER_TEMP/emulator.log"; exit 1; }
+"$adb" -s emulator-5554 shell 'svc power stayon true; settings put system screen_off_timeout 1800000; wm dismiss-keyguard'
+# A phone that has just booted is still busy with itself, and would make the first start look slow.
+for _ in $(seq 1 24); do
+  load="$("$adb" -s emulator-5554 shell cat /proc/loadavg | cut -d' ' -f1)"
+  echo "load $load"
+  awk "BEGIN{exit !($load < 1.5)}" && break
+  sleep 5
+done

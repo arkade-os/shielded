@@ -1,0 +1,30 @@
+// Joins the results.json files of a run into Markdown tables: node lab/table.mjs <folder>
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const jobs = readdirSync(process.argv[2], { recursive: true }).filter(name => name.endsWith('results.json')).sort()
+  .map(name => ({ name: name.split(/[\\/]/)[0], ...JSON.parse(readFileSync(join(process.argv[2], name), 'utf8')) }));
+const text = value => String(value ?? '').replace(/\s+/g, ' ').replaceAll('|', '/').trim();
+const number = value => value.toFixed(1);
+const middle = list => { const sorted = [...list].sort((a, b) => a - b), half = sorted.length >> 1; return sorted.length % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2; };
+const cell = rows => {
+  if (!rows.length) return '';
+  const took = rows.filter(row => row.outcome === 'ok' && row.seconds !== null).map(row => row.seconds), good = rows.filter(row => row.outcome === 'ok').length;
+  return `${took.length ? `${number(middle(took))} s (${number(Math.min(...took))} to ${number(Math.max(...took))}), ` : ''}${good} of ${rows.length}`;
+};
+
+console.log('# What a person waits for\n\nMedian (lowest to highest) of the times that got there, and how many of how many did.');
+for (const platform of new Set(jobs.map(job => job.platform))) for (const mode of ['tor', 'direct']) {
+  const here = jobs.filter(job => job.platform === platform && job.mode === mode), versions = [...new Set(here.map(job => job.version))];
+  if (!here.length) continue;
+  const items = [...new Set(here.flatMap(job => job.rows.filter(row => row.outcome !== 'says').map(row => `${row.step}\t${row.item}`)))].sort((a, b) => parseInt(a) - parseInt(b));
+  console.log(`\n## ${platform}, ${mode}\n\n| step | until | ${versions.join(' | ')} |\n|---|---|${versions.map(() => '---|').join('')}`);
+  for (const item of items) {
+    const [step, name] = item.split('\t');
+    console.log(`| ${step} | ${name} | ${versions.map(version => cell(here.filter(job => job.version === version).flatMap(job => job.rows.filter(row => row.step === step && row.item === name)))).join(' | ')} |`);
+  }
+}
+const missed = jobs.flatMap(job => job.rows.filter(row => row.outcome !== 'ok').map(row => `- ${job.name}: ${row.step}, ${row.item}: ${text(row.outcome)}${row.words ? `. On the screen: ${text(row.words).slice(0, 260)}` : ''}${row.picture ? ` (${text(row.picture)})` : ''}`));
+if (missed.length) console.log(`\n## What did not get there, and what the page says without a network\n\n${missed.join('\n')}`);
+const notes = jobs.flatMap(job => job.notes.map(({ at, text: said }) => `- ${job.name} at ${at} s: ${text(said).slice(0, 400)}`));
+if (notes.length) console.log(`\n<details><summary>Notes</summary>\n\n${notes.join('\n')}\n\n</details>`);
