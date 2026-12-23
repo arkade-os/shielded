@@ -15,6 +15,8 @@ import {NATIVE_LOCK,NATIVE_SETUP,nativeLockOf,pendingNativeSetup,prepareNativeSe
 import {PASSKEY} from '../app/src/passkey-record.ts';
 import {passkeyFailureView,passkeyUserName} from '../app/src/shielded-page.ts';
 import {deviceLockFallback,lockedPhrase,lockedReadBack,lockedSecretCache,lockedSecretCreate,masterOfEntropy,newLockedSecret,readNativeSecret,restoreOverLock} from '../app/src/native-locked.ts';
+import {openNativeVault} from '../app/src/native-open.ts';
+import type {NativeStatus} from '../src/native/transport.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {default:WalletOnboarding}=await import('../app/src/WalletOnboarding.tsx');
@@ -128,6 +130,18 @@ test('the fallback setup journal never holds the entropy or the master',async()=
  assert.match(native,/userName:passkeyUserName\(at\),createdAt:at/,'the wallet is dated as its passkey is named');
 });
 
+test('a lock prompt that backgrounds the app publishes nothing and prompts no second time',async()=>{
+ const made=newLockedSecret(12),cache=lockedSecretCache(),storage=memory();use({locked:made.entropy});
+ const started=deferred<NativeStatus>(),published:unknown[]=[];let visible=true;
+ const current=()=>visible;
+ const opening=openNativeVault(()=>started.promise,()=>{visible=false;return open(cache,{},storage);},current,{mode:'tor',current},value=>{published.push(value);});
+ started.resolve({phase:'ready',generation:1,mode:'tor'});
+ assert.equal(await opening,undefined);assert.deepEqual(published,[]);assert.equal(vault.prompts,1);
+ visible=true;
+ const again=await openNativeVault(async()=>({phase:'ready',generation:2,mode:'tor'}),()=>open(cache,{},storage),current,{mode:'tor',current});
+ assert.equal(again?.secret,made.master);assert.equal(vault.prompts,1);
+});
+
 test('an interrupted fallback setup reconciles by tag with one prompt',async()=>{
  const made=newLockedSecret(24),storage=memory();use();
  await assert.rejects(commit(storage,made,async()=>{await lockedSecretCreate(made.entropy);throw new Error('app killed');}),/app killed/);
@@ -136,7 +150,7 @@ test('an interrupted fallback setup reconciles by tag with one prompt',async()=>
  assert.equal(secret,made.master);assert.equal(vault.prompts-prompts,1);
  reconcileNativeSetup(storage,secret,true);
  assert.equal(pendingNativeSetup(storage),undefined);assert.deepEqual(nativeLockOf(storage),{words:24});assert.equal(storage.getItem('shielded-rollup-wallet-created-v1'),'123');
- assert.match(src('NativeWallet.tsx'),/=nativeVaultState\(localStorage,secret,!!read\.locked\);/);
+ assert.match(src('NativeWallet.tsx'),/=>reconciled\?\?=nativeVaultState\(localStorage,value,!!read\.locked\);/);
 });
 
 test('a cancelled lock prompt leaves nothing that blocks a new setup',async()=>{

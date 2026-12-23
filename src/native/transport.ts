@@ -12,6 +12,7 @@ export interface NativeHandle {id:string;ready:Promise<void>;close():void;send(d
 export const encode64=(bytes:Uint8Array)=>{let result='';for(let i=0;i<bytes.length;i+=8192)result+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(result);};
 export const decode64=(value:string)=>Uint8Array.from(atob(value),c=>c.charCodeAt(0));
 const cancelled=()=>new DOMException('Native request was cancelled','AbortError');
+const retired=()=>new Error('Native network generation is retired or paused');
 const admissionLimited=(body:string)=>{try{return JSON.parse(body)?.code==='admission-rate-limit';}catch{return false;}};
 const SESSION_PATH='/.shielded-native-session/';
 export const NATIVE_ONLINE_HOLD_MS=20_000;
@@ -31,6 +32,19 @@ export function watchNativeWake(wake:(cause:NativeWakeCause)=>void,visible:()=>b
  const online=()=>{last=Date.now();lost=false;wake('online');};
  win.addEventListener('online',online);
  return()=>{clearInterval(timer);win.removeEventListener('online',online);};
+}
+
+// Linked by hand rather than with AbortSignal.any: the oldest web views we still declare support for do not have it,
+// and every request but the liveness probe passes through here.
+function joinAbort(first:AbortSignal|undefined,second:AbortSignal){
+ if(!first)return {signal:second,release(){}};
+ const joined=new AbortController();
+ const release=()=>{first.removeEventListener('abort',fromFirst);second.removeEventListener('abort',fromSecond);};
+ const fromFirst=()=>{release();joined.abort(first.reason??cancelled());},fromSecond=()=>{release();joined.abort(second.reason??cancelled());};
+ if(first.aborted)fromFirst();
+ else if(second.aborted)fromSecond();
+ else{first.addEventListener('abort',fromFirst,{once:true});second.addEventListener('abort',fromSecond,{once:true});}
+ return {signal:joined.signal,release};
 }
 
 function abortable<T>(pending:Promise<T>,signal:AbortSignal):Promise<T>{
@@ -78,6 +92,8 @@ export class NativeBridge {
  private pausePending=0;
  private pauseIntent=false;
  private hold?:Promise<void>;private holdSpent=false;
+ // Ends every wait that belongs to a session the moment that session does.
+ private retired=new AbortController();
  private requestedMode:NativeMode='tor';
  constructor(readonly backend:NativeBackend,readonly policy:NativePolicy){}
  private acceptsStatus(status:NativeStatus){
@@ -90,6 +106,7 @@ export class NativeBridge {
   if(status.generation!==this.current.generation||status.phase!=='ready'){
    for(const handle of this.handles)handle.close();
    this.scopes.clear();this.policy.clear();
+   this.retired.abort(retired());this.retired=new AbortController();
   }
   this.current={...status,mode};for(const fn of this.listeners)try{fn(this.current);}catch{}return this.current;
  }
@@ -134,7 +151,7 @@ export class NativeBridge {
    return revision===this.statusRevision?this.acceptStatus({...status,phase:'paused'}):this.current;
   }finally{if(revision===this.statusRevision)++this.statusRevision;this.pausePending--;}
  }
- private check(generation:number){if(this.current.phase!=='ready'||generation!==this.current.generation)throw new Error('Native network generation is retired or paused');}
+ private check(generation:number){if(this.current.phase!=='ready'||generation!==this.current.generation)throw retired();}
  sessionGuard(){const generation=this.current.generation;this.check(generation);return ()=>this.check(generation);}
  bindFetch(fetcher:typeof fetch):typeof fetch {const check=this.sessionGuard();return async(input,init)=>{check();const response=await fetcher(input,init);check();return response;};}
  sessionUrl(input:string){this.check(this.current.generation);const url=nativeUrl(input,this.policy.poolOrigin);url.pathname=SESSION_PATH+this.current.generation+url.pathname.replace(/\/$/,'');return url.href;}
@@ -169,8 +186,11 @@ export class NativeBridge {
   const generation=this.current.generation,bodyText=body&&new TextDecoder('utf-8',{fatal:true}).decode(body);
   const route=explicit??this.policy.classify(url,method,bodyText);
   // Ahead of the scope lease, so a cooling-off period holds no native circuit open.
-  if(!route.probe)await awaitRateLimit(url,signal);
-  await this.awaitOnline(route,signal);
+  const ending=joinAbort(signal,this.retired.signal);
+  try{
+   if(!route.probe)await awaitRateLimit(url,ending.signal);
+   await this.awaitOnline(route,ending.signal);
+  }finally{ending.release();}
   if(signal?.aborted)throw signal.reason??cancelled();
   const lease=await this.scope(route,generation,signal);
   try{this.check(generation);return {request:{generation,requestId,scope:lease.scope.id,url,method,headers,...(body?.length?{bodyBase64:encode64(body)}:{})},release:lease.release};}catch(error){lease.release();throw error;}

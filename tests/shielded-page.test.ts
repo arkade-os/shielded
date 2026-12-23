@@ -10,7 +10,7 @@ import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {BORN,CREATED,SENT,SECRET,activityReceived,createPageWallet,importLegacySent,openPageWallet,pageCache,pageQuoteRoute,pageQuotes,pageSheet,renewPageCoins,restorePageWallet,startPageLightning} from '../app/src/shielded-page.ts';
 import * as page from '../app/src/shielded-page.ts';
 import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
-import {UNCHECKED_NOTES} from '../src/shielded/pool.ts';
+import {UNCHECKED_NOTES,rollupApi} from '../src/shielded/pool.ts';
 import {shieldedHandle} from '../src/shielded/handle.ts';
 import {shieldedSteps} from '../src/shielded/wallet.ts';
 import {walletSource} from './fixtures/styles.ts';
@@ -108,6 +108,19 @@ test('a definitive pool startup failure reports terminal once and does not retry
  const controller=new AbortController(),failure=Object.assign(new Error('denied'),{status:403}),terminal:unknown[]=[];let reads=0;
  await assert.rejects(page.retryPageRead(async()=>{reads++;throw failure;},controller.signal,{delayMs:1,onTerminal:error=>terminal.push(error)}),error=>error===failure);
  assert.equal(reads,1);assert.deepEqual(terminal,[failure]);
+});
+
+test('a startup read tries again after a page from the edge, and stops at a refusal the pool sent',async t=>{
+ const refusal=(body?:unknown)=>rollupApi('/status',undefined,(async()=>body===undefined?new Response('<html>Gateway</html>',{status:403,headers:{'Content-Type':'text/html'}}):Response.json(body,{status:403})) as typeof fetch,1,'https://edge-start.test').then(()=>undefined,(error:unknown)=>error);
+ const edge=await refusal(),own=await refusal({error:'This pool page is closed.'});
+ t.mock.timers.enable({apis:['setTimeout']});
+ const controller=new AbortController();let reads=0;
+ const opening=page.retryPageRead(async()=>{if(++reads===1)throw edge;return 'ready';},controller.signal,{delayMs:1});
+ await flush();assert.equal(reads,1);
+ t.mock.timers.tick(2);assert.equal(await opening,'ready');assert.equal(reads,2);
+ const terminal:unknown[]=[];let again=0;
+ await assert.rejects(page.retryPageRead(async()=>{again++;throw own;},controller.signal,{delayMs:1,onTerminal:error=>terminal.push(error)}),error=>error===own);
+ assert.equal(again,1);assert.deepEqual(terminal,[own]);
 });
 
 test('retiring a page inside retry callbacks cannot report a terminal startup failure',async()=>{

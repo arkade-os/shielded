@@ -114,7 +114,9 @@ test('only an empty vault under a wallet marker gets the lost-vault verdict; a v
  const malformed=memory();prepareNativeSetup(malformed,secret,{created:1});
  assert.throws(()=>nativeVaultState(malformed,'not-a-secret',false),{message:'Invalid native wallet secret.'});assert.ok(malformed.getItem(NATIVE_SETUP));
  const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
- assert.match(native,/const \{pending,lost\}=nativeVaultState\(localStorage,secret,!!read\.locked\);setSetupIntent\(pending\);/);
- assert.match(native,/if\(lost!==undefined&&!resume\)\{connectionPending\.current=false;setupAllowed\.current=true;setSetup\(true\);setLost\(lost\);return;\}/);
+ assert.match(native,/const vaultState=\(value:string\|null\)=>reconciled\?\?=nativeVaultState\(localStorage,value,!!read\.locked\);/,'one reconcile per opening, whether the vault read or the end of the opening asks for it');
+ assert.equal(native.match(/nativeVaultState\(/g)?.length,1);
+ assert.match(native,/const \{pending,lost\}=vaultState\(secret\);setSetupIntent\(pending\);/);
+ assert.match(native,/if\(lost!==undefined&&!resume\)\{retry\.current\.shown\(\);connectionPending\.current=false;setupAllowed\.current=true;setSetup\(true\);setLost\(lost\);return;\}/);
  assert.match(native,/lost=\{lost===undefined\?undefined:\{detail:lost,onErase:\(\)=>\{void clearWallet\(\)\.catch\(fail\);\}\}\}/,'every refused or failed erase reaches the error line');
 });

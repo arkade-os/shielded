@@ -7,7 +7,7 @@ import type {ShieldedNoteRepository,SentRecord} from '../../src/shielded/reposit
 import {epochIdle} from '../../src/shielded/epoch-sync.ts';
 import {rateLimitHolding,rateLimitHoldingMs} from '../../src/shielded/network-privacy.ts';
 import {shieldedSteps,type ShieldedWallet} from '../../src/shielded/wallet.ts';
-import {rejected,type ArkCoin} from '../../src/shielded/pool.ts';
+import {poolEdgePage,rejected,type ArkCoin} from '../../src/shielded/pool.ts';
 import {NoteShortfall,bitcoinTarget,linkAmountRefusal} from '../../src/shielded/rails.ts';
 import {isShieldedHandle,watchHandle,type StepState} from '../../src/shielded/handle.ts';
 import {noRailErrorText,pausedErrorText,satsText,swapRefundText} from './rollup-client.ts';
@@ -166,6 +166,7 @@ type PageBusyGate=ReturnType<typeof pageBusyGate>;
 type PageRetry={delayMs?:number;attempts?:number;gate?:PageBusyGate;fromStore?:boolean;onError?:(error:unknown)=>void;onBusy?:(ms:number)=>void;onTerminal?:(error:unknown)=>void;shouldRetry?:()=>boolean};
 function retryablePageError(error:unknown){
  if(!(error instanceof Error))return false;
+ if(poolEdgePage(error))return true;
  const status=(error as Error&{status?:number}).status;
  if(status!==undefined)return status===408||status===429||status>=500;
  // A sealed read whose three relay attempts brought nothing is as transient as a 5xx; outcome-unknown stays final, since the pool may have run it.
@@ -213,13 +214,13 @@ export function pageActions(changed:()=>void){
  }};
 }
 
-export function openPageWallet<P,W extends {dispose():Promise<void>}>(prepare:()=>Promise<P>,create:(prepared:P)=>Promise<W>,disposeWallet:(wallet:W)=>Promise<void>=wallet=>wallet.dispose(),retry:PageRetry={}){
+export function openPageWallet<P,W extends {dispose():Promise<void>}>(prepare:()=>Promise<P>,create:(prepared:P,signal:AbortSignal)=>Promise<W>,disposeWallet:(wallet:W)=>Promise<void>=wallet=>wallet.dispose(),retry:PageRetry={}){
  let cancelled=false,wallet:W|undefined;
  const controller=new AbortController();
  const dispose=pageClose(()=>disposeWallet(wallet!));
  const ready=(async()=>{
   const prepared=await prepare();if(cancelled)return;
-  await retryPageRead(async()=>{wallet=await create(prepared);return wallet;},controller.signal,retry);
+  await retryPageRead(async()=>{wallet=await create(prepared,controller.signal);return wallet;},controller.signal,retry);
   if(cancelled){if(wallet)await dispose();return;}
   return wallet;
  })();

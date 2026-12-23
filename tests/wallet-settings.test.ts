@@ -198,12 +198,13 @@ test('the native resume screen gets masked figures while the balance is hidden',
  const wallet=page(),snapshot=wallet.slice(wallet.indexOf('onResumeSnapshot({balance:'),wallet.indexOf('},[onResumeSnapshot,'));
  assert.ok(snapshot.includes("onResumeSnapshot({balance:maskAmount(`${sats(balance)} sats`,balanceHidden,'••••• sats'),unshielded:unshielded>0?maskAmount(`${sats(unshielded)} sats`,balanceHidden):undefined,"));
  assert.match(snapshot,/amount:maskAmount\(`[^\n]*`,balanceHidden\)\};/);
- assert.ok(wallet.includes('},[onResumeSnapshot,synced,ready,pageVisible,viewActive,suspended,hidden,balance,unshielded,rows,metadata,assetRevision,balanceHidden]);'));
+ assert.ok(wallet.includes('},[onResumeSnapshot,checkedAt,ready,pageVisible,viewActive,suspended,hidden,balance,unshielded,rows,metadata,assetRevision,balanceHidden]);'));
 });
 
 test('hiding the balance replaces the remembered resume snapshot even before the wallet is ready',()=>{
  const wallet=page();
- assert.ok(wallet.includes('if(!onResumeSnapshot||!balanceHidden&&(!synced||!ready)||!pageVisible||!viewActive||suspended||hidden)return;'),'hidden: sent whatever synced and ready say; shown: as before');
+ assert.ok(wallet.includes('if(!onResumeSnapshot||!balanceHidden&&(checkedAt===undefined||!ready)||!pageVisible||!viewActive||suspended||hidden)return;'),'hidden: sent whether checked and ready or not; shown: only numbers the pool has confirmed');
+ assert.match(wallet,/\n  \}\)\},checkedAt\);\n/,'and with the time of that answer');
 });
 
 test('the web About link hands its click to the wallet, which replaces the Settings entry instead of stacking on it',()=>{

@@ -106,6 +106,21 @@ const nativeHost=async()=>{
  return native;
 };
 
+test('a connection check counts only a success as a healthy connection',async()=>{
+ const {nativeNetwork}=await nativeHost(),answers:number[]=[];
+ Object.defineProperty(globalThis,'__TAURI_INTERNALS__',{value:{invoke:async(command:string)=>{
+  if(command==='native_start'||command==='native_status')return {phase:'ready',generation:1,mode:'tor'};
+  if(command==='native_scope')return {id:'scope',generation:1};
+  if(command==='native_http')return {generation:1,status:answers.shift()??200,headers:[],bodyBase64:'e30='};
+  return undefined;
+ },transformCallback:(fn:unknown)=>fn,unregisterCallback(){}},configurable:true});
+ for(const status of [404,502]){
+  answers.push(status);
+  await assert.rejects(nativeNetwork.check(new AbortController().signal),new RegExp(String(status)));
+ }
+ await nativeNetwork.check(new AbortController().signal);
+});
+
 test('wallet and companion share a concurrent operator info read only within a single native provider',async t=>{
  const {nativeWalletProviders}=await nativeHost(),url='https://ark.example';
  const provider=()=>nativeWalletProviders(url,url).arkProvider,shared=provider(),another=provider();

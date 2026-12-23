@@ -24,7 +24,7 @@ import {HELD_NOTES,UNCHECKED_NOTES,poolApiOf,rejected,type ArkCoin,type PoolApi,
 import {POOL_FLOOR_LINE} from '../src/shielded/rails.ts';
 import {recentPoolStatus} from '../src/shielded/pool.ts';
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
-import {errorText,failedSend,historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
+import {errorText,failedSend,historyDirection,openPageWallet,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
 import {lightningRails,lnurlShieldedRail} from '../src/shielded/lightning.ts';
 import {contactNameOf,contactNames} from '../app/src/wallet-contacts.ts';
@@ -67,10 +67,10 @@ const fetcherOf=(api:PoolApi)=>(async(url:string)=>{
  try{return new Response(JSON.stringify(await api(String(url).replace('/api/rollup',''))),{status:200});}
  catch(error){return new Response(JSON.stringify({error:(error as Error).message}),{status:(error as {status?:number}).status??404});}
 }) as unknown as typeof fetch;
-const opening=(o:{batches?:number;status?:RollupPoolStatus;repository?:InMemoryShieldedNoteRepository;fetcher?:typeof fetch;secret?:string;bornAt?:number;onArkAddress?:(address:string)=>void;depositFee?:DepositFee;maxDepositFee?:DepositFeeSchedule;indexer?:object;networkPrivacy?:boolean;onSyncProgress?:SyncProgressObserver}={})=>
+const opening=(o:{batches?:number;status?:RollupPoolStatus;repository?:InMemoryShieldedNoteRepository;fetcher?:typeof fetch;secret?:string;bornAt?:number;onArkAddress?:(address:string)=>void;depositFee?:DepositFee;maxDepositFee?:DepositFeeSchedule;indexer?:object;networkPrivacy?:boolean;onSyncProgress?:SyncProgressObserver;origin?:string;signal?:AbortSignal}={})=>
  ShieldedWallet.create({identity:SingleKey.fromHex(o.secret??'11'.repeat(32)),arkProvider:ark,indexerProvider:(o.indexer??indexer) as never,onchainProvider:onchain,
   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository()},settlementConfig:false,walletMode:'static',
-  pool:{origin:'',status:o.status??status(o.batches??0,undefined,o.depositFee)},secret:o.secret??'11'.repeat(32),hash,prover,
+  pool:{origin:o.origin??'',status:o.status??status(o.batches??0,undefined,o.depositFee)},secret:o.secret??'11'.repeat(32),hash,prover,signal:o.signal,
   fetcher:o.fetcher??poolFetcher(o.batches??0,undefined,o.depositFee).fetcher,networkPrivacy:o.networkPrivacy,onSyncProgress:o.onSyncProgress,...(o.repository?{shieldedRepository:o.repository}:{}),...(o.bornAt?{bornAt:o.bornAt}:{}),...(o.onArkAddress?{onArkAddress:o.onArkAddress}:{}),...(o.maxDepositFee?{maxDepositFee:o.maxDepositFee}:{})});
 /** Start-up finished, which is what most tests assume; `opening` is for the few that watch it run. */
 const open=async(o:Parameters<typeof opening>[0]={})=>{const wallet=await opening(o);await wallet.started;return wallet;};
@@ -505,6 +505,28 @@ test('an offline open leaves the notes unchecked, and the tick whose load checks
   pool.down=false;await (wallet as any).tick();
   assert.deepEqual([wallet.unchecked,seen.includes(false)],[false,true]);
  }finally{await wallet.dispose();}
+});
+
+test('the numbers are dated with the pool\'s last answer, and carry no time while the notes are unchecked or behind',async()=>{
+ const {wallet,pool}=await offlineWallet();
+ try{
+  assert.equal(wallet.checkedAt,undefined);
+  pool.down=false;const from=Date.now();await (wallet as any).tick();const answered=wallet.checkedAt!;
+  assert.ok(answered>=from&&answered<=Date.now());
+  pool.down=true;while(Date.now()===answered)await setImmediate();await (wallet as any).tick();
+  assert.equal(wallet.checkedAt,answered,'a read that fails does not make them newer');
+  const {status}=wallet.pool;wallet.pool.status={...status,pool:{...status.pool!,batches:wallet.batchCount()+1}};
+  assert.equal(wallet.checkedAt,undefined,'a batch this account has not read may have changed them');
+ }finally{await wallet.dispose();}
+});
+
+test('an opening nobody waits for any more ends at once, behind a pool limit too',async()=>{
+ let limited=0,asked!:()=>void;const refused=new Promise<void>(resolve=>{asked=resolve;});
+ const fetcher=(async(url:string)=>{if(String(url).endsWith('/status'))return Response.json(status(4));limited++;asked();return new Response('error code: 1015',{status:429,headers:{'Retry-After':'12'}});}) as unknown as typeof fetch;
+ const session=openPageWallet(async()=>undefined,(_,signal)=>opening({batches:4,origin:'https://closing-opening.test',fetcher,networkPrivacy:true,signal}));session.ready.catch(()=>{});
+ await refused;await setImmediate();
+ const from=performance.now();await session.close();
+ assert.ok(performance.now()-from<8_000,'the limit is 12 s');assert.equal(limited,1);
 });
 
 test('the note summary reads the notes a payment may choose now apart from held ones, per asset, and is empty, not a throw, until the account can anchor',async()=>{
