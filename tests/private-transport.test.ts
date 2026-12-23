@@ -234,12 +234,13 @@ test('reconcile passes the caller\'s verdict to the journal and still reports wh
 });
 
 test('reconcile hands the journal the wallet\'s count as it stands once the id round is done',async t=>{
- let count=5;const g=await rig(t,{reply:url=>{if(url.endsWith('/spends'))return Response.json({id:ID},{status:202});count=Math.max(count,6);return Response.json({status:'pending'});}});
+ let count=5,held=false;const g=await rig(t,{reply:url=>{if(url.endsWith('/spends'))return Response.json({id:ID},{status:202});count=Math.max(count,6);return held?Response.json({status:'pending'}):Response.json({error:'Unknown spend.'},{status:404});}});
  const start=Date.now();let at=start;t.mock.method(Date,'now',()=>at);
  assert.equal((await g.transport.fetch('/api/rollup/spends',spendPost(ID,'17'))).status,202);
  at=start+3_600_001+PRIVATE_GRACE_MS;const wallet={settledNullifiers:()=>false,settledDeposit:async()=>undefined,batchCount:()=>count};
  assert.deepEqual([await g.transport.reconcile(wallet),await g.transport.reconcile(wallet)],[true,true]);
- count=7;assert.equal(await g.transport.reconcile(wallet),false);
+ count=7;held=true;assert.equal(await g.transport.reconcile(wallet),true,'the pool still holds it');
+ held=false;assert.equal(await g.transport.reconcile(wallet),false);
 });
 
 test('the sealed path asks a shield\'s coin, not its nullifiers, and releases on the coin alone',async t=>{

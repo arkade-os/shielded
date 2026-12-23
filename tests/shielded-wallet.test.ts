@@ -1741,6 +1741,7 @@ test('a 404 the pool cannot vouch for never reads included for another spend of 
   const other=await twin.account.spend({input:note!,withdraw:400n,program:new Uint8Array(32).fill(7)},twin.self);
   const handle=await wallet.withdraw(POOL_ADDRESS,400n);void settledOf(handle);
   await until(()=>seen.posts===5);pool.land('spend',[posted(other)]);
+  await until(()=>wallet.shieldedHistory().at(-1)?.kind==='withdraw');
   await until(()=>seen.posts>0&&Date.now()-seen.postedAt>NATIVE_GRACE_MS+60_000||handle.status!=='pending',NATIVE_GRACE_MS+70_000);await flush();
   assert.deepEqual([handle.status,wallet.inFlight.size,wallet.shieldedHistory().at(-1)?.kind],['pending',1,'withdraw'],'the account shows the same note spent by another spend, not by this one');
  }finally{t.mock.timers.reset();await wallet.dispose();await twin.dispose();}

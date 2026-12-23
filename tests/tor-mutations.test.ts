@@ -225,12 +225,12 @@ test('the reader\'s release leaves another origin alone and reports nothing to f
  assert.deepEqual(journal.pendingPoolNullifiers(elsewhere),[23n]);
 });
 
-const settle=(journal:ReturnType<typeof makeNativeMutationJournal>,verdict:boolean|undefined,count=0)=>journal.settleLandedMutations(origin,()=>verdict,count);
+const settle=(journal:ReturnType<typeof makeNativeMutationJournal>,verdict:boolean|undefined,count=0)=>journal.settleLandedMutations(origin,()=>verdict,count,new Set([id]));
 const BOUND=3_600_000+PRIVATE_GRACE_MS;
 test('a landed nullifier settles its journal entry at once',()=>{
  const journal=makeNativeMutationJournal(storage(),{graceMs:PRIVATE_GRACE_MS}),elsewhere='https://other.test',asked:bigint[][]=[];
  journal.beforeNativeMutation(mutation());journal.beforeNativeMutation({...mutation(other,['23']),url:elsewhere+'/api/rollup/spends'});
- journal.settleLandedMutations(origin,nullifiers=>{asked.push([...nullifiers]);return true;},0);
+ journal.settleLandedMutations(origin,nullifiers=>{asked.push([...nullifiers]);return true;},0,new Set());
  assert.deepEqual([asked,journal.pendingPoolNullifiers(origin),journal.pendingPoolNullifiers(elsewhere)],[[[17n]],[],[23n]]);
 });
 
@@ -248,6 +248,17 @@ test('a stalled pool, whose count never passes the one an entry was first judged
  journal.beforeNativeMutation(mutation());settle(journal,false,140);
  for(const age of [BOUND+1,24*3_600_000]){at=1_000_000+age;settle(journal,false,140);assert.deepEqual(journal.pendingPoolNullifiers(origin),[17n],String(age));}
  settle(journal,true,140);assert.deepEqual(journal.pendingPoolNullifiers(origin),[]);
+});
+
+test('past the bound a payment stays reserved for as long as the pool still holds it or does not say, and goes once the pool has dropped it or no longer knows it',async()=>{
+ const holds:[string,()=>Response][]=[['pending',()=>Response.json({status:'pending'})],['signing',()=>Response.json({status:'signing',arkTx:'x'})],['busy',()=>new Response('',{status:503})],['unreadable',()=>new Response('<html>')],['lost',()=>{throw new Error('lost');}]];
+ for(const [answer,gone] of [['dropped',()=>Response.json({status:'dropped',reason:'x'})],['unknown',()=>new Response('',{status:404})]] as [string,()=>Response][]){
+  let at=1_000_000,count=140;const journal=makeNativeMutationJournal(storage(),{graceMs:PRIVATE_GRACE_MS,now:()=>at}),wallet:JournalWallet={settledNullifiers:()=>false,settledDeposit:async()=>undefined,batchCount:()=>count};
+  const round=(reply:()=>Response)=>reconcileJournal(journal,(async()=>reply()) as typeof fetch,origin,wallet);
+  journal.beforeNativeMutation(mutation());await round(holds[0]![1]);at+=BOUND+1;count++;
+  for(const [name,reply] of holds)assert.equal(await round(reply),true,name);
+  assert.equal(await round(gone),false,answer);
+ }
 });
 
 test('a new genesis on the same origin, whose count restarts below an entry\'s mark, releases it past the bound and keeps it at or below',()=>{
@@ -307,7 +318,7 @@ test('journal reconciliation caps concurrent reads and preserves failed outcomes
   if(String(input).endsWith('9'))throw new Error('unknown');
   return Response.json({status:'included',txid:'d'.repeat(64)});
  }) as typeof fetch,origin);
- assert.equal(maximum,4);assert.deepEqual(result,{pending:1});assert.deepEqual(journal.pendingPoolNullifiers(origin),[9n]);
+ assert.equal(maximum,4);assert.deepEqual(result,{pending:1,gone:new Set()});assert.deepEqual(journal.pendingPoolNullifiers(origin),[9n]);
 });
 
 test('startup reconciliation expires hung reads and leaves every unresolved input reserved',async t=>{
@@ -316,10 +327,22 @@ test('startup reconciliation expires hung reads and leaves every unresolved inpu
  for(let n=1;n<=9;n++)journal.beforeNativeMutation(mutation(n.toString(16).padStart(32,'0'),[String(n)]));
  const pending=journal.reconcileNativeMutations((async(_input,init)=>{signals.push(init!.signal!);return new Promise<Response>(resolve=>{releases.push(resolve);});}) as typeof fetch,origin);
  try{assert.equal(signals.length,4);}finally{t.mock.timers.tick(10_000);}
- assert.deepEqual(await pending,{pending:9});assert.ok(signals.every(signal=>signal.aborted));
+ assert.deepEqual(await pending,{pending:9,gone:new Set()});assert.ok(signals.every(signal=>signal.aborted));
  for(const release of releases)release(Response.json({status:'included',txid:'d'.repeat(64)}));await Promise.resolve();await Promise.resolve();
  assert.equal(signals.length,4);
  assert.deepEqual(journal.pendingPoolNullifiers(origin),[1n,2n,3n,4n,5n,6n,7n,8n,9n]);
+});
+
+test('reads that use up every round do not keep a later payment from being asked about',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const journal=makeNativeMutationJournal(storage()),ids=Array.from({length:5},(_,n)=>(n+1).toString(16).padStart(32,'0'));
+ ids.forEach((id,n)=>journal.beforeNativeMutation(mutation(id,[String(n+1)])));
+ const round=async(draw:number)=>{
+  t.mock.method(Math,'random',()=>draw);
+  const result=journal.reconcileNativeMutations((input=>String(input).endsWith(ids[4]!)?Promise.resolve(Response.json({status:'dropped'})):new Promise<Response>(()=>{})) as typeof fetch,origin);
+  await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(10_000);return (await result).gone;
+ };
+ assert.deepEqual(await round(0),new Set());assert.deepEqual(await round(.9),new Set([ids[4]]));
 });
 
 test('a dropped deposit remains reserved across restart until its abandoned batch is included',async()=>{
@@ -333,9 +356,9 @@ test('a dropped deposit remains reserved across restart until its abandoned batc
  assert.throws(()=>reloaded.beforeNativeMutation(request),/uncertain|reserved/i);
  assert.throws(()=>reloaded.beforeNativeMutation(mutation(other)),/reserved/i);
  assert.throws(()=>reloaded.beforeNativeMutation({...mutation(other,['23']),body:body(other,['23'],coin)}),/reserved/i);
- assert.deepEqual(await reloaded.reconcileNativeMutations((async()=>Response.json(dropped)) as typeof fetch,origin),{pending:1});
+ assert.deepEqual(await reloaded.reconcileNativeMutations((async()=>Response.json(dropped)) as typeof fetch,origin),{pending:1,gone:new Set([id])});
  const afterRestart=makeNativeMutationJournal(persisted);
- assert.deepEqual(await afterRestart.reconcileNativeMutations((async()=>Response.json({status:'included',batch:0,txid:'d'.repeat(64)})) as typeof fetch,origin),{pending:0});
+ assert.deepEqual(await afterRestart.reconcileNativeMutations((async()=>Response.json({status:'included',batch:0,txid:'d'.repeat(64)})) as typeof fetch,origin),{pending:0,gone:new Set()});
  assert.deepEqual(afterRestart.pendingPoolNullifiers(origin),[]);
  assert.deepEqual(afterRestart.pendingPoolOutpoints(origin),[]);
 });
