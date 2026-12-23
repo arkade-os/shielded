@@ -1,0 +1,76 @@
+/* Home: the balance, the recent rows beneath it and the stats beside them. Below 381 px the balance and the cards are padded from wallet-sheets.css, where that block must follow the 760 px rules it answers. */
+.stock-home{padding:9px 16px;box-shadow:inset 0 0 0 1px var(--gilt);font-size:14px;font-weight:500;transition:box-shadow .3s,color .3s}.stock-home:hover{color:var(--gules);box-shadow:inset 0 0 0 1px var(--or)}.stock-balance-side>div{display:grid;gap:6px;padding:12px 14px;background:rgba(244,239,229,.75);border:1px dashed var(--gilt);overflow-wrap:anywhere}.stock-balance small{font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--slate)}
+.stock-balance{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px 24px;overflow:hidden}.stock-balance>div:first-child{display:grid;gap:6px}.stock-balance strong{font-family:'Fraunces',Georgia,serif;font-size:clamp(42px,8vw,66px);font-weight:500;line-height:1;letter-spacing:-.04em}.stock-balance em{font-family:'Geist',sans-serif;font-style:normal;font-size:16px;letter-spacing:0;color:var(--slate)}.stock-balance-side{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:600px){.stock-balance-side{grid-template-columns:1fr}}
+@media(pointer:coarse){.stock-home{padding-block:13px}}
+@media(max-width:760px){
+.stock-home{padding:7px 12px;font-size:13px}
+.stock-balance{padding:16px 18px;gap:12px}
+.stock-balance strong{font-size:clamp(40px,12vw,54px)}
+.stock-balance-side{grid-template-columns:1fr;gap:6px}
+.stock-balance-side>div{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:7px 12px}
+}
+.stock-page .stock-home{padding:10px 3px;border:0;border-radius:0;box-shadow:none;background:none;color:var(--slate)}
+.stock-page .stock-home:hover{color:var(--navy);box-shadow:none}
+.stock-page .stock-balance{
+ min-height:210px;gap:15px;padding:34px 38px;align-content:center;isolation:isolate;overflow:clip;
+ color:#fffdf7;border-color:rgba(255,255,255,.42);border-radius:29px;
+ background:linear-gradient(120deg,rgba(8,32,55,.99),rgba(17,61,90,.98) 65%,rgba(17,86,95,.88));
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.32),inset 0 -1px 1px rgba(3,19,32,.32),0 22px 40px -24px rgba(6,37,56,.52)
+}
+.stock-page .stock-balance::before{
+ content:'';position:absolute;z-index:-1;inset:0;pointer-events:none;
+ background:url('./balance-engraving.svg') right -40px center / 340px auto no-repeat;
+ mask-image:linear-gradient(90deg,transparent 40%,#000 85%);opacity:.84
+}
+.stock-page .stock-balance::after{content:'';position:absolute;z-index:-1;inset:0;background:linear-gradient(130deg,transparent 23%,rgba(234,248,255,.14) 47%,transparent 62%);opacity:0;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+ .stock-page .stock-balance::after{animation:wallet-foil .82s var(--settle)}
+}
+.stock-page .stock-balance-main{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:12px;container-type:inline-size}
+.stock-page .stock-balance small{font-size:14px;font-weight:500;letter-spacing:0;text-transform:none;color:#d4e4ee}
+.stock-page .stock-balance strong{font-family:'Geist',system-ui,sans-serif;font-size:var(--balance-size,68px);font-weight:520;letter-spacing:-.04em;line-height:1.04;font-variant-numeric:tabular-nums;text-shadow:0 1px 5px rgba(8,32,55,.52);overflow-wrap:anywhere}
+@supports(width:1cqi){
+ .stock-page .stock-balance strong{font-size:clamp(18px,calc((100cqi - 78px) * 1.65 / var(--balance-characters,7)),var(--balance-size,68px))}
+}
+.stock-page .stock-balance strong.is-hidden>span{font-size:.5em;letter-spacing:.14em}
+.stock-page .stock-balance strong[aria-hidden=true]:not(.is-hidden)>span{letter-spacing:.1em;color:#d4e4ee}
+@media(prefers-reduced-motion:no-preference){
+ .stock-page .stock-balance strong[aria-hidden=true]:not(.is-hidden)>span{animation:wallet-await 1.4s ease-in-out infinite}
+ .stock-page .stock-balance strong:not([aria-hidden]){animation:wallet-figure .24s var(--settle)}
+}
+.stock-page .stock-balance em{font-size:18px;font-weight:400;color:#f0d7a3}
+.stock-page .stock-balance .stock-muted{color:#e5eff5}
+.stock-page .stock-balance .stock-spinner{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.32);border-top-color:var(--or-light);vertical-align:-2px}
+.stock-page .stock-balance-state{--navy:#afe2ff;--or:var(--or-light);display:flex;align-items:center;gap:8px;font-size:12px;color:#e5eff5}
+.stock-page .stock-balance-state::before{content:'';flex:none;width:7px;height:7px;border-radius:50%;background:var(--vert);box-shadow:0 0 0 4px rgba(31,107,82,.13)}
+.stock-page .stock-balance-state.is-working::before{background:var(--navy);box-shadow:0 0 0 4px rgba(16,53,84,.1);animation:native-tor-pulse 1.4s ease-in-out infinite}
+.stock-page .stock-balance-state.is-stale::before{background:var(--or);box-shadow:0 0 0 4px rgba(184,134,43,.16)}
+@media(prefers-reduced-motion:reduce){.stock-page .stock-balance-state.is-working::before{animation:none}}
+.stock-page .stock-balance-side{display:flex;flex-wrap:wrap;gap:7px 24px;text-shadow:0 1px 4px #082037;padding-top:12px;border-top:1px solid rgba(255,255,255,.2)}
+.stock-page .stock-balance-side>div{display:flex;flex-wrap:wrap;min-width:0;max-width:100%;align-items:baseline;gap:8px;padding:0;border:0;border-radius:0;background:none}
+.stock-page .stock-balance-side b{font-size:13px;font-weight:560;font-variant-numeric:tabular-nums}
+.stock-page .stock-home-view{display:grid;gap:24px}
+.stock-page .stock-recent-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.stock-page .stock-recent-head button{min-height:44px;padding:5px 0 5px 10px;border:0;background:none;color:var(--or-ink);font-size:14px;font-weight:580}
+.stock-page .stock-recent-head button:hover{color:var(--navy)}
+.stock-page .stock-history-preview:has(>.stock-ghost){gap:6px;justify-items:center}
+.stock-page .stock-history-preview .stock-recent-head{justify-self:stretch}
+.stock-page .stock-history-preview>.stock-muted{padding:16px 0 6px;font-size:15px}
+.stock-page .stock-history-preview>button.stock-ghost{justify-self:center;min-height:44px;padding:10px 24px;border-radius:999px}
+.stock-page .stock-history-preview summary{padding:10px 0}
+.stock-page .stock-card button.stock-balance-eye{display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--slate);box-shadow:none;cursor:pointer}
+.stock-page .stock-card button.stock-balance-eye:hover,.stock-page .stock-card button.stock-balance-eye:focus-visible{background:transparent;color:var(--navy)}
+.stock-page .stock-card button.stock-balance-eye:focus-visible{outline:2px solid var(--or-ink);outline-offset:2px}
+.stock-page .stock-balance-head{display:flex;align-items:center;gap:4px;margin-block:-12px}
+.stock-page .stock-card.stock-balance button.stock-balance-eye{color:#d4e4ee}
+.stock-page .stock-card.stock-balance button.stock-balance-eye:is(:hover,:focus-visible){color:#fff7d7;outline-color:var(--or-light);background:rgba(255,255,255,.08)}
+@media(max-width:760px){
+ .stock-page .stock-balance{--balance-size:clamp(42px,13vw,60px);min-height:164px;gap:12px;padding:25px 22px;border-radius:25px}
+ .stock-page .stock-balance::before{background-size:258px;background-position:right -80px center;mask-image:linear-gradient(90deg,transparent 44%,rgba(0,0,0,.3) 68%,#000 86%)}
+ .stock-page .stock-balance-side>div{display:flex;align-items:baseline;gap:8px;padding:0}
+}
+@media(max-width:600px){
+ .stock-page .stock-recent-head button{min-height:44px}
+ .stock-page .stock-recent-head button{min-width:44px;text-align:right}
+}

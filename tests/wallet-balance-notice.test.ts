@@ -7,6 +7,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {TxType,type Activity} from '@arkade-os/sdk';
 import {pageActivityNotice} from '../app/src/shielded-page.ts';
 import {assetText} from '../app/src/wallet-assets.ts';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {WalletBalanceNotice}=await import('../app/src/components.tsx');
@@ -74,7 +75,7 @@ test('an asset movement names the asset through the page\'s label, not its carri
  assert.equal(pageActivityNotice([moved('r',330,25_000_000n)],seen,3,label).notice?.text,'Received 25 USDT · Unverified');
  assert.equal(pageActivityNotice([moved('s',-330,-25_000_000n)],seen,3,label).notice?.text,'Sent 25 USDT · Unverified');
  assert.equal(pageActivityNotice([moved('u',330,9n)],seen,3).notice?.text,'Received 9 units of asset 1e291e28…0000 · Unverified');
- assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes('pageActivityNotice(history,seen,(data.history?1:0)|(data.lightningHistory?2:0),assetLabel)'));
+ assert.ok(walletSource().includes('pageActivityNotice(history,seen,(data.history?1:0)|(data.lightningHistory?2:0),assetLabel)'));
 });
 
 const render=(notice:Parameters<typeof WalletBalanceNotice>[0]['notice'])=>renderToStaticMarkup(createElement(WalletBalanceNotice,{notice,onDismiss:()=>{}}));
@@ -89,7 +90,7 @@ test('the notice is a polite status with its amount, extras and a dismiss contro
 });
 
 test('the notice sits at the top edge, clear of an open sheet, and respects reduced motion',()=>{
- const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.match(css,/\.wallet-balance-notice\{[^}]*top:calc\(8px \+ env\(safe-area-inset-top\)\)/);
  assert.doesNotMatch(css,/\.native-wallet-topbar~\.stock-page \.wallet-balance-notice/);
  const reduced=css.split(/\r?\n/).filter(line=>line.startsWith('@media(prefers-reduced-motion:reduce)'));

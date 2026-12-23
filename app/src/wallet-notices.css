@@ -1,0 +1,39 @@
+/* The banners a screen raises: a warning, network trouble, a blocked wallet. */
+.stock-warning{display:grid;gap:3px;padding:14px 18px;background:rgba(184,134,43,.08);border-left:3px solid var(--or);font-size:13px;line-height:1.5;color:var(--slate)}.stock-warning strong{font-family:'Fraunces',Georgia,serif;font-size:16px;font-weight:600;color:var(--navy)}.stock-warning>strong{display:block}
+.stock-warning button{position:relative;overflow:hidden;justify-self:start;padding:12px 18px;background:var(--navy);color:var(--paper);font-size:14px;font-weight:600;box-shadow:inset 0 0 0 1px rgba(228,196,108,.45);transition:box-shadow .3s}.stock-warning button{background:transparent;color:var(--navy);box-shadow:inset 0 0 0 1px var(--gilt)}.stock-warning button{padding:5px 10px;font-size:12px}.stock-blocked{padding:13px 15px;line-height:1.5;background:rgba(31,107,82,.08);border-left:3px solid var(--vert)}.stock-blocked{background:rgba(143,29,58,.07);border-left-color:var(--gules);color:var(--gules)}
+.stock-warning a{color:var(--teal);text-decoration:underline;text-underline-offset:3px}
+.stock-blocked{overflow-wrap:anywhere;max-width:100%}
+@media(pointer:coarse){.stock-warning button{min-height:44px}}
+.stock-warning summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;cursor:pointer;list-style:none}
+.stock-warning summary::-webkit-details-marker{display:none}
+.stock-warning summary::after{content:'More';margin-left:auto;font-size:12px;color:var(--teal);text-decoration:underline;text-underline-offset:3px}
+.stock-warning[open] summary::after{content:'Less'}
+.stock-warning p{margin:6px 0 0}
+@media(max-width:760px){
+.stock-warning{padding:10px 14px}
+}
+.stock-page .stock-warning{display:block;padding:12px 16px;border:1px solid var(--rule);border-radius:16px;background:var(--card);color:var(--slate);font-size:13px}
+.stock-page .stock-network{padding:0 4px;border:0;border-radius:0;background:none}
+.stock-page .stock-network summary{justify-content:flex-start}
+.stock-page .stock-network summary::after{margin-left:auto}
+.stock-page .stock-network[open] p{max-width:65ch}
+.stock-page .stock-warning strong{font-family:inherit;font-size:13px;font-weight:650;color:var(--navy)}
+.stock-page .stock-warning summary{gap:4px 10px;align-items:center}
+.stock-page .stock-warning summary span{color:var(--slate)}
+.stock-page .stock-warning summary::after{color:var(--or-ink);text-decoration:none}
+.stock-page .stock-warning details summary{color:var(--or-ink)}
+.stock-page .stock-warning details summary::after{content:'+';margin-left:8px;font-size:inherit}
+.stock-page .stock-warning details[open] summary::after{content:'−'}
+.stock-page .stock-warning p{line-height:1.55;margin-top:12px}
+.stock-page .stock-warning p>button+button{margin-left:8px}
+.stock-page .stock-warning button{border-radius:13px;box-shadow:none;transition:background-color .16s,border-color .16s,transform .24s var(--settle),box-shadow .16s}
+.stock-page .stock-warning button{border:1px solid var(--gilt);background:#fffaf1;color:var(--navy);box-shadow:none}
+.stock-page .stock-warning a{color:var(--navy);text-decoration-color:var(--or);text-underline-offset:3px}
+.stock-page .stock-blocked{border-left:3px solid var(--gules);border-radius:10px;background:rgba(143,29,58,.07);color:var(--gules)}
+@media(max-width:760px){
+ .stock-page .stock-warning{padding:10px 13px;border-radius:13px}
+ .stock-page .stock-warning.stock-network{padding:0 2px;border:0;border-radius:0}
+}
+@media(max-width:600px){
+ .stock-page .stock-warning details>summary,.stock-page details.stock-warning.stock-network>summary{min-height:44px}
+}

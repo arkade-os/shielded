@@ -7,6 +7,7 @@ import {registerHooks} from 'node:module';
 import {bitcoinRequest,bitcoinReceiveTerms} from '../app/src/bitcoin-receive.ts';
 import {payTarget} from '../app/src/rollup-client.ts';
 import {parseAssetAmount} from '../app/src/wallet-assets.ts';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {ReceivePortal,amountQrValue,keptInvoice,needsInvoice,receiveAmount,invoiceRequestAmount,typedAmount}=await import('../app/src/wallet-receive.tsx');
@@ -37,8 +38,8 @@ test('without unified, the portal offers shielded and arkade only',()=>{
 });
 
 test('the receive strip lays out one column per offered tab, as its lens does',()=>{
- const pill=/\.receive-pill\{[^}]*\}/.exec(readFileSync(new URL('../app/src/wallet-receive.css',import.meta.url),'utf8'))?.[0]??'';
- assert.match(pill,/grid-template-columns:repeat\(var\(--glass-count,3\),minmax\(0,1fr\)\)/);
+ const pills=[...sheets().matchAll(/\.receive-pill\{[^}]*\}/g)].map(match=>match[0]);
+ assert.ok(pills.some(pill=>/grid-template-columns:repeat\(var\(--glass-count,3\),minmax\(0,1fr\)\)/.test(pill)),pills.join('\n'));
 });
 
 test('Bitcoin receive uses a BIP21 path, with no Arkade or shielded identity, and no assets',()=>{
@@ -57,7 +58,7 @@ test('Bitcoin receive uses a BIP21 path, with no Arkade or shielded identity, an
 });
 
 test('closing Receive releases the Bitcoin request while backgrounding or editing the amount only gates startup',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  const available=/const bitcoinAvailable=([^,;]+)/.exec(wallet)?.[1]??'';
  assert.match(available,/\breceiveOpen\b/);
  assert.doesNotMatch(available,/pageVisible|hidden|tooSmall/);
@@ -197,15 +198,15 @@ test('copy and share form one group whose copy names what it copies, a payment l
 });
 
 test('nothing on the receive sheet moves the QR: copy feedback overlays it, a mode change only fades, and the docked sheet keeps one height',()=>{
- const css=readFileSync(new URL('../app/src/wallet-receive.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const css=sheets(),glass=sheets();
  assert.match(css,/\.receive-qr-control\{position:relative/);assert.match(css,/\.receive-qr-feedback\{position:absolute/);
  assert.match(css,/@keyframes receive-appear\{from\{opacity:\.4\}\}/);
  assert.match(glass,/\.stock-page\.has-dock \.stock-panel\.is-receive\{height:/);
- assert.match(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/\(docked&&tab==='receive'\?' is-receive':''\)/);
+ assert.match(walletSource(),/\(docked&&tab==='receive'\?' is-receive':''\)/);
 });
 
 test('the receive column keeps to the sheet, so a long message in the empty code box leaves it centred',()=>{
- assert.match(readFileSync(new URL('../app/src/wallet-receive.css',import.meta.url),'utf8'),/\.receive-display\{display:grid;grid-template-columns:minmax\(0,1fr\);justify-items:center;/);
+ assert.match(sheets(),/\.receive-display\{display:grid;grid-template-columns:minmax\(0,1fr\);justify-items:center;/);
 });
 
 test('empty receive amount retains address-only receiving without a validation error',()=>{
@@ -313,19 +314,19 @@ test('Send keeps what was typed and reads sats by Receive\'s rule, accepting onl
 });
 
 test('the Send amount field keeps raw text, ties its error to the field, and every sats reader goes through the parsed value',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes(`onChange={e=>setAmount(e.target.value)}`),'nothing typed is dropped');
  assert.doesNotMatch(wallet,/setAmount\([^)]*replace\(/);
  assert.ok(wallet.includes('sendSats=assetId?undefined:sendAmount(amount)'));
  assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined&&'),'an invalid amount blocks the quote, the button and the claim link');
  assert.ok(wallet.includes('{amount:Number(sendSats)}')&&wallet.includes('wallet!.mintLink(assetId?units!:sendSats!,assetId||undefined)'));
- assert.doesNotMatch(wallet,/Number\(amount\)|BigInt\(amount\)/);
+ assert.doesNotMatch(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/Number\(amount\)|BigInt\(amount\)/);
  assert.match(wallet,/aria-invalid=\{!!amountError\|\|undefined\} aria-describedby=\{amountError\?'stock-amount-error':undefined\}/);
  assert.match(wallet,/\{amountError&&<p id="stock-amount-error" className="stock-blocked" role="alert">\{amountError\}<\/p>\}/);
 });
 
 test('Sats with an asset keeps what was typed, may stay empty for the dust default, and otherwise reads by the amount rule',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('onChange={e=>setWithSats(e.target.value)}'));assert.doesNotMatch(wallet,/setWithSats\([^)]*replace\(/);
  assert.ok(wallet.includes(`carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:''`));
  assert.ok(wallet.includes('{amount:Number(carrierSats??DUST),assets:[{assetId,amount:units!}]}'));assert.doesNotMatch(wallet,/Number\(carrier\|\|DUST\)/);
@@ -338,13 +339,13 @@ test('Sats with an asset keeps what was typed, may stay empty for the dust defau
 });
 
 test('an invoice that carries its own amount is neither blocked nor flagged by leftover text in the amount field',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('||(!assetId&&!!amount&&sendSats===undefined&&!invoiceCarriesAmount(to))'),'the request ignores the field for such an invoice');
  assert.ok(wallet.includes(`amountError=!amount||(!assetId&&invoiceCarriesAmount(to))?'':`));
 });
 
 test('Sats with an asset that holds only spaces is empty, so it means the dust default rather than an error',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes(`carrier=arkAssetRecipient?withSats.trim():''`),'carrierSats and carrierError read the trimmed text');
  assert.ok(wallet.includes(`carrierSats=carrier?sendAmount(carrier):undefined,carrierError=carrier&&carrierSats===undefined?SATS_AMOUNT_ERROR:''`));
 });

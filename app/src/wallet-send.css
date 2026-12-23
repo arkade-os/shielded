@@ -1,0 +1,87 @@
+/* Send: the form, the review and the result. */
+.stock-send{display:grid;gap:12px}.stock-amount{display:flex;gap:8px}.stock-amount input{flex:1}
+.stock-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:0 0 14px;padding:12px 14px;background:rgba(244,239,229,.75);border:1px dashed var(--gilt);font-size:13px}
+.stock-facts dt{font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--slate)}
+.stock-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.stock-to{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:end;gap:8px}
+.stock-to.has-contacts select{grid-column:1/-1}
+.stock-card .stock-to .icon-button{min-height:46px}
+.stock-page .stock-send{gap:14px}
+.stock-page .stock-send{
+ min-width:0;grid-template-columns:minmax(0,1fr);padding:28px 32px;border:1px solid rgba(255,255,255,.75);border-radius:26px;
+ background:linear-gradient(155deg,rgba(255,255,255,.74),rgba(247,251,255,.45));box-shadow:inset 0 1px 0 #fff,0 20px 42px -34px rgba(16,53,84,.24)
+}
+.stock-page .stock-send label{min-width:0;font-size:14px}
+.stock-page .stock-send input,.stock-page .stock-send select{min-width:0;min-height:48px;font-size:16px}
+.stock-page .stock-send input[aria-invalid=true]{border-color:var(--gules);box-shadow:0 0 0 3px rgba(143,29,58,.08)}
+.stock-page .stock-send .stock-to .icon-button{width:46px;height:48px;border-color:var(--rule);background:#fffdf8}
+.stock-page .stock-send .stock-amount input{font-size:clamp(22px,6.6vw,30px);font-weight:550;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.stock-page .stock-send .stock-amount input::placeholder{font-size:16px;letter-spacing:0}
+.stock-page form.stock-send>button.stock-ghost{justify-self:center;min-height:46px;border:0;background:transparent}
+.stock-page .stock-send button[aria-busy=true]{cursor:progress}
+.stock-page .stock-send button.stock-primary:disabled:not([aria-busy=true]){opacity:1;color:#4c6275;background:#dce4e6;box-shadow:none}
+.stock-page .stock-send .stock-more summary{font-size:14px}
+.stock-page .stock-send .stock-muted{font-size:14px;line-height:1.45}
+.stock-page .stock-send :is(h3,p,dd,button){overflow-wrap:anywhere}
+@media(min-width:761px){
+ .stock-page .stock-panel-body>.stock-send{width:min(100%,560px);margin-inline:auto}
+}
+.stock-page .stock-facts{border:1px solid var(--rule);border-radius:14px;background:#fffaf1}
+.stock-page .stock-facts dt{color:var(--slate);letter-spacing:0;text-transform:none}
+.stock-page .stock-review h3{margin:0;font-family:'Geist',system-ui,sans-serif;font-size:18px;font-weight:640;letter-spacing:-.02em}.stock-page .stock-review h3[tabindex="-1"]:focus{outline:none}
+.stock-page .stock-review dl{display:grid;margin:0}.stock-page .stock-review dt{padding-top:12px;border-top:1px solid var(--rule);font-size:13px;color:var(--slate)}.stock-page .stock-review dt:first-child{padding-top:0;border-top:0}.stock-page .stock-review dd{display:grid;gap:2px;margin:2px 0 12px;font-size:16px;color:var(--navy)}.stock-page .stock-review dd small{font-size:13px;color:var(--slate)}.stock-page .stock-review dd code{font-family:'Geist Mono',ui-monospace,monospace;font-size:14px;overflow-wrap:anywhere}
+.stock-page .stock-amount{position:relative;display:grid}.stock-page .stock-card button.stock-max{position:absolute;top:-14px;right:-8px;padding:14px 8px 5px 14px;color:var(--or-ink);font-size:13px;font-weight:600}
+.stock-page .stock-review dl{grid-template-columns:auto minmax(0,1fr)}.stock-page .stock-review dt,.stock-page .stock-review dd{grid-column:1/-1}
+.stock-page .stock-review{container-type:inline-size;--review-size:clamp(30px,8.5vw,39px)}
+.stock-page .stock-review .stock-review-amount{margin:0;font-family:'Geist',system-ui,sans-serif;font-size:var(--review-size);font-weight:570;letter-spacing:-.04em;line-height:1.15;color:var(--navy);font-variant-numeric:tabular-nums}.stock-page .stock-review dd.stock-review-amount{margin:2px 0 14px}
+@supports(width:1cqi){
+ .stock-page .stock-review .stock-review-amount{font-size:clamp(18px,calc(175cqi / var(--review-characters,10)),var(--review-size))}
+}
+.stock-page .stock-review .stock-review-memo>summary{list-style:none;cursor:pointer}.stock-page .stock-review .stock-review-memo>summary::-webkit-details-marker{display:none}.stock-page .stock-review .stock-review-memo>summary:focus-visible{outline:2px solid var(--or);outline-offset:2px}
+.stock-page .stock-review .stock-review-memo>summary>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.stock-page .stock-review .stock-review-memo[open]>summary>span{display:block}.stock-page .stock-review .stock-review-memo>summary::after{content:'Show all';display:block;margin-top:3px;font-size:13px;font-weight:560;line-height:18px;color:var(--or-ink)}.stock-page .stock-review .stock-review-memo[open]>summary::after{content:'Show less'}
+.stock-page .stock-review>button.stock-ghost{justify-self:stretch;width:100%;border-radius:16px;min-height:47px}
+.stock-page .stock-review dt.stock-review-line{grid-column:1;padding:11px 0;line-height:22px}.stock-page .stock-review dd.stock-review-line{grid-column:2;margin:0;padding:11px 0;border-top:1px solid var(--rule);line-height:22px;text-align:right;font-variant-numeric:tabular-nums}
+.stock-page .stock-review:has(>p.stock-review-amount){justify-items:center;gap:8px;padding-block:clamp(16px,calc(15vh - 70px),52px);text-align:center}
+.stock-page :is(.stock-result-mark,.stock-pending-mark){display:grid;place-items:center;width:68px;height:68px;margin-bottom:12px;border-radius:50%}
+.stock-page :is(.stock-result-mark,.stock-pending-mark) svg{width:32px;height:32px}
+.stock-page .stock-result-mark{background:#dfefe6;color:var(--vert);box-shadow:inset 0 0 0 1px rgba(31,107,82,.12),0 0 0 7px rgba(31,107,82,.05)}
+.stock-page p.stock-review-amount~button.stock-primary{margin-block:24px 4px}
+.stock-page .stock-review>p.stock-review-amount{--review-size:clamp(36px,10vw,50px)}
+@media(prefers-reduced-motion:no-preference){
+ .stock-page .stock-review{animation:wallet-detail .22s var(--settle)}
+ .stock-page .stock-result-mark{animation:wallet-confirm .42s cubic-bezier(.15,.83,.26,1.26)}
+ .stock-page .stock-result-mark svg{animation:wallet-check .34s ease-out}
+ @media(min-width:761px){
+  .stock-page .stock-panel-body>:is(.stock-home-view,.stock-history,form.stock-send){animation:wallet-detail .24s var(--settle)}
+ }
+}
+@media(max-width:760px){
+ .stock-page .stock-send{background:transparent;box-shadow:none;border:0;border-radius:0}
+ .stock-page .stock-send{padding:6px 6px 16px}
+ .stock-page .stock-send .stock-to{gap:6px}
+ .stock-page .stock-send .stock-to .icon-button{width:44px}
+ .stock-page .stock-send .stock-to label{min-width:0}
+ .stock-page .stock-send .stock-to input{padding-inline:10px}
+ .stock-page .stock-send .stock-to input::placeholder{font-size:14px}
+ .stock-page .stock-review .stock-review-line{font-size:14px}
+ .stock-page .stock-review dt.stock-review-line,.stock-page .stock-review dd.stock-review-line{padding-block:8px}
+ .stock-page .stock-amount{flex-wrap:wrap}
+ .stock-page .stock-amount input{flex:1 1 130px}
+ .stock-page .stock-amount button{flex:1 1 auto}
+}
+@media(max-width:600px){
+ .stock-page .stock-card button.stock-max{min-height:44px}
+ .stock-page .stock-amount:has(> .stock-max){grid-template-columns:minmax(0,1fr) auto;align-items:end}
+ .stock-page .stock-amount:has(> .stock-max)>label{grid-column:1;grid-row:1}
+ .stock-page .stock-card button.stock-max{position:static;align-self:end;margin-bottom:5px;grid-column:2;grid-row:1;padding:0 12px;border-radius:12px;background:rgba(184,134,43,.12);text-decoration:none}
+ .stock-page .stock-review>.stock-caution+details>summary{position:relative}
+ .stock-page .stock-review>.stock-caution+details>summary::after{content:'';position:absolute;background:transparent}
+ .stock-page .stock-review>.stock-caution+details>summary::after{inset:-25px 0 0}
+}
+@media(max-width:760px) and (max-height:700px){
+ .stock-page .stock-review{--review-size:28px;gap:9px;padding-block:0}
+ .stock-page .stock-review dl dd{margin-bottom:7px}
+ .stock-page .stock-review dl dt{padding-top:7px}
+ .stock-page .stock-review dt.stock-review-line,.stock-page .stock-review dd.stock-review-line{padding-block:5px}
+ .stock-page .stock-review dl dd.stock-review-line{margin-bottom:0}
+}
