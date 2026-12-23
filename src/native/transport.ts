@@ -77,7 +77,7 @@ export class NativeBridge {
  private pollAccepted=0;
  private pausePending=0;
  private pauseIntent=false;
- private holdSpent=false;
+ private hold?:Promise<void>;private holdSpent=false;
  private requestedMode:NativeMode='tor';
  constructor(readonly backend:NativeBackend,readonly policy:NativePolicy){}
  private acceptsStatus(status:NativeStatus){
@@ -181,11 +181,13 @@ export class NativeBridge {
  private awaitOnline(route:NativeRoute,signal?:AbortSignal){
   if(this.holdSpent||route.probe||(this.current.mode??'tor')==='direct')return;
   if(globalThis.navigator?.onLine!==false||signal?.aborted)return;
-  return new Promise<void>(resolve=>{
-   const done=()=>{clearTimeout(timer);globalThis.removeEventListener('online',done);signal?.removeEventListener('abort',done);resolve();};
+  // One wait for all: requests that each give up earlier would otherwise start it again for ever.
+  this.hold??=new Promise<void>(resolve=>{
+   const done=()=>{clearTimeout(timer);globalThis.removeEventListener('online',done);this.hold=undefined;resolve();};
    const timer=setTimeout(()=>{this.spendHold();done();},NATIVE_ONLINE_HOLD_MS);
-   globalThis.addEventListener('online',done);signal?.addEventListener('abort',done);
+   globalThis.addEventListener('online',done);
   });
+  return signal?abortable(this.hold,signal):this.hold;
  }
  private spendHold(){
   if(this.holdSpent)return;

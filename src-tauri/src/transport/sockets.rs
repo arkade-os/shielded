@@ -1,4 +1,4 @@
-//! Arti's TCP layer, so the host can end every relay socket at once. After sleep, an app switch or
+//! Arti's TCP layer, so the host can end the relay sockets at once. After sleep, an app switch or
 //! a change of network the sockets under Arti are dead and nobody closes them, so new requests wait
 //! on them until Arti's own minute is over.
 use super::diagnostics::Diagnostics;
@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 use tor_rtcompat::{
@@ -33,6 +33,13 @@ pub(super) type SocketRuntime = CompoundRuntime<
     PreferredRuntime,
 >;
 
+/// When bytes last arrived on a socket.
+type Heard = Arc<Mutex<Option<Instant>>>;
+
+/// A socket that brought bytes this short a time before a cut has as long again to bring more. A
+/// phone that wakes can find bytes from before its sleep, so a dead socket may live this much longer.
+const HEARD: Duration = Duration::from_millis(1_500);
+
 pub(super) struct Sockets(watch::Sender<u64>);
 
 impl Sockets {
@@ -40,8 +47,9 @@ impl Sockets {
         Arc::new(Self(watch::channel(0).0))
     }
 
-    /// Every socket Arti holds ends with an error, and a dial that started before this one
-    /// returned is born ended, so no request waits on a socket from before the cut.
+    /// Every silent socket Arti holds ends with an error, and a dial that started before this one
+    /// returned is born ended, so no request waits on a dead socket from before the cut. One that
+    /// still brings bytes keeps what runs on it, such as a download.
     pub(super) fn cut(&self) {
         self.0.send_modify(|epoch| *epoch += 1);
     }
@@ -80,6 +88,7 @@ pub(super) struct Socket {
     inner: Real,
     ending: Mutex<Ending>,
     ended: bool,
+    heard: Heard,
 }
 
 impl Socket {
@@ -125,7 +134,11 @@ impl AsyncRead for Socket {
         if self.ended(context) {
             return Poll::Ready(Err(cut()));
         }
-        Pin::new(&mut self.inner).poll_read(context, buffer)
+        let read = Pin::new(&mut self.inner).poll_read(context, buffer);
+        if let (Poll::Ready(Ok(1..)), Ok(mut heard)) = (&read, self.heard.lock()) {
+            *heard = Some(Instant::now());
+        }
+        read
     }
 }
 
@@ -200,7 +213,7 @@ impl NetStreamProvider<SocketAddr> for SocketProvider {
     {
         Box::pin(async move {
             let mut epoch = self.sockets.0.subscribe();
-            let opened = *epoch.borrow();
+            let mut opened = *epoch.borrow();
             let mut dialling = Dialling {
                 log: &self.log,
                 at: Instant::now(),
@@ -214,16 +227,23 @@ impl NetStreamProvider<SocketAddr> for SocketProvider {
             );
             let inner = inner?;
             self.answered.store(true, Ordering::Relaxed);
+            let heard = Heard::default();
             Ok(Socket {
                 inner,
                 ended: false,
+                heard: heard.clone(),
                 ending: Mutex::new(Box::pin(async move {
-                    loop {
-                        if *epoch.borrow() != opened {
+                    let last = || heard.lock().ok().and_then(|at| *at);
+                    // Also over when nobody is left to make a cut.
+                    while epoch.wait_for(|now| *now != opened).await.is_ok() {
+                        opened = *epoch.borrow();
+                        let before = last();
+                        if before.is_none_or(|at| at.elapsed() > HEARD) {
                             return;
                         }
-                        if epoch.changed().await.is_err() {
-                            std::future::pending::<()>().await;
+                        tokio::time::sleep(HEARD).await;
+                        if last() == before {
+                            return;
                         }
                     }
                 })),
@@ -285,6 +305,44 @@ mod tests {
         assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
         assert!(!log.report("ready", "tor", 1).contains("relay cancelled"));
         drop(held);
+    }
+
+    /// Someone who comes back to a running download finds it running: its socket brings bytes.
+    #[tokio::test]
+    async fn a_cut_spares_a_socket_that_still_brings_bytes_until_it_falls_silent() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepting = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+        let (sockets, log) = (Sockets::new(), Diagnostics::new(None));
+        let options = tor_rtcompat::TcpConnectOptions::default();
+        let mut socket = NetStreamProvider::<SocketAddr>::connect(
+            &provider(&sockets, &log),
+            &address,
+            &options,
+        )
+        .await
+        .unwrap();
+        let mut relay = accepting.await.unwrap();
+        let mut buffer = [0u8; 1];
+        relay.write_all(b"1").await.unwrap();
+        socket.read_exact(&mut buffer).await.unwrap();
+        sockets.cut();
+        relay.write_all(b"2").await.unwrap();
+        socket.read_exact(&mut buffer).await.expect("the socket was alive");
+        let quiet = std::time::Duration::from_secs(2);
+        assert!(
+            tokio::time::timeout(quiet, socket.read(&mut buffer)).await.is_err(),
+            "a cut it outlived ends it no more"
+        );
+        relay.write_all(b"3").await.unwrap();
+        socket.read_exact(&mut buffer).await.unwrap();
+        sockets.cut();
+        let ended = tokio::time::timeout(quiet * 3, socket.read(&mut buffer))
+            .await
+            .expect("a socket that fell silent ends");
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+        drop(relay);
     }
 
     /// A dial still in flight when the sockets end belongs to the network that has gone, so the

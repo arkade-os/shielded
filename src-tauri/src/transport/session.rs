@@ -63,11 +63,12 @@ fn purpose_name(purpose: &str) -> &'static str {
         .unwrap_or("wallet")
 }
 
-fn circuit_timeout_ms(opened: Option<bool>, answered: bool) -> i32 {
-    if opened == Some(false) && answered {
-        WIDE_CIRCUIT_TIMEOUT_MS
-    } else {
-        CIRCUIT_TIMEOUT_MS
+fn circuit_timeout_ms(last: i32, opened: Option<bool>, answered: bool) -> i32 {
+    match opened {
+        Some(true) => CIRCUIT_TIMEOUT_MS,
+        Some(false) if answered => WIDE_CIRCUIT_TIMEOUT_MS,
+        // Never asked for a circuit, or it met no relay: neither says anything about the limit.
+        _ => last,
     }
 }
 
@@ -159,6 +160,8 @@ pub(super) struct Session {
     /// Whether any relay answered it. Without one, a missing circuit says only that the device had
     /// no network, and a wider limit would slow the next client for nothing.
     relay_answered: Arc<AtomicBool>,
+    /// The limit the newest client was given.
+    circuit_timeout_ms: i32,
     /// When the app last went away, on the clock that keeps running while a device sleeps.
     left: Option<SystemTime>,
     /// When the sockets were last ended, so one return cannot end them again while the client is
@@ -500,6 +503,7 @@ impl Inner {
                 client: None,
                 circuit_opened: None,
                 relay_answered: Arc::default(),
+                circuit_timeout_ms: CIRCUIT_TIMEOUT_MS,
                 left: None,
                 cut: None,
                 bootstrap_cancel: None,
@@ -683,7 +687,7 @@ impl Inner {
         self.status()
     }
 
-    /// Ends every socket Arti holds, and the connections kept for reuse on them. No generation
+    /// Ends every silent socket Arti holds, and all connections kept for reuse. No generation
     /// moves, so the wallet stays open; direct mode holds no Arti socket to end.
     pub fn wake(&self, cause: &'static str) -> Result<NativeStatus, String> {
         let mut session = self.lock()?;
@@ -956,11 +960,13 @@ impl Inner {
             Some(client) => client,
             None => {
                 let timeout = {
-                    let session = self.lock()?;
-                    circuit_timeout_ms(
+                    let mut session = self.lock()?;
+                    session.circuit_timeout_ms = circuit_timeout_ms(
+                        session.circuit_timeout_ms,
                         session.circuit_opened,
                         session.relay_answered.load(Ordering::Relaxed),
-                    )
+                    );
+                    session.circuit_timeout_ms
                 };
                 self.log.circuit_timeout(timeout);
                 // The old client rewrites this when it is dropped, so the drain of its retirement
@@ -2401,15 +2407,38 @@ mod tests {
             (Some(false), false, CIRCUIT_TIMEOUT_MS),
             (Some(false), true, WIDE_CIRCUIT_TIMEOUT_MS),
         ] {
-            assert_eq!(circuit_timeout_ms(opened, answered), expected);
+            assert_eq!(circuit_timeout_ms(CIRCUIT_TIMEOUT_MS, opened, answered), expected);
             let params = inner
-                .tor_config(circuit_timeout_ms(opened, answered))
+                .tor_config(expected)
                 .unwrap()
                 .dir_mgr_config()
                 .unwrap()
                 .override_net_params;
             assert_eq!(params.get("cbtdisabled"), Some(&1));
             assert_eq!(params.get("cbtinitialtimeout"), Some(&expected));
+        }
+    }
+
+    /// Reconnect pressed again while the network is still away, or before the wider client was
+    /// asked for anything.
+    #[tokio::test]
+    async fn a_widened_limit_outlives_a_client_that_says_nothing_about_it() {
+        let inner = startup_inner();
+        let cancel = CancellationToken::new();
+        for (opened, answered, limit) in [
+            (Some(false), true, WIDE_CIRCUIT_TIMEOUT_MS),
+            (Some(false), false, WIDE_CIRCUIT_TIMEOUT_MS),
+            (None, false, WIDE_CIRCUIT_TIMEOUT_MS),
+            (Some(true), true, CIRCUIT_TIMEOUT_MS),
+        ] {
+            {
+                let mut session = inner.lock().unwrap();
+                session.circuit_opened = opened;
+                session.relay_answered = Arc::new(AtomicBool::new(answered));
+            }
+            assert!(inner.bootstrap(1, &cancel, None).await.is_err());
+            let head = inner.diagnostics().unwrap();
+            assert!(head.contains(&format!("circuit limit {limit} ms")), "{opened:?} {answered}: {head}");
         }
     }
 
@@ -2428,6 +2457,7 @@ mod tests {
         let next = || {
             let session = inner.lock().unwrap();
             circuit_timeout_ms(
+                session.circuit_timeout_ms,
                 session.circuit_opened,
                 session.relay_answered.load(Ordering::Relaxed),
             )
@@ -2800,7 +2830,9 @@ mod tests {
     #[test]
     fn the_head_holds_the_first_relay_it_measured_and_not_the_latest() {
         let (inner, _) = logging("");
+        assert!(inner.diagnostics().unwrap().contains("circuit limit not set yet"));
         inner.log.circuit_timeout(CIRCUIT_TIMEOUT_MS);
+        assert!(inner.diagnostics().unwrap().contains("circuit limit 5000 ms"));
         inner.log.relay(Duration::from_millis(80), "open");
         inner.log.relay(Duration::from_millis(1_800), "open");
         assert!(
@@ -2883,6 +2915,79 @@ mod tests {
         assert!(!after.contains("indexer") && !after.contains("bootstrapping"));
         assert!(!file.exists());
         inner.forget_diagnostics().unwrap();
+        let _ = std::fs::remove_dir_all(&inner.data_dir);
+    }
+
+    /// A dial still open while the wallet is wiped ends after it, and its line would tell the next
+    /// wallet what this one did.
+    #[test]
+    fn a_step_that_began_before_a_wipe_leaves_nothing_after_it() {
+        let log = Diagnostics::new(None);
+        log.clear().unwrap();
+        log.connect("wallet", Duration::from_secs(9), "cancelled");
+        log.relay(Duration::from_secs(9), "cancelled");
+        log.pretend_a_minute_passed_with(0);
+        log.phase("ready", "start");
+        let left = log.report("ready", "tor", 1);
+        for words in ["phase ready", "counters failed 0ms 0", "counters relays 0ms 0"] {
+            assert!(left.contains(words), "{words} is missing in {left}");
+        }
+        assert!(!left.contains("cancelled"), "{left}");
+    }
+
+    /// The minute's counts are written by whichever entry comes after it. A wallet wiped at that
+    /// moment must not find them in the log again.
+    #[test]
+    fn a_wipe_during_the_minutes_count_gets_no_count_of_before_back() {
+        let log = Diagnostics::new(None);
+        for _ in 0..2_000 {
+            log.pretend_a_minute_passed_with(7);
+            let both = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    both.wait();
+                    log.phase("ready", "start");
+                });
+                both.wait();
+                log.clear().unwrap();
+            });
+            let left = log.report("ready", "tor", 1);
+            assert!(!left.contains("counters minute 0ms 7"), "{left}");
+            log.clear().unwrap();
+        }
+    }
+
+    /// Another program that has the file open, or a folder nobody may write, keeps it from being
+    /// removed. The next start would read it back, and a wipe that failed for it could never end.
+    #[test]
+    fn a_log_file_that_cannot_be_removed_is_emptied() {
+        let (inner, file) = logging("");
+        inner.log.connect("wallet", Duration::from_secs(9), "failed");
+        inner.log.keep();
+        assert!(!std::fs::read_to_string(&file).unwrap().is_empty());
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Reading and writing shared, deleting not.
+            std::fs::OpenOptions::new().read(true).share_mode(3).open(&file).unwrap()
+        };
+        #[cfg(unix)]
+        let rights = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&inner.data_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        #[cfg(unix)]
+        rights(0o555);
+        inner.forget_diagnostics().unwrap();
+        // Root removes it whatever the folder allows.
+        assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), "");
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        rights(0o755);
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir(&file).unwrap();
+        assert!(inner.forget_diagnostics().is_err(), "what stays readable is no finished wipe");
         let _ = std::fs::remove_dir_all(&inner.data_dir);
     }
 

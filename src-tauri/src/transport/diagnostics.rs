@@ -133,6 +133,14 @@ struct State {
     foreground: bool,
     relay_ms: Option<u64>,
     circuit_ms: i32,
+    cleared: Option<Instant>,
+}
+
+impl State {
+    /// A step that began before the log was cleared belongs to the wallet that has left.
+    fn left_behind(&self, took: Duration) -> bool {
+        self.cleared.is_some_and(|at| took > at.elapsed())
+    }
 }
 
 pub(super) struct Diagnostics {
@@ -172,6 +180,7 @@ impl Diagnostics {
                 foreground: true,
                 relay_ms: None,
                 circuit_ms: 0,
+                cleared: None,
             }),
         })
     }
@@ -187,6 +196,37 @@ impl Diagnostics {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        if state.left_behind(duration) {
+            return;
+        }
+        self.push(&mut state, purpose, step, result, duration, value);
+        if state.counted.elapsed() < COUNTERS_EVERY {
+            return;
+        }
+        state.counted = Instant::now();
+        // Under the same lock: a log cleared in between would get its counts back.
+        let counters = std::mem::take(&mut state.counters);
+        for (result, count) in [
+            ("minute", counters.connects),
+            ("failed", counters.failures),
+            ("slow", counters.slow),
+            ("relays", counters.relays),
+            ("cuts", counters.cuts),
+        ] {
+            self.push(&mut state, "host", Step::Counters, result, Duration::ZERO, count as i64);
+        }
+        self.write(&state);
+    }
+
+    fn push(
+        &self,
+        state: &mut State,
+        purpose: &'static str,
+        step: Step,
+        result: &'static str,
+        duration: Duration,
+        value: i64,
+    ) {
         let monotonic = self.started.elapsed();
         let entry = Entry {
             since_start_ms: SystemTime::now()
@@ -206,58 +246,20 @@ impl Diagnostics {
             state.entries.pop_front();
         }
         state.entries.push_back(entry);
-        if step != Step::Counters && state.counted.elapsed() >= COUNTERS_EVERY {
-            state.counted = Instant::now();
-            let counters = std::mem::take(&mut state.counters);
-            drop(state);
-            self.record(
-                "host",
-                Step::Counters,
-                "minute",
-                Duration::ZERO,
-                counters.connects as i64,
-            );
-            self.record(
-                "host",
-                Step::Counters,
-                "failed",
-                Duration::ZERO,
-                counters.failures as i64,
-            );
-            self.record(
-                "host",
-                Step::Counters,
-                "slow",
-                Duration::ZERO,
-                counters.slow as i64,
-            );
-            self.record(
-                "host",
-                Step::Counters,
-                "relays",
-                Duration::ZERO,
-                counters.relays as i64,
-            );
-            self.record(
-                "host",
-                Step::Counters,
-                "cuts",
-                Duration::ZERO,
-                counters.cuts as i64,
-            );
-            self.keep();
-        }
     }
 
     /// The last entries of this run, so the next start still has them after the system closed the
     /// app without warning. Never its own folder: a session that writes no Tor storage leaves none.
     pub(super) fn keep(&self) {
-        let (Some(path), Ok(state)) = (&self.file, self.state.lock()) else {
+        if let Ok(state) = self.state.lock() {
+            self.write(&state);
+        }
+    }
+
+    fn write(&self, state: &State) {
+        let Some(path) = self.file.as_ref().filter(|_| !state.entries.is_empty()) else {
             return;
         };
-        if state.entries.is_empty() {
-            return;
-        }
         let kept: Vec<String> = state
             .entries
             .iter()
@@ -278,12 +280,25 @@ impl Diagnostics {
         state.previous = String::new();
         state.counters = Counters::default();
         state.relay_ms = None;
-        match self.file.as_ref().map(std::fs::remove_file) {
-            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err("could not clear the connection log".to_owned())
+        state.cleared = Some(Instant::now());
+        let Some(path) = &self.file else {
+            return Ok(());
+        };
+        match std::fs::remove_file(path) {
+            // A file another program has open cannot be removed, but emptied it says as little.
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                std::fs::write(path, "")
+                    .map_err(|_| "The saved connection log could not be removed.".to_owned())
             }
             _ => Ok(()),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pretend_a_minute_passed_with(&self, connects: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.counted = Instant::now().checked_sub(COUNTERS_EVERY).unwrap();
+        state.counters.connects = connects;
     }
 
     #[cfg(test)]
@@ -321,7 +336,7 @@ impl Diagnostics {
     }
 
     pub(super) fn relay(&self, duration: Duration, result: &'static str) {
-        if let Ok(mut state) = self.state.lock() {
+        if let Some(mut state) = self.state.lock().ok().filter(|state| !state.left_behind(duration)) {
             state.counters.relays += 1;
             if result == "open" {
                 // The first one, not the latest: it is the number the head holds against the limit.
@@ -335,7 +350,7 @@ impl Diagnostics {
 
     pub(super) fn connect(&self, purpose: &'static str, duration: Duration, result: &'static str) {
         let slow = duration >= SLOW;
-        if let Ok(mut state) = self.state.lock() {
+        if let Some(mut state) = self.state.lock().ok().filter(|state| !state.left_behind(duration)) {
             state.counters.connects += 1;
             if result != "open" {
                 state.counters.failures += 1;
@@ -375,9 +390,12 @@ impl Diagnostics {
         let trap = state
             .relay_ms
             .is_some_and(|ms| i64::from(state.circuit_ms) > 0 && ms as i64 > i64::from(state.circuit_ms));
+        let limit = match state.circuit_ms {
+            0 => "not set yet".to_owned(),
+            ms => format!("{ms} ms"),
+        };
         let head = format!(
-            "mode {mode} phase {phase} generation {generation}\ncircuit limit {} ms · first relay {relay}{}\nentries {} · previous run {}",
-            state.circuit_ms,
+            "mode {mode} phase {phase} generation {generation}\ncircuit limit {limit} · first relay {relay}{}\nentries {} · previous run {}",
             if trap { " · FIRST RELAY SLOWER THAN THE CIRCUIT LIMIT" } else { "" },
             state.entries.len(),
             state.previous.lines().count()

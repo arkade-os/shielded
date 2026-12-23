@@ -507,7 +507,26 @@ test('the network coming back releases a held request at once, and an aborted on
  await flush();controller.abort();
  await assert.rejects(aborted,/abort/i);
  assert.equal(b.calls.filter(call=>call.command==='native_http').length,1,'the aborted request never reached the host');
- assert.equal(network.count('online'),0);
+ assert.equal(network.count('online'),1,'the one wait for this report goes on for the next request');
+});
+
+test('requests that give up before the hold ends do not make it start again',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:14_000_000});
+ const network=offline(t);
+ const b=httpBackend(),bridge=new NativeBridge(b.api,new NativePolicy('https://brief.example'));await bridge.status();
+ const url='https://brief.example/api/rollup/status',sent=()=>b.calls.filter(call=>call.command==='native_http').length;
+ for(let i=0;i<2;i++){
+  const controller=new AbortController(),brief=bridge.fetch(url,{signal:controller.signal});
+  await flush();t.mock.timers.tick(10_000);controller.abort();
+  await assert.rejects(brief,/abort/i);
+ }
+ assert.equal(sent(),0);
+ const next=bridge.fetch(url);await flush();
+ assert.equal(sent(),1,'the report has had its twenty seconds');assert.equal((await next).status,200);
+ network.emit('offline');
+ const held=bridge.fetch(url);await flush();
+ assert.equal(sent(),1,'a new report is believed again');
+ network.emit('online');assert.equal((await held).status,200);
 });
 
 test('a request aborted during a cooldown does not then wait for the network',async t=>{
