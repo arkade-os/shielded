@@ -101,7 +101,9 @@ export function makeNativeMutationJournal(storage:JournalStorage,{graceMs,now=()
  };
  /** Asks the pool for every pending id. `gone` names the ones it answered it no longer holds: dropped, or unknown to it. */
  const reconcileNativeMutations=async(fetcher:typeof fetch,poolOrigin:string)=>{
-  const origin=new URL(poolOrigin).origin,entries=load().filter(row=>row.origin===origin),controller=new AbortController(),gone=new Set<string>();let next=0;
+  const origin=new URL(poolOrigin).origin,rows=load().filter(row=>row.origin===origin),controller=new AbortController(),gone=new Set<string>();let next=0;
+  // Each round starts at another entry, so reads that use up its ten seconds never leave the same later ones unasked.
+  const from=Math.floor(Math.random()*rows.length),entries=[...rows.slice(from),...rows.slice(0,from)];
   const expired=new Promise<void>(resolve=>{controller.signal.addEventListener('abort',()=>resolve(),{once:true});}),deadline=setTimeout(()=>controller.abort(),10_000);
   try{await Promise.race([expired,Promise.all(Array.from({length:Math.min(4,entries.length)},async()=>{
    while(!controller.signal.aborted){

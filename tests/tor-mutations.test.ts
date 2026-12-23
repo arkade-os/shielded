@@ -342,6 +342,18 @@ test('startup reconciliation expires hung reads and leaves every unresolved inpu
  assert.deepEqual(journal.pendingPoolNullifiers(origin),[1n,2n,3n,4n,5n,6n,7n,8n,9n]);
 });
 
+test('reads that use up every round do not keep a later payment from being asked about',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const journal=makeNativeMutationJournal(storage()),ids=Array.from({length:5},(_,n)=>(n+1).toString(16).padStart(32,'0'));
+ ids.forEach((id,n)=>journal.beforeNativeMutation(mutation(id,[String(n+1)])));
+ const round=async(draw:number)=>{
+  t.mock.method(Math,'random',()=>draw);
+  const result=journal.reconcileNativeMutations((input=>String(input).endsWith(ids[4]!)?Promise.resolve(Response.json({status:'dropped'})):new Promise<Response>(()=>{})) as typeof fetch,origin);
+  await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(10_000);return (await result).gone;
+ };
+ assert.deepEqual(await round(0),new Set());assert.deepEqual(await round(.9),new Set([ids[4]]));
+});
+
 test('a dropped deposit remains reserved across restart until its abandoned batch is included',async()=>{
  const persisted=storage(),coin={txid:'c'.repeat(64),vout:1},request={...mutation(),body:body(id,['17'],coin)};
  const journal=makeNativeMutationJournal(persisted);journal.beforeNativeMutation(request);
