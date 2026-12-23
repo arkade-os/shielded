@@ -131,9 +131,9 @@ test('one sealed answer the relays lost keeps the opening status read retrying',
 test('a submission the relays may have carried still ends the read it came from',async()=>{
  const controller=new AbortController(),terminal:unknown[]=[];
  const unknown=new SealedFetchError('outcome-unknown','The request went out and no answer came back, so it may have run.');
- const maybe=Object.assign(new Error(unknown.message),{cause:unknown});
- await assert.rejects(page.retryPageRead(async()=>{throw maybe;},controller.signal,{delayMs:1,attempts:3,onTerminal:error=>terminal.push(error)}),error=>error===maybe);
- assert.deepEqual(terminal,[maybe]);
+ const maybe=Object.assign(new Error(unknown.message),{cause:unknown});let reads=0;
+ await assert.rejects(page.retryPageRead(async()=>{reads++;throw maybe;},controller.signal,{delayMs:1,attempts:3,onTerminal:error=>terminal.push(error)}),error=>error===maybe);
+ assert.equal(reads,1);assert.deepEqual(terminal,[maybe]);
 });
 
 test('a rate-limited origin keeps an explorer read retrying instead of failing the page',async t=>{

@@ -27,8 +27,8 @@ export const LANE_IN_FLIGHT=16;
 export const LANE_READS=12;
 /** And the most any one host's reads may take. */
 export const LANE_HOST_READS=8;
-/** Of the read places, the ones only the pool's own host may take, so no number of slow upstreams can hold back a poll of the pool. */
-export const LANE_POOL_READS=2;
+/** Of all the places, and of the read places, the ones only the pool's own host may take, so nothing that hangs elsewhere can hold back a deposit's poll or its signature. */
+export const LANE_POOL=2;
 const BENCH_MS=300_000,GAP_MAX_MS=800;
 // The pool's own admission limit keeps a sharper cooldown that leaves status reads open, as src/native/transport.ts has it.
 const admissionLimited=(body:string)=>{try{return JSON.parse(body)?.code==='admission-rate-limit';}catch{return false;}};
@@ -49,11 +49,11 @@ export function createSealedFetch({config,gateway,origin,relays=NOSTR_RELAYS,pic
  const spoke=new Map<string,number>(),refusals=new Map<string,string>();let beat=0;
  const alive=(relay:string)=>{spoke.set(relay,++beat);bench.delete(relay);};
  type Waiting={post:boolean;host:string;go:()=>void};
- const queue:Waiting[]=[],reads=new Map<string,number>();let running=0,reading=0;
+ const queue:Waiting[]=[],reads=new Map<string,number>();let running=0,away=0,reading=0;
  const home=new URL(origin).origin;
- const room=(entry:Waiting)=>running<LANE_IN_FLIGHT&&(entry.post||reading<(entry.host===home?LANE_READS:LANE_READS-LANE_POOL_READS)&&(reads.get(entry.host)??0)<LANE_HOST_READS);
- const hold=(entry:Waiting)=>{running++;if(!entry.post){reading++;reads.set(entry.host,(reads.get(entry.host)??0)+1);}};
- const free=(entry:Waiting)=>{running--;if(!entry.post){reading--;const left=reads.get(entry.host)!-1;if(left)reads.set(entry.host,left);else reads.delete(entry.host);}};
+ const room=(entry:Waiting)=>running<LANE_IN_FLIGHT&&(entry.host===home||away<LANE_IN_FLIGHT-LANE_POOL)&&(entry.post||reading<(entry.host===home?LANE_READS:LANE_READS-LANE_POOL)&&(reads.get(entry.host)??0)<LANE_HOST_READS);
+ const hold=(entry:Waiting)=>{running++;if(entry.host!==home)away++;if(!entry.post){reading++;reads.set(entry.host,(reads.get(entry.host)??0)+1);}};
+ const free=(entry:Waiting)=>{running--;if(entry.host!==home)away--;if(!entry.post){reading--;const left=reads.get(entry.host)!-1;if(left)reads.set(entry.host,left);else reads.delete(entry.host);}};
  // Past the one whose host is full, so reads of a stuck host hold back nothing behind them.
  const pump=()=>{for(let i=0;i<queue.length;)if(room(queue[i]!)){const [entry]=queue.splice(i,1);hold(entry!);entry!.go();}else i++;};
  const sealedFetch=async(input:string|URL|Request,init?:RequestInit):Promise<Response>=>{
@@ -77,29 +77,24 @@ export function createSealedFetch({config,gateway,origin,relays=NOSTR_RELAYS,pic
   const entry:Waiting={post:method!=='GET',host:new URL(url).origin,go:()=>{}};
   const give=()=>{unqueue();if(slot){slot=false;free(entry);pump();}};
   cleanup.push(give);
-  const place=async()=>{
-   const turn=new Promise<{kind:'turn'}>(resolve=>{entry.go=()=>{slot=true;resolve({kind:'turn'});};});
-   // Submissions go before reads.
-   const at=entry.post?queue.findIndex(other=>!other.post):-1;
-   if(at<0)queue.push(entry);else queue.splice(at,0,entry);
-   unqueue=()=>{const i=queue.indexOf(entry);if(i>=0)queue.splice(i,1);};
-   pump();
-   // The attempts' own try/finally is still ahead, so an abort or a close while this waits drains what has been set up here.
-   if(!slot)try{if((await Promise.race([aborted,shutdown,turn])).kind==='closed')throw noAnswer(shut());}
-   catch(error){throw drain(error);}
+  /** Nothing once this holds a place, and otherwise what ended the request while it waited. */
+  const place=async():Promise<Settled|undefined>=>{
+   for(;;){
+    // Before a place on the lane, so a cooling-off period holds none, and before the sealing, so the waiting does not age the request's date.
+    const cooling=entry.post?undefined:await Promise.race([answered,aborted,shutdown,awaitRateLimit(url,ender.signal).then(()=>undefined)]);
+    if(cooling||closed)return cooling??{kind:'closed'};
+    const turn=new Promise<undefined>(resolve=>{entry.go=()=>{slot=true;resolve(undefined);};});
+    // Submissions go before reads.
+    const at=entry.post?queue.findIndex(other=>!other.post):-1;
+    if(at<0)queue.push(entry);else queue.splice(at,0,entry);
+    unqueue=()=>{const i=queue.indexOf(entry);if(i>=0)queue.splice(i,1);};
+    pump();
+    const queued=slot?undefined:await Promise.race([answered,aborted,shutdown,turn]);
+    // A refusal the host sent while this waited its turn holds it back too, and its place goes to another host meanwhile.
+    if(queued||entry.post||!rateLimitRemainingMs(url))return queued;
+    give();
+   }
   };
-  // Before a place on the lane, so a cooling-off period holds none, and before the sealing, so the waiting does not age the request's date.
-  if(method!=='GET')await place();
-  else for(;;){
-   let held:Settled|{kind:'held'};
-   try{held=await Promise.race([aborted,shutdown,awaitRateLimit(url,ender.signal).then(()=>({kind:'held'}) as const)]);}
-   catch(error){throw drain(error);}
-   if(held.kind!=='held'||closed)throw drain(shut());
-   await place();
-   // A refusal the host sent while this waited its turn holds it back too, and its place goes to another host meanwhile.
-   if(!rateLimitRemainingMs(url))break;
-   give();
-  }
   const choose=(exclude:Set<string>)=>{
    const at=performance.now(),aside=(relay:string)=>Math.max(bench.get(relay)??0,deaf.get(relay)??0)>at,rank=(relay:string)=>(aside(relay)?2:0)+(tried.has(relay)?1:0),chosen:string[]=[];
    for(let left=urls.filter(relay=>!exclude.has(relay));chosen.length<pick&&left.length;){
@@ -137,7 +132,8 @@ export function createSealedFetch({config,gateway,origin,relays=NOSTR_RELAYS,pic
     live={id:event.id,end:resolve,deadline:Date.now()+attemptMs};
     void after(attemptMs,{kind:'timeout'} as const).then(resolve);
     // No relay this attempt published through is left to answer, and no round is still picking: waiting out the deadline could bring nothing.
-    const cut=()=>{if(!done&&!ended&&!rounds&&used.size&&gone.size>=used.size)resolve({kind:'cut'});};
+    // `late` does not wait for a round: nostr-tools leaves a publish open for 4.4 s on a connection that is gone. A submission waits, since that round may have carried it.
+    const cut=(late=false)=>{if(!done&&!ended&&(!rounds||late)&&used.size&&gone.size>=used.size)resolve({kind:'cut'});};
     const send=()=>{
      const to=closed?[]:choose(used);
      if(!to.length){if(!maybe)resolve({kind:'refused'});return;}
@@ -145,16 +141,17 @@ export function createSealedFetch({config,gateway,origin,relays=NOSTR_RELAYS,pic
       used.add(relay);
       // One subscription per relay and request: the attempt before this one gives up its place on a relay this one takes again, since relays allow 20 per connection.
       subs.get(relay)?.close();
-      // Our own close reaches onclose too, so a cut is told from it by this flag, never by the reason a relay gives.
-      let mine=false;
+      // Closed once, by us or by the relay: our own close reaches onclose too, and nostr-tools counts a second one against the other requests on that connection.
+      let over=false;
       // A close is not life: nostr-tools reports a relay it never reached through onclose as well, so counting it would leave an unreachable relay in the picking for ever.
       const sub=pool.subscribeMany([relay],{kinds:[NOSTR_ANSWER_KIND],authors:[gateway],'#x':[x]},{onevent:answer=>{alive(relay);onevent(answer);},onclose:reasons=>{
-       if(mine)return;
+       if(over)return;over=true;
        // Kept apart from the bench: the OK such a relay still gives an event lifts that one, and no answer would come through it.
        const reason=reasons[0]?.reason??'';if(TURNED_AWAY.test(reason)){refusals.set(relay,reason);deaf.set(relay,performance.now()+BENCH_MS);}
-       gone.add(relay);cut();
+       // A relay never reached fails its publish in this same turn, and its round then picks others, so a read asks again only after it.
+       gone.add(relay);cut();if(!entry.post)void after(0,true).then(cut);
       }});
-      const record={close:()=>{if(mine)return;mine=true;if(subs.get(relay)===record)subs.delete(relay);void sub.close();}};
+      const record={close:()=>{if(over)return;over=true;if(subs.get(relay)===record)subs.delete(relay);void sub.close();}};
       subs.set(relay,record);cleanup.push(record.close);
      }
      // sent means publishing began: an attempt an earlier answer overtook may still publish, and the gateway's replay register keeps a POST at most once.
@@ -194,6 +191,12 @@ export function createSealedFetch({config,gateway,origin,relays=NOSTR_RELAYS,pic
    for(let n=1;n<=attempts;n++){
     // Every copy of a POST carries its one x-date, so it stops while the gateway's window still holds that date.
     if(n>1&&method!=='GET'&&Date.now()-sealedAt!>=sealedForMs)break;
+    // Again before a read's next attempt, when its host has refused another one since.
+    if(n===1||!entry.post&&rateLimitRemainingMs(url)){
+     give();const held=await place();
+     if(held?.kind==='sealed')return await unseal(held.open);
+     if(held)throw noAnswer(shut());
+    }
     const end=await Promise.race([answered,aborted,shutdown,attempt()]);
     if(end.kind==='sealed')return await unseal(end.open);
     if(end.kind==='closed')throw noAnswer(shut());
