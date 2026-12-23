@@ -109,7 +109,7 @@ test('an epoch /status carries epoch, epochLen, batchesInEpoch, erCount, rsCount
  assert.deepEqual([pool.epoch,pool.epochLen,pool.batchesInEpoch,pool.erCount,pool.rsCount,pool.nullifiers],[1,EPOCH_LEN,recoveries,1,1+recoveries,1]);
  assert.deepEqual([pool.root,pool.prevNoteRoot],[rootAfter(roots(EPOCH_LEN,recoveries)),rootAfter(roots(0,EPOCH_LEN))]);
  assert.deepEqual(Object.keys(pool).sort(),[...POOL_KEYS,...EPOCH_POOL_KEYS].sort());
- assert.equal(typeof pool.heapBytes,'number');
+ assert.equal('heapBytes' in pool,false);
 });
 
 test('an epoch /status advertises batchRecover',async()=>{

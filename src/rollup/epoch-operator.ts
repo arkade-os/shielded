@@ -167,6 +167,8 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  const keep=(plan:RollupEpochPlan)=>writeSnapshot(keptPath(plan),new TextEncoder().encode(JSON.stringify(plan)),join(o.directory,'abandoned.json.tmp'));
  let sent:{at:number;failed:boolean;tries:number;graceMs:number}|undefined;
  const lastBatchAt:Record<EpochBatchKind,number>={spend:-Infinity,join:-Infinity,recover:-Infinity};
+ /** A batch takes its kind's turn when its slots are picked, so the wait for company runs while it is proved and published; set while it holds that turn, and called to give it back if it is undone. */
+ let undoPick:(()=>void)|undefined;
  const journal=await openStockJournal<RollupArchive,RollupEpochPlan,StockNativeReceipt>(join(o.directory,'journal'),o.pin,o.genesis,{
   validateArchive:archive=>{if(archive.version!==1||Transaction.fromRaw(hex.decode(archive.head.sourceTxHex),{allowUnknownOutputs:true}).id!==archive.head.txid)throw new Error('Invalid rollup archive head.');},
   validatePlan:(plan,archive)=>{const head=headOf(plan);if(plan.version!==1||head.txid!==archive.head.txid||head.vout!==archive.head.vout)throw new Error('Rollup plan spends a different head.');},
@@ -186,7 +188,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   },
   apply:(archive,plan,receipt)=>{
    writeSnapshot(bodyPath(archive.batches),new TextEncoder().encode(JSON.stringify({...plan.record,txid:receipt.txid,at:now()})));indexTxid(archive.batches,receipt.txid);batchTxids?.add(receipt.txid);
-   lastBatchAt[plan.record.kind]=now();
+   if(!undoPick)lastBatchAt[plan.record.kind]=now();
    if(state.batchCount===archive.batches)applyRecord(state,plan.record);
    const tx=Transaction.fromPSBT(base64.decode(receipt.signedArkTx)),coin=(vout:number)=>({txid:tx.id,vout,value:Number(tx.getOutput(vout).amount),sourceTxHex:hex.encode(tx.toBytes(true,true))});
    const reserves=plan.asset?{...archive.reserves,[plan.asset]:{...coin(1),amount:plan.reserveAmount!}}:archive.reserves;
@@ -268,9 +270,9 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  // The ages of the roots this kind's last payments named; a batch's own payments join them once it lands.
  const padAges:Record<'spend'|'join',number[]>={spend:[],join:[]};
  let inflight:RollupEpochSpend[]=[],inflightPadding:RollupEpochSpend[]=[],inflightAges:number[]=[],inflightKind:EpochBatchKind='spend',busy=false,coinCap:number|undefined;
- const setDown=()=>{inflight=[];inflightPadding=[];inflightAges=[];};
+ const setDown=()=>{undoPick?.();undoPick=undefined;inflight=[];inflightPadding=[];inflightAges=[];};
  /** The batch under way landed, whoever found out. */
- const arrived=()=>{if(inflightKind!=='recover')padAges[inflightKind]=[...padAges[inflightKind],...inflightAges].slice(-ROLLUP_ROOT_AGES);setDown();};
+ const arrived=()=>{undoPick=undefined;if(inflightKind!=='recover')padAges[inflightKind]=[...padAges[inflightKind],...inflightAges].slice(-ROLLUP_ROOT_AGES);setDown();};
  // An index into KINDS: after a batch of one kind lands or fails the next kind leads, so none can starve.
  let lead=0;
  const queued=(q:Record<EpochBatchKind,RollupEpochSpend[]>)=>[...q.spend,...q.join,...q.recover];
@@ -458,6 +460,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   const deposits=spends.filter(s=>s.coin);
   padding[kind]=padding[kind].filter(s=>!spares.includes(s));
   pending[kind]=pending[kind].filter(s=>!clients.includes(s));inflight=clients;inflightPadding=[...spares];inflightAges=ages;inflightKind=kind;
+  const turnWas=lastBatchAt[kind];lastBatchAt[kind]=now();undoPick=()=>{lastBatchAt[kind]=turnWas;};
   const archive=journal.status().archive,reserveCoin=selection.asset?archive.reserves[selection.asset]:undefined;
   let submitted=false,applied=false,evict=false;
   const gate=<T>(build:()=>T):T=>{try{return build();}catch(error){evict=true;throw error;}};

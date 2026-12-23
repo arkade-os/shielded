@@ -2,7 +2,7 @@ import type {Identity} from '@arkade-os/sdk';
 import type {EpochBuiltSpend} from '../../packages/protocol/src/rollup/epoch-circuit.ts';
 import {epochTransferBody,type EpochSpendBody} from './epoch-pool.ts';
 import {PRIVATE_SIGN_POLL_MS,PRIVATE_SPEND_POLL_MS} from './network-privacy.ts';
-import {checkSigningRequest,signDeposit,waitForSpend,type PoolApi,type SpendStatus} from './pool.ts';
+import {checkSigningRequest,signDeposit,SPEND_WAIT_SECS,waitForSpend,type PoolApi,type SpendStatus} from './pool.ts';
 import type {ShieldedProver} from './wallet.ts';
 
 export type TransferExtra=NonNullable<Parameters<typeof epochTransferBody>[3]>;
@@ -27,7 +27,7 @@ export async function submitAll(members:SubmitMember[],o:SubmitDeps&{step:(n:num
    const coin=members[i]!.coin;if(!coin)throw new Error('The pool asked to sign a spend with no deposit coin.');
    checkSigningRequest(request,coin,o.poolScript,members[i]!.built.witness.publicSignals[0]!);o.step(o.first+3);
    return (await o.api<{unconfirmed?:boolean}>(`/spends/${id}/sign`,await signDeposit(o.identity,request)))?.unconfirmed!==true;
-  },o.api,!priv?1000:deposit?PRIVATE_SIGN_POLL_MS:PRIVATE_SPEND_POLL_MS,o.deadlineMs??Infinity,landed,priv);
+  },o.api,!priv?1000:deposit?PRIVATE_SIGN_POLL_MS:PRIVATE_SPEND_POLL_MS,o.deadlineMs??Infinity,landed,priv,priv?0:SPEND_WAIT_SECS);
  }));
  return finals.find(f=>f.status==='dropped')??finals[0]!;
 }

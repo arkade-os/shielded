@@ -47,6 +47,14 @@ test('release metadata uses a separate purpose for the canonical query-free GET 
  for(const method of ['POST','HEAD','PUT'])assert.throws(()=>p.classify(url,method));
  for(const denied of [url+'?',url+'?wallet=hidden',url+'/',url+'/latest',url.replace('/releases','/%72eleases'),url.replace('shielded.mutinynet.arkade.sh','pool.example'),url.replace('https:','wss:')])assert.throws(()=>p.classify(denied));
 });
+test('a read of a spend may carry its hold and nothing else, and keeps the same key either way',()=>{
+ const p=policy(),read='https://pool.example/api/rollup/spends/ab12';
+ assert.equal(p.classify(read+'?wait=20').key,p.classify(read).key);
+ assert.equal(p.classify(read+'?wait=5').purpose,'pool-operation');
+ for(const denied of ['?wait=abc','?wait=100','?wait=','?wait=20&wait=5','?wait=20&from=1','?from=1','?WAIT=20'])assert.throws(()=>p.classify(read+denied),/not approved/,denied);
+ assert.throws(()=>p.classify(read+'/sign?wait=20','POST','{}'),/not approved/,'only a read');
+ assert.equal(p.classify(read+'/sign','POST','{}').key,p.classify(read).key);
+});
 test('the pool\'s swap routes are a rendezvous POST and a registry GET, nothing else',()=>{
  const p=policy(),pool='https://pool.example/api/rollup';
  assert.deepEqual([p.classify(pool+'/rendezvous','POST','{}').purpose,p.classify(pool+'/solver-registry').purpose],['swap','discovery']);

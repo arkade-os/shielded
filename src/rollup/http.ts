@@ -8,7 +8,7 @@ import {recordSlotOf} from '../../packages/protocol/src/rollup/epoch-record.ts';
 import {ROLLUP_RECORD_BYTES} from '../../packages/protocol/src/rollup/wallet.ts';
 import type {SnarkProof} from './covenant.ts';
 import type {RollupEpochSpend} from './epoch-operator.ts';
-import type {RollupService} from './service.ts';
+import type {RollupService,RollupStatus} from './service.ts';
 
 const decimal=(v:unknown)=>{if(typeof v!=='string'||!/^(0|[1-9][0-9]{0,77})$/.test(v))throw new Error('Expected a decimal field element.');return BigInt(v);};
 const hexOf=(v:unknown,bytes?:number,max=4096)=>{if(typeof v!=='string'||!/^([0-9a-f]{2})+$/.test(v)||v.length>2*max||(bytes!==undefined&&v.length!==2*bytes))throw new Error('Expected lowercase hex of the right length.');return v;};
@@ -37,6 +37,11 @@ const POSTS_PER_MINUTE=60;
 /** Each admission checks a Groth16 proof in this process; past this many at once, a flood from many addresses would stall batching. */
 const ADMITTING_AT_ONCE=8;
 const LOOPBACK=new Set(['127.0.0.1','::1','::ffff:127.0.0.1']);
+/** How long a read of a pending spend may be held; any other `wait` counts as none. */
+export const SPEND_WAIT_MAX_S=20;
+const waitSecondsOf=(value:unknown)=>typeof value==='string'&&/^[0-9]{1,2}$/.test(value)?Math.min(Number(value),SPEND_WAIT_MAX_S):0;
+/** The public answer keeps the two keys older apps hold in their type and leaves out the two no client reads; service.status() keeps all four for the log. */
+const publicPool=({lastBatch:_b,heapBytes:_h,...pool}:NonNullable<RollupStatus['pool']>)=>({...pool,pending:0,padding:0});
 /** Whether a request came over the gateway's loopback hop. It reads the raw socket, not req.ip, which trust proxy lets a header set. */
 export function gatewayCaller(gatewayToken?:string):(req:express.Request)=>boolean {
  const token=gatewayToken?Buffer.from(gatewayToken):undefined;
@@ -86,7 +91,10 @@ export function createRollupRouter(service:()=>RollupService|undefined,{allowedO
   if(!service()){res.status(503).json({error:'The rollup pool is starting.'});return;}
   next();
  });
- router.get('/status',(_req,res)=>{res.setHeader('Cache-Control','no-store');res.json(privateLightning?{...service()!.status(),privateLightning}:service()!.status());});
+ router.get('/status',(_req,res)=>{
+  const status=service()!.status(),answer=status.pool?{...status,pool:publicPool(status.pool)}:status;
+  res.setHeader('Cache-Control','no-store');res.json(privateLightning?{...answer,privateLightning}:answer);
+ });
  router.get('/storage',(_req,res)=>{
   res.setHeader('Cache-Control','no-store');
   try{res.json(service()!.storage());}catch(error){logged('/storage',error);res.status(503).json({error:'Storage figures are unavailable.'});}
@@ -159,10 +167,18 @@ export function createRollupRouter(service:()=>RollupService|undefined,{allowedO
   }catch(error){res.status(400).json({error:(error as Error).message,...(error instanceof RollupRejection?{code:error.code}:{})});}
   finally{admitting--;}
  });
- router.get('/spends/:id',(req,res)=>{
-  const status=service()!.spend(req.params.id);
+ router.get('/spends/:id',async(req,res)=>{
+  const pool=service()!;
+  // The sealed lane's answers all take the same path, so a caller behind the gateway is answered at once.
+  const wait=fromGateway(req)?0:waitSecondsOf(req.query.wait);
+  if(wait&&pool.spend(req.params.id)?.status==='pending'){
+   const gone=new AbortController();res.on('close',()=>gone.abort());
+   await pool.settled?.(req.params.id,wait*1000,gone.signal);
+   if(gone.signal.aborted)return;
+  }
+  const status=pool.spend(req.params.id);
   res.setHeader('Cache-Control','no-store');
-  if(!status){const instance=service()!.instance?.();res.status(404).json({error:'Unknown spend; it may have expired or the server restarted.',...(instance?{instance}:{})});return;}
+  if(!status){const instance=pool.instance?.();res.status(404).json({error:'Unknown spend; it may have expired or the server restarted.',...(instance?{instance}:{})});return;}
   res.json(status);
  });
  router.post('/spends/:id/sign',(req,res)=>{

@@ -102,6 +102,8 @@ pub fn binding(
                 &["from", "limit"]
             } else if purpose == "assets" {
                 &["v"]
+            } else if purpose == "pool-operation" && get && matches!(suffix, ["spends", _]) {
+                &["wait"]
             } else {
                 &[]
             },
@@ -145,6 +147,14 @@ pub fn binding(
                 return Ok(format!("spend|{id}"));
             }
             ("pool-operation", ["spends", id]) if get && hex(id, 32) => {
+                // A read may ask the pool to hold it; the key is the spend either way.
+                if checked
+                    .url
+                    .query_pairs()
+                    .any(|(_, value)| value.len() > 2 || !number(&value))
+                {
+                    return denied();
+                }
                 return Ok(format!("spend|{id}"));
             }
             ("pool-operation", ["spends", id, "sign"]) if post && hex(id, 32) => {
@@ -439,6 +449,46 @@ mod tests {
         ] {
             assert!(
                 binding("release", &checked(&denied, None), None).is_err(),
+                "{denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_spend_read_may_carry_only_its_hold() {
+        let read = format!("https://{POOL}/api/rollup/spends/{}", "ab".repeat(16));
+        let key = binding("pool-operation", &checked(&read, None), None).unwrap();
+        for held in [format!("{read}?wait=20"), format!("{read}?wait=5")] {
+            assert_eq!(
+                binding("pool-operation", &checked(&held, None), None).unwrap(),
+                key,
+                "{held}"
+            );
+        }
+        for denied in [
+            format!("{read}?wait=abc"),
+            format!("{read}?wait=100"),
+            format!("{read}?wait="),
+            format!("{read}?wait=20&wait=5"),
+            format!("{read}?wait=20&from=1"),
+            format!("{read}?from=1"),
+        ] {
+            assert!(
+                binding("pool-operation", &checked(&denied, None), None).is_err(),
+                "{denied}"
+            );
+        }
+        for denied in [
+            format!("{read}/sign?wait=20"),
+            format!("https://{POOL}/api/rollup/spends?wait=20"),
+        ] {
+            assert!(
+                binding(
+                    "pool-operation",
+                    &checked(&denied, Some(&format!(r#"{{"id":"{}"}}"#, "ab".repeat(16)))),
+                    None
+                )
+                .is_err(),
                 "{denied}"
             );
         }

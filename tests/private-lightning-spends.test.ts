@@ -11,7 +11,8 @@ import {InMemoryShieldedNoteRepository} from '../src/shielded/repository.ts';
 import {SHIELD_FLOOR_MS,ShieldedWallet,shieldedKeysOf,type ShieldedProver,type ShieldedWalletConfig} from '../src/shielded/wallet.ts';
 import {openRollupNotes} from '../packages/protocol/src/rollup/wallet.ts';
 import {failedSend} from '../app/src/shielded-page.ts';
-import {rollupApi,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
+import {rollupApi,SPEND_WAIT_SECS,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
+import {markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {batchWitnessOutput} from './fixtures/batch-witness.ts';
 import {epochPool,fromBody,posted} from './fixtures/epoch-pool.ts';
 import type {EpochSpendBody} from '../src/shielded/epoch-pool.ts';
@@ -632,4 +633,23 @@ test('a stale-anchor refusal still drops at once, on the pool verdict alone and 
   assert.equal(saved.state,'dropped');assert.equal(saved.reason,reason);
   assert.equal(wallet.inFlight.size,0);assert.equal(batches,0);
  }finally{await wallet.dispose();}
+});
+
+test('a Lightning spend asks the pool to hold its reads, and a sealed one asks for none',async()=>{
+ for(const [lane,asked] of [['direct',[SPEND_WAIT_SECS]],['sealed',[undefined]]] as const){
+  const store=new Store(),waits:(number|undefined)[]=[];let reads=0;
+  const wallet=await open(store,new InMemoryShieldedNoteRepository(),prover,{batches:0,root:genesis!.root},
+   lane==='sealed'?{fetcher:markSealedFetch((async(url:string)=>new Response(JSON.stringify(url.endsWith('/status')?status:{total:0,batches:[]}))) as unknown as typeof fetch)}:{});
+  try{
+   await fund(wallet);
+   wallet.api=(async(path:string,_body?:unknown,_before?:()=>void,waitSecs?:number)=>{
+    if(path.startsWith('/batches'))return {total:1,batches:[]};
+    if(path==='/spends')return {};
+    if(++reads===1)throw missing();
+    waits.push(waitSecs);return {status:'included',txid:TXID};
+   }) as PoolApi;
+   assert.equal(await wallet.fundLightning('held-'+lane,PAYMENT,destination,700n,store),TXID);
+   assert.deepEqual(waits,asked,lane);
+  }finally{await wallet.dispose();}
+ }
 });

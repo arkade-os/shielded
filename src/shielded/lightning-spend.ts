@@ -2,7 +2,7 @@ import {ArkAddress,type Identity} from '@arkade-os/sdk';
 import {hex} from '@scure/base';
 import {destinationFieldOf} from '../../packages/protocol/src/rollup/notes.ts';
 import type {epochTransferBody} from './epoch-pool.ts';
-import {checkSigningRequest,signDeposit,waitForSpend,type PoolApi,type SpendStatus} from './pool.ts';
+import {checkSigningRequest,signDeposit,SPEND_WAIT_SECS,waitForSpend,type PoolApi,type SpendStatus} from './pool.ts';
 
 export type LightningTransferBody=ReturnType<typeof epochTransferBody>;
 export interface LightningSpendRecord {
@@ -43,7 +43,7 @@ export function validateLightningSpend(value:LightningSpendRecord,owner:string,p
  return r;
 }
 
-export async function submitLightningSpend(record:LightningSpendRecord,store:LightningSpendStore,o:{api:PoolApi;identity:Identity;poolScript:string;step?:(n:number)=>void}):Promise<SpendStatus> {
+export async function submitLightningSpend(record:LightningSpendRecord,store:LightningSpendStore,o:{api:PoolApi;identity:Identity;poolScript:string;step?:(n:number)=>void;wait?:boolean}):Promise<SpendStatus> {
  const r=validateLightningSpend(record,record.owner,record.pool);
  if(r.state==='included')return {status:'included',txid:r.txid};
  if(r.state==='dropped')return {status:'dropped',reason:r.reason};
@@ -64,7 +64,8 @@ export async function submitLightningSpend(record:LightningSpendRecord,store:Lig
   if(!r.coin)throw new Error('The pool asked to sign a Lightning funding withdrawal; not signing.');
   checkSigningRequest(request,r.coin,o.poolScript,BigInt(r.body.publics[0]!));o.step?.(3);
   await o.api(`/spends/${r.body.id}/sign`,await signDeposit(o.identity,request));
- },async<T,>(path:string,body?:unknown)=>{if(first&&body===undefined&&path===`/spends/${r.body.id}`){const result=first;first=undefined;return result as T;}return o.api<T>(path,body);},1000,30*60_000);
+ // A verdict already in hand is the answer, whatever the read asks; a pending one is spent on the read that carries it past and never served again.
+ },async<T,>(path:string,body?:unknown,beforeRequest?:()=>void,waitSecs?:number)=>{if(first&&body===undefined&&path===`/spends/${r.body.id}`){const result=first;first=undefined;if(!(waitSecs&&result.status==='pending'))return result as T;}return o.api<T>(path,body,beforeRequest,waitSecs);},1000,30*60_000,undefined,false,o.wait?SPEND_WAIT_SECS:0);
  if(final.status==='included'&&(!final.txid||!/^[0-9a-f]{64}$/.test(final.txid)))throw new Error('The pool did not identify the included Lightning spend.');
  await store.finish(r.owner,r.pool,r.id,{state:final.status as 'included'|'dropped',...(final.txid?{txid:final.txid}:{}),...(final.reason?{reason:final.reason}:{})});
  return final;

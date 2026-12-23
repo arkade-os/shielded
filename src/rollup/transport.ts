@@ -5,14 +5,17 @@ import type {RollupDepositFacts,RollupTransport} from './epoch-operator.ts';
 
 const holdings=(assets:readonly {assetId:string;amount:bigint}[])=>assets.map(a=>`${a.assetId}:${a.amount}`).sort().join(',');
 
+/** Nearly every batch is already indexed at the first look, so the first seconds are looked at closely; after that the slow ones cost a request every everyMs. */
+const SOON_MS=5_000,SOON_EVERY_MS=250;
 /** The emulator answers only after arkd finalizes, retrying that for up to two minutes, yet arkd indexes the batch within seconds; a losing call simply runs out. */
 export function landedOrAnswered<T>(answer:Promise<T>,landed:()=>Promise<T|undefined>,everyMs=2000):Promise<T>{
  return new Promise<T>((resolve,reject)=>{
   let done=false;
+  const from=Date.now();
   answer.then(value=>{done=true;resolve(value);},error=>{done=true;reject(error);});
   void (async()=>{
    while(!done){
-    await new Promise(r=>setTimeout(r,everyMs));
+    await new Promise(r=>setTimeout(r,Date.now()-from<SOON_MS?Math.min(everyMs,SOON_EVERY_MS):everyMs));
     if(done)return;
     const found=await landed().catch(()=>undefined);
     if(found!==undefined&&!done){done=true;resolve(found);}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
 import {test,type TestContext} from 'node:test';
 import {readFileSync} from 'node:fs';
-import {POOL_NOT_ADMITTING,poolApiOf,rejected,rollupApi,waitForSpend,type SpendStatus} from '../src/shielded/pool.ts';
+import {POOL_NOT_ADMITTING,SPEND_WAIT_SECS,poolApiOf,rejected,rollupApi,waitForSpend,type SpendStatus} from '../src/shielded/pool.ts';
 import {PRIVATE_SPEND_POLL_MS,PRIVATE_VERDICT_EVERY,markPrivateFetch,markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 
@@ -136,6 +136,28 @@ test('a GET that never answers is abandoned after a minute and read again, while
  t.mock.timers.tick(1);await flush();t.mock.timers.tick(0);await flush();
  assert.deepEqual(await pending,{value:{ok:true},error:undefined});assert.equal(signals.length,2);
  await rollupApi('/spends',{id:'fixed'},fetcher,0,'https://hung.test');assert.equal(signals[2],undefined);
+});
+
+test('a read that carries a hold is given up five seconds after it, while a read that carries none keeps the minute',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_000_000});
+ const signals:AbortSignal[]=[];
+ const hang=(async(_url:string,init?:RequestInit)=>{signals.push(init!.signal!);
+  if(signals.length%2===0)return Response.json({status:'pending'});
+  return new Promise<Response>((_,reject)=>init!.signal!.addEventListener('abort',()=>reject(init!.signal!.reason)));
+ }) as typeof fetch;
+ const held=outcome(rollupApi('/spends/a',undefined,hang,0,'https://held.test',undefined,undefined,SPEND_WAIT_SECS));
+ await flush();t.mock.timers.tick(SPEND_WAIT_SECS*1000+4_999);await flush();
+ assert.equal(signals[0]!.aborted,false,'a held read is still open a moment before its bound');
+ t.mock.timers.tick(1);await flush();
+ assert.equal(signals[0]!.aborted,true,'and is given up once the hold plus its slack has passed');
+ assert.match(String(signals[0]!.reason),/within 25 s/);
+ t.mock.timers.tick(0);await flush();
+ assert.deepEqual(await held,{value:{status:'pending'},error:undefined});
+ const sealed=outcome(rollupApi('/spends/a',undefined,markSealedFetch(hang),0,'https://sealed.test',undefined,undefined,SPEND_WAIT_SECS));
+ await flush();t.mock.timers.tick(59_999);await flush();
+ assert.equal(signals[2]!.aborted,false,'a sealed read carries no hold, so it keeps the minute');
+ t.mock.timers.tick(1);await flush();t.mock.timers.tick(0);await flush();
+ assert.deepEqual(await sealed,{value:{status:'pending'},error:undefined});
 });
 
 test('a successful answer whose body cannot be read is read again, never taken as an empty result',async()=>{
@@ -422,6 +444,31 @@ test('a direct spend keeps its one-second poll and its backoff',async t=>{
  const delays=paced(t);let reads=0;
  const final=await waitForSpend('a',async()=>{},(async()=>++reads>6?{status:'included'}:{status:'pending'}) as never);
  assert.equal(final.status,'included');assert.equal(reads,7);assert.deepEqual(delays,[1000,2000,4000,5000,5000,5000]);
+});
+
+test('an older server that answers a pending read at once is still asked on every read, and its ladder is unchanged',async t=>{
+ const delays=paced(t),waits:(number|undefined)[]=[];let reads=0;
+ const api=(async(_path:string,_body?:unknown,_before?:()=>void,waitSecs?:number)=>{waits.push(waitSecs);return ++reads>3?{status:'included'}:{status:'pending'};}) as never;
+ const final=await waitForSpend('a',async()=>{},api,1000,Infinity,undefined,false,SPEND_WAIT_SECS);
+ assert.equal(final.status,'included');
+ assert.deepEqual(waits,Array(4).fill(SPEND_WAIT_SECS),'every read asks the pool to hold it');
+ assert.deepEqual(delays,[1000,2000,4000],'and the reads keep the ladder an older server already sees');
+});
+
+test('a read held for its full wait asks again at once, with no timer in between',async t=>{
+ const delays=paced(t);let clock=1_000_000,reads=0;
+ t.mock.method(Date,'now',()=>clock);
+ const api=(async(_path:string,_body?:unknown,_before?:()=>void,waitSecs?:number)=>{if(waitSecs)clock+=waitSecs*1000;return ++reads>2?{status:'included'}:{status:'pending'};}) as never;
+ const final=await waitForSpend('a',async()=>{},api,1000,Infinity,undefined,false,SPEND_WAIT_SECS);
+ assert.deepEqual([final.status,reads,delays],['included',3,[]]);
+});
+
+test('a sealed read never asks the pool to hold it, while a direct and a native read do',async t=>{
+ const seen:string[]=[];
+ const raw=(async(url:string)=>{seen.push(new URL(url).search);return Response.json({status:'pending'});}) as typeof fetch;
+ for(const fetcher of [raw,markPrivateFetch((...args:Parameters<typeof fetch>)=>raw(...args)),markPrivateFetch(markSealedFetch((...args:Parameters<typeof fetch>)=>raw(...args)))])
+  await poolApiOf('https://held.test',fetcher)('/spends/a',undefined,undefined,SPEND_WAIT_SECS);
+ assert.deepEqual(seen,['?wait=20','?wait=20','']);
 });
 
 test('a thrown write is marked lost only when an earlier attempt of it got no readable answer',async t=>{
