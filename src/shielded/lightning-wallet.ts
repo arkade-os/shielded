@@ -1,4 +1,4 @@
-import {ArkAddress,DefaultVtxo,DescriptorIdentity,IndexedDBContractRepository,IndexedDBWalletRepository,MnemonicIdentity,OnchainWallet,TxType,UnilateralExit,Wallet,deriveDescriptorLeafPubKey,identityDescriptor,isVtxoSpent,parseHDDescriptor,sequenceToTimelock,timelockToSequence,type Activity,type ExitQuote,type IWallet,type Identity,type NormalizedExtendedVirtualCoin,type SendParams,type WalletBalance,type WalletConfig} from '@arkade-os/sdk';
+import {ArkAddress,collectContracts,DefaultVtxo,DescriptorIdentity,IndexedDBContractRepository,IndexedDBWalletRepository,MnemonicIdentity,OnchainWallet,TxType,UnilateralExit,Wallet,deriveDescriptorLeafPubKey,identityDescriptor,isVtxoSpent,parseHDDescriptor,sequenceToTimelock,timelockToSequence,type Activity,type ExitQuote,type IWallet,type Identity,type NormalizedExtendedVirtualCoin,type SendParams,type WalletBalance,type WalletConfig} from '@arkade-os/sdk';
 import {UnsupportedRoute,createSwapClient,isBtcAssetLenient,type AssetSwapRepository,type CorridorSwapRecord,type Quote,type QuoteInput,type ReceiveOptions,type ReceiveRequest,type SwapClient,type SwapClientConfig,type SwapRailClient,type SwapUpdate} from '@arkade-os/swap';
 import {hex} from '@scure/base';
 import {isCurrentContractVersion} from '@arkade-os/swap/advanced';
@@ -50,8 +50,8 @@ export async function createLightningWallet(secret:string,config:Omit<WalletConf
   readonly stopAnswering=stopAnswering=answerOwnBoarding(this);
   override async dispose(){this.stopAnswering();await super.dispose();}
   async ownBoardingAddresses(){
-   const scripts=await this.getBoardingTapscripts();
-   return ownBoardingOf(this,scripts,await this.delegatedExecutorContracts('boarding'));
+   const scripts=await this.getBoardingTapscripts(this.watchedBoardingSigners());
+   return ownBoardingOf(this,scripts,await collectContracts(this.contractRepository,{type:['default']}),await this.delegatedExecutorContracts('boarding'));
   }
  }
  try{

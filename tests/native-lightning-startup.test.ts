@@ -75,6 +75,20 @@ test('a live companion has its own plain boarding addresses answered on the devi
  assert.deepEqual(asked,['somebody-else',addresses[0]]);
 });
 
+test('the companion opens without asking the explorer, also where the operator has retired keys',async t=>{
+ const f=await fixture(),asked:string[]=[],read=async(address:string)=>{asked.push(address);return [];};
+ f.releaseBoot();
+ t.mock.method(EsploraProvider.prototype,'getCoins',read as never);t.mock.method(EsploraProvider.prototype,'getTransactions',read as never);
+ t.mock.method(EsploraProvider.prototype,'watchAddresses',(async(addresses:string[])=>{asked.push(...addresses);return ()=>{};}) as never);
+ const onchainProvider=Object.assign(new IsolatedOnchainProvider('https://chain.example/api'),{getChainTip:async()=>({height:1,time:1})}) as unknown as typeof f.providers.onchainProvider;
+ const wallet=await createLightningWallet(f.secret,{...f.providers,onchainProvider,lazyInitialization:true});
+ try{
+  await flush();
+  assert.equal((await answeredHere()).size,1+info.deprecatedSigners.length,'one plain boarding address for each operator key');
+  assert.deepEqual(asked,[]);
+ }finally{await wallet.dispose();f.indexer.retire();}
+});
+
 test('where an operator gives boarding and exit one delay, the receive script stays with the explorer',async()=>{
  const f=await fixture();f.releaseBoot();
  const arkProvider={getInfo:async()=>({...info,boardingExitDelay:info.unilateralExitDelay})} as unknown as typeof f.providers.arkProvider;
