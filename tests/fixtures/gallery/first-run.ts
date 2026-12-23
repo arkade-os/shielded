@@ -23,6 +23,7 @@ export const FIRST_RUN:[id:string,...phrases:string[]][]=[
  ['onboarding-native-tor','Your wallet connects through Tor before any wallet traffic leaves this device.'],
  ['onboarding-native-direct','Your IP address and DNS lookups are exposed.'],
  ['onboarding-native-setup','Private Bitcoin payments on Arkade. Your keys stay with you.'],
+ ['onboarding-native-setup-starting','Starting your private connection','I already have a wallet'],
  ['onboarding-native-pending-setup','Finish passkey setup'],
  ['onboarding-native-unlock','Use this phone’s fingerprint or PIN to open this wallet.'],
  ['onboarding-native-lost','The native wallet secret is unavailable.'],

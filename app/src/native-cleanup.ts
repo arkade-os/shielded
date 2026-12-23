@@ -12,5 +12,5 @@ export function createNativeCleanup(){
   })();
   running=work.finally(()=>{running=undefined;});return running;
  };
- return {drain,add(...tasks:(()=>Promise<void>)[]){for(const task of tasks)pending.add(task);return drain();}};
+ return {drain,get busy(){return pending.size>0;},add(...tasks:(()=>Promise<void>)[]){for(const task of tasks)pending.add(task);return drain();}};
 }

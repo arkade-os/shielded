@@ -20,16 +20,16 @@ function prewarmed(){
  };
 }
 
-test('first native open joins an unobserved prewarmed generation before reading the vault',async()=>{
+test('first native open joins an unobserved prewarmed generation and reads the vault beside it',async()=>{
  const startup=prewarmed(),opening=startup.open();
- assert.equal(startup.bridge.current.generation,0);assert.equal(startup.starts,1);assert.equal(startup.reads,0);
+ assert.equal(startup.bridge.current.generation,0);assert.equal(startup.starts,1);
  startup.ready();startup.complete();
  assert.deepEqual(await opening,{status:ready,secret:null});assert.equal(startup.starts,1);assert.equal(startup.reads,1);
 });
 
 test('native open joins an observed bootstrap without requiring another generation',async()=>{
  const startup=prewarmed();await startup.bridge.status();const opening=startup.open();
- assert.equal(startup.bridge.current.phase,'bootstrapping');assert.equal(startup.bridge.current.generation,1);assert.equal(startup.reads,0);
+ assert.equal(startup.bridge.current.phase,'bootstrapping');assert.equal(startup.bridge.current.generation,1);
  startup.ready();startup.complete();
  assert.equal((await opening)?.status.generation,1);assert.equal(startup.starts,1);assert.equal(startup.reads,1);
 });
@@ -41,12 +41,12 @@ test('an already ready prewarm opens the vault without advancing its generation'
 
 test('a ready status poll can win while the prewarm join is pending',async()=>{
  const startup=prewarmed();await startup.bridge.status();const opening=startup.open();
- startup.ready();assert.deepEqual(await startup.bridge.status(),ready);assert.equal(startup.reads,0);
+ startup.ready();assert.deepEqual(await startup.bridge.status(),ready);
  startup.complete();
  assert.deepEqual(await opening,{status:ready,secret:null});assert.equal(startup.starts,1);assert.equal(startup.reads,1);
 });
 
-test('pause or lock retires a joined prewarm before its late result can read the vault',async()=>{
+test('pause or lock retires a joined prewarm before its late result can publish a wallet',async()=>{
  for(const action of ['pause','lock']){
   const startup=prewarmed();let unlocked=true;
   await startup.bridge.status();const opening=startup.open(()=>unlocked);
@@ -54,16 +54,16 @@ test('pause or lock retires a joined prewarm before its late result can read the
   await startup.bridge.pause();
   const stopped=action==='pause'?assert.rejects(opening,/Tor is not ready/):opening.then(value=>assert.equal(value,undefined));
   startup.complete();await stopped;
-  assert.equal(startup.bridge.current.phase,'paused');assert.equal(startup.bridge.current.generation,2);assert.equal(startup.starts,1);assert.equal(startup.reads,0);
+  assert.equal(startup.bridge.current.phase,'paused');assert.equal(startup.bridge.current.generation,2);assert.equal(startup.starts,1);
  }
 });
 
-test('a rejected prewarm join after pause or lock cannot read the vault',async()=>{
+test('a rejected prewarm join after pause or lock cannot publish a wallet',async()=>{
  for(const action of ['pause','lock']){
   const startup=prewarmed();let unlocked=true;
   await startup.bridge.status();const opening=startup.open(()=>unlocked),failed=assert.rejects(opening,/private session paused/);
   if(action==='lock')unlocked=false;
   await startup.bridge.pause();startup.reject(new Error('private session paused'));await failed;
-  assert.equal(startup.bridge.current.phase,'paused');assert.equal(startup.bridge.current.generation,2);assert.equal(startup.starts,1);assert.equal(startup.reads,0);
+  assert.equal(startup.bridge.current.phase,'paused');assert.equal(startup.bridge.current.generation,2);assert.equal(startup.starts,1);
  }
 });

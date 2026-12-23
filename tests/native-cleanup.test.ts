@@ -58,3 +58,11 @@ test('native reconnect retries through the page close layers and waits for confi
  release();await reconnect;assert.equal(created,2);assert.equal(finished,1);
  await close();assert.equal(disposed,2);assert.equal(finished,1);await replacement!.close();
 });
+
+test('a close that is still to finish is seen, and one that failed is still to finish',async()=>{
+ const cleanup=createNativeCleanup();let finish!:()=>void,fail=true;assert.equal(cleanup.busy,false);
+ const closing=cleanup.add(()=>new Promise<void>(resolve=>{finish=resolve;}));await Promise.resolve();assert.equal(cleanup.busy,true);
+ finish();await closing;assert.equal(cleanup.busy,false);
+ await assert.rejects(cleanup.add(async()=>{if(fail)throw new Error('store close failed');}),/store close failed/);assert.equal(cleanup.busy,true);
+ fail=false;await cleanup.drain();assert.equal(cleanup.busy,false);
+});

@@ -8,7 +8,11 @@ import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 
 const flush=async()=>{for(let i=0;i<8;i++)await setImmediate();};
 const outcome=<T,>(promise:Promise<T>)=>promise.then(value=>({value,error:undefined}),error=>({value:undefined,error}));
+// Awaiting a request that should already be over would hang the run instead of failing it.
+const settled=<T,>(result:Promise<T>)=>{const held={done:false,result};void result.then(()=>{held.done=true;});return held;};
 // Draws are never zero, so a delay left unjittered sits exactly on its base and fails a strict bound.
+// A wait that asks its caller every quarter-second schedules the next step only once the last one resolved.
+const stepTo=async(t:TestContext,ms:number)=>{for(let left=ms;left>0;left-=250){t.mock.timers.tick(Math.min(left,250));await flush();}};
 const paced=(t:TestContext)=>{const delays:number[]=[];let n=0;t.mock.method(Math,'random',()=>(++n%9+1)/10);t.mock.method(globalThis,'setTimeout',((run:()=>void,ms:number)=>{if(delays.push(ms)>50)throw new Error('The poll never ended.');run();}) as never);return delays;};
 
 test('a rate-limited GET waits for Retry-After seconds before reading again',async t=>{
@@ -40,6 +44,84 @@ test('a JSON null refusal retains its HTTP status and successful JSON is returne
   const fetcher=(async()=>Response.json(value)) as typeof fetch;
   assert.deepEqual(await poolApiOf('https://raw-success.test',fetcher)('/status'),value);
  }
+});
+
+const edgePage=(status:number)=>(async()=>new Response('<html>Gateway</html>',{status,headers:{'Content-Type':'text/html'}})) as typeof fetch;
+
+test('a page a read got from the edge is not a refusal by the pool',async()=>{
+ const read=await outcome(poolApiOf('https://edge-read.test',edgePage(404))('/spends/'+'a'.repeat(32)));
+ assert.equal((read.error as {status?:number}).status,404);
+ assert.equal((read.error as {transient?:boolean}).transient,true,'no JSON error, so the pool\'s own router did not send it');
+ const refused=(async()=>Response.json({error:'No such rollup spend id.'},{status:404})) as typeof fetch;
+ const own=await outcome(poolApiOf('https://pool-refusal.test',refused)('/spends/'+'a'.repeat(32)));
+ assert.equal((own.error as {message?:string}).message,'No such rollup spend id.');
+ assert.equal((own.error as {transient?:boolean}).transient,false,'the pool answered, and its answer is final');
+ const written=await outcome(poolApiOf('https://edge-write.test',edgePage(404))('/spends',{id:'a'.repeat(32)}));
+ assert.equal((written.error as {status?:number}).status,404);
+ assert.equal((written.error as {transient?:boolean}).transient,false,'a write keeps today\'s meaning, admitted or not');
+});
+
+test('a closing session waits out neither a cooldown nor a pause between tries',async t=>{
+ for(const [origin,answer] of [['https://closing-limit.test',()=>new Response('limited',{status:429,headers:{'Retry-After':'60'}})],['https://closing-pause.test',()=>new Response('down',{status:503})]] as const){
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:2_000_000});
+  let calls=0;const fetcher=(async()=>{calls++;return answer();}) as typeof fetch;
+  let open=true;const guard=()=>{if(!open)throw new Error('The wallet was closed.');};
+  const api=poolApiOf(origin,fetcher);
+  const reads=['/status','/batches','/scan'].map(path=>settled(outcome(api(path,undefined,guard))));
+  await flush();assert.equal(calls,3,origin);
+  t.mock.timers.tick(750);await flush();assert.equal(calls,3,'each read is waiting, not asking again');
+  open=false;t.mock.timers.tick(250);await flush();
+  assert.deepEqual(reads.map(read=>read.done),[true,true,true],origin);
+  for(const read of reads)assert.equal(((await read.result).error as Error).message,'The wallet was closed.',origin);
+  t.mock.timers.tick(120_000);await flush();
+  assert.equal(calls,3,'nothing is sent for a session that has gone');
+  t.mock.timers.reset();
+ }
+});
+
+test('a pause lasts no longer than it says, whether the window gets its timers late or the clock is set back',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});let now=9_000_000;t.mock.method(Date,'now',()=>now);
+ for(const [origin,answer,moved] of [['https://late-timers.test',()=>new Response('limited',{status:429,headers:{'Retry-After':'60'}}),60_000],['https://clock-back.test',()=>new Response('down',{status:503}),-3_600_000]] as const){
+  let calls=0;const fetcher=(async()=>++calls===1?answer():Response.json({ok:true})) as typeof fetch;
+  const read=settled(outcome(poolApiOf(origin,fetcher)('/status',undefined,()=>{})));
+  await flush();assert.equal(calls,1);
+  now+=moved;for(let step=0;step<4;step++){t.mock.timers.tick(250);await flush();}
+  assert.deepEqual([calls,read.done],[2,true],origin);
+ }
+});
+
+test('a write still waits out its pause, because a copy of it may already be admitted',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:3_000_000});
+ let calls=0;const fetcher=(async()=>++calls===1?new Response('down',{status:503}):Response.json({ok:true})) as typeof fetch;
+ const written=settled(outcome(poolApiOf('https://closing-write.test',fetcher)('/spends',{id:'a'.repeat(32)},()=>{if(calls>0)throw new Error('The wallet was closed.');})));
+ await flush();assert.equal(calls,1);
+ t.mock.timers.tick(250);await flush();assert.equal(written.done,false,'the pause is not cut short');
+ t.mock.timers.tick(750);await flush();
+ assert.equal(written.done,true);
+ assert.equal(((await written.result).error as Error).message,'The wallet was closed.','and the next try still asks its caller');
+ assert.equal(calls,1);
+});
+
+test('a write that was never sent ends with its session instead of the cooldown',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:4_000_000});
+ let calls=0,closed=false;
+ const fetcher=(async()=>{calls++;return calls===1?new Response('rate limited',{status:429,headers:{'Retry-After':'6'}}):Response.json({ok:true});}) as typeof fetch;
+ const api=poolApiOf('https://never-sent.test',fetcher);
+ const first=outcome(api('/status'));await flush();assert.equal(calls,1);
+ const written=settled(outcome(api('/spends',{id:'b'.repeat(32)},()=>{if(closed)throw new Error('The wallet was closed.');})));
+ await flush();assert.equal(written.done,false,'it is waiting for the cooldown the read armed');
+ closed=true;t.mock.timers.tick(250);await flush();
+ assert.equal(written.done,true,'no copy of it is out, so its wallet closing ends it');
+ assert.equal(((await written.result).error as Error).message,'The wallet was closed.');
+ assert.equal(calls,1,'and it never reached the pool');
+ t.mock.timers.tick(6_000);await flush();assert.deepEqual(await first,{value:{ok:true},error:undefined});
+});
+
+test('a spend poll rides out a page that did not come from the pool',async t=>{
+ paced(t);let calls=0;
+ const fetcher=(async()=>++calls<3?new Response('<html>Gateway</html>',{status:404,headers:{'Content-Type':'text/html'}}):Response.json({status:'included',batch:4} satisfies SpendStatus)) as typeof fetch;
+ const final=await waitForSpend('a'.repeat(32),async()=>{},poolApiOf('https://edge-poll.test',fetcher));
+ assert.deepEqual(final,{status:'included',batch:4});assert.equal(calls,3);
 });
 
 test('a GET that never answers is abandoned after a minute and read again, while a POST is never timed out',async t=>{
@@ -97,9 +179,10 @@ test('Retry-After dates preserve one POST body and recheck its deadline immediat
   return Response.json({ok:true});
  }) as typeof fetch;
  const pending=outcome(rollupApi('/spends',body,fetcher,0,'https://date.test',()=>{checks.push(Date.now());}));
- await flush();t.mock.timers.tick(64_999);await flush();assert.equal(requests.length,1);assert.equal(checks.length,1);
- t.mock.timers.tick(1);await flush();assert.equal((await pending).error,undefined);
- assert.deepEqual(checks,[1_000_000,1_065_000]);
+ await flush();await stepTo(t,64_999);assert.equal(requests.length,1);
+ await stepTo(t,1);assert.equal((await pending).error,undefined);
+ assert.equal(checks[0],1_000_000);assert.equal(checks.at(-1),1_065_000,'the deadline is read again immediately before the retry');
+ assert.ok(checks.length>2,'and while it waits, since no copy of this write is out');
  assert.deepEqual(requests,[{at:1_000_000,body:'{"id":"fixed-id","proof":{"pi_a":["original"]}}'},{at:1_065_000,body:'{"id":"fixed-id","proof":{"pi_a":["original"]}}'}]);
 });
 
@@ -169,8 +252,9 @@ test('a funding deadline that expires during cooldown prevents a second POST',as
  const fetcher=(async()=>{calls++;return new Response('{}',{status:429,headers:{'Retry-After':'2'}});}) as typeof fetch;
  const pending=outcome(rollupApi('/spends',{id:'fixed'},fetcher,0,'https://expired.test',()=>{checks++;if(Date.now()>=1_001_000)throw new Error('funding deadline expired');}));
  await flush();assert.equal(calls,1);
- t.mock.timers.tick(2000);await flush();
- assert.match((await pending).error?.message??'',/funding deadline expired/);assert.equal(calls,1);assert.equal(checks,2);
+ await stepTo(t,1_000);
+ assert.match((await pending).error?.message??'',/funding deadline expired/);assert.equal(calls,1,'nothing is sent once the deadline has passed');
+ assert.ok(checks>1,'the deadline is seen while the cooldown runs, not only when it ends');
 });
 
 test('definitive 400 and 409 refusals are never retried',async()=>{

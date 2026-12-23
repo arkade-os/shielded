@@ -43,6 +43,11 @@
 .stock-page .stock-history summary b.out{color:var(--gules)}
 .stock-page .stock-history summary time{font-size:12px}
 .stock-page .stock-kind{font-weight:560}
+/* The saved card's rows have no details to open. */
+.stock-page .stock-saved-rows li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 12px;padding:15px 0;font-size:14px}
+.stock-page .stock-saved-rows span{font-weight:560;overflow-wrap:anywhere}
+.stock-page .stock-saved-rows b{font-weight:620;font-variant-numeric:tabular-nums}
+.stock-page .stock-saved-rows small{grid-column:1/-1;font-size:12px;color:var(--slate)}
 .stock-page .stock-history dl{border:1px solid var(--rule);border-radius:14px;background:#fffaf1}
 .stock-page .stock-history dt{color:var(--slate);letter-spacing:0;text-transform:none}
 .stock-page .stock-history dd>.stock-muted{margin-top:4px}

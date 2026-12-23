@@ -16,6 +16,8 @@ const EDGE_LIMIT=/error code: 1015/i;
 const preAdmissionRefusal=(status:number,body:string,result:any)=>status===429
  ?(result===undefined&&EDGE_LIMIT.test(body))||(result?.code==='admission-rate-limit'&&result.error==='Too many requests from this address; try again in a minute.')
  :typeof result?.error==='string'&&status===400&&(result.code===undefined?REFUSED_BODY.has(result.error):REFUSED_CODES.has(result.code));
+/** The pool names an `error` in every refusal, so anything else came from something on the way and says nothing about a payment. */
+const poolRefusal=(body:string)=>{try{return typeof JSON.parse(body)?.error==='string';}catch{return false;}};
 const invalid=()=>new Error('The native payment journal is invalid; funds remain reserved.');
 const route=(raw:string)=>{const url=new URL(raw);return {origin:url.origin,path:decodeURIComponent(url.pathname).toLowerCase()};};
 export const journalledRoute=(url:string,method:string):boolean=>{const m=method.toUpperCase(),{path}=route(url);return m==='GET'&&/^\/api\/rollup\/spends\/[0-9a-f]{32}$/.test(path)||m==='POST'&&path==='/api/rollup/spends';};
@@ -81,8 +83,8 @@ export function makeNativeMutationJournal(storage:JournalStorage,{graceMs,now=()
  const observeNativeResponse=(response:NativeMutationResponse)=>{
   if(response.body===undefined)return;
   const method=response.method.toUpperCase(),{origin,path}=route(response.url),spend=method==='GET'?/^\/api\/rollup\/spends\/([0-9a-f]{32})$/.exec(path)?.[1]:undefined;
-  // The pool forgets a spend an hour after admitting it, so only a 404 inside that hour proves it never arrived; its body may be empty.
-  if(spend&&response.status===404){if(graceMs!==undefined){const at=now();drop(row=>row.origin===origin&&row.id===spend&&at-row.createdAt>graceMs&&at-row.createdAt<TRACKED_MS-graceMs);}return;}
+  // The pool forgets a spend an hour after admitting it, so only a 404 inside that hour proves it never arrived.
+  if(spend&&response.status===404){if(graceMs!==undefined&&poolRefusal(response.body)){const at=now();drop(row=>row.origin===origin&&row.id===spend&&at-row.createdAt>graceMs&&at-row.createdAt<TRACKED_MS-graceMs);}return;}
   let result:any;try{result=JSON.parse(response.body);}catch{result=undefined;}
   if(method==='POST'&&path==='/api/rollup/spends'){
    if(response.requestBody===undefined||!preAdmissionRefusal(response.status,response.body,result))return;
@@ -111,7 +113,7 @@ export function makeNativeMutationJournal(storage:JournalStorage,{graceMs,now=()
     if(controller.signal.aborted)return;
     observeNativeResponse({url,method:'GET',status:response.status,body});
     let answer:any;try{answer=JSON.parse(body);}catch{}
-    if(response.status===404||response.status===200&&answer?.status==='dropped')gone.add(row.id);
+    if(response.status===404&&poolRefusal(body)||response.status===200&&answer?.status==='dropped')gone.add(row.id);
    }
   }))]);}finally{clearTimeout(deadline);controller.abort();}
   return {pending:load().filter(row=>row.origin===origin).length,gone};
