@@ -3,7 +3,7 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {bindPullToRefresh,bindScrollHint,bindSheetBack,bindSheetGestures,bindSwipeGesture,longPress,sheetGesture,sheetOffset,sheetResistance,sheetSnap,sheetSnapMs} from '../app/src/wallet-gestures.ts';
 
-class TestDocument extends EventTarget {visibilityState='visible';defaultView=Object.assign(new EventTarget(),{getComputedStyle:(el:TestElement)=>({overflowX:el.overflowX})});scrollingElement?:TestElement;}
+class TestDocument extends EventTarget {visibilityState='visible';defaultView=Object.assign(new EventTarget(),{getComputedStyle:(el:TestElement)=>({overflowX:el.overflowX})});scrollingElement?:TestElement;getSelection():unknown{return null;}}
 class TestElement extends EventTarget {
  isConnected=true;
  values=new Map<string,string>();classes=new Set<string>();captured=new Set<number>();scrollTop=0;scrollWidth=0;clientWidth=0;overflowX='visible';top=0;
@@ -391,6 +391,19 @@ test('a still or slightly upward first move keeps the pull, while a clear upward
  pointer(surface,'pointerdown',0,0,100);pointer(doc,'pointermove',0,-9,110);
  assert.equal(touchmove(doc,0,20).defaultPrevented,false);pointer(doc,'pointerup',0,80,120);
  await new Promise(resolve=>setImmediate(resolve));assert.equal(refreshes,2);dispose();
+});
+
+test('a mouse pull leaves no words selected, and one that starts on selected words is not a drag',()=>{
+ const doc=new TestDocument(),surface=new TestElement(doc);let cleared=0;Object.assign(doc,{getSelection:()=>({removeAllRanges:()=>{cleared++;}})});
+ const dispose=bindPullToRefresh(element(surface),()=>{},{distance:60});
+ const dragged=()=>{const event=new Event('dragstart',{cancelable:true});surface.dispatchEvent(event);return !event.defaultPrevented;};
+ pointer(surface,'pointerdown',0,0,0);pointer(doc,'pointermove',1,5,10);assert.deepEqual([dragged(),cleared],[false,0]);
+ pointer(doc,'pointermove',1,20,20);pointer(doc,'pointermove',1,40,30);assert.equal(cleared,1,'once, where the pull begins');
+ pointer(doc,'pointerup',1,40,40);assert.equal(dragged(),true,'no pull is under way');
+ pointer(surface,'pointerdown',0,0,100);pointer(doc,'pointermove',6,2,110);assert.deepEqual([dragged(),cleared],[true,1],'sideways the words can still be dragged out');
+ pointer(doc,'pointerup',6,2,120);pointer(surface,'pointerdown',0,0,130,{pointerType:'touch'});pointer(doc,'pointermove',0,20,140,{pointerType:'touch'});
+ assert.deepEqual([surface.classes.has('is-pulling-to-refresh'),cleared],[true,1],'a finger selects nothing on its way');pointer(doc,'pointerup',0,20,150,{pointerType:'touch'});
+ dispose();pointer(surface,'pointerdown',0,0,200);pointer(doc,'pointermove',0,6,210);assert.equal(dragged(),true);
 });
 
 test('the page follows a pull with resistance, arms at the threshold and holds open while it syncs',async()=>{
