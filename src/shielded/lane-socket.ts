@@ -1,6 +1,6 @@
 const closeEvent=(code:number,reason:string)=>typeof CloseEvent==='function'?new CloseEvent('close',{code,reason,wasClean:code===1000}):Object.assign(new Event('close'),{code,reason,wasClean:code===1000}) as CloseEvent;
 
-/** The lane's sockets: each closes itself when it is not open within `connectMs`, and `closeAll` closes the ones the relay pool has forgotten. */
+/** The lane's sockets: each closes itself when it is not open within `connectMs`, and `closeAll` closes the ones the relay pool has forgotten. They offer what nostr-tools uses: the four on… properties, and no addEventListener. */
 export function laneSockets(Original:typeof WebSocket,connectMs:number){
  const live=new Set<{close():void}>();
  class LaneSocket {

@@ -197,6 +197,7 @@ export function createSealedFetch({config,gateway,origin,relays=NOSTR_RELAYS,pic
     const end=await Promise.race([answered,aborted,shutdown,attempt()]);
     if(end.kind==='sealed')return await unseal(end.open);
     if(end.kind==='closed')throw noAnswer(shut());
+    // A submission cut before any relay took it matches nothing here: the next attempt sends the same sealing again.
     if((end.kind==='timeout'||end.kind==='cut'&&carried)&&method!=='GET')throw outcomeUnknown();
     // No relay was left that could be reached or might have taken it, which a network changing over looks like: a pause of well under a second in all, where three attempts in a row would be spent in milliseconds.
     if(end.kind==='refused'&&n<attempts){
@@ -214,6 +215,6 @@ export function createSealedFetch({config,gateway,origin,relays=NOSTR_RELAYS,pic
   }finally{done=true;for(const clean of cleanup)clean();}
  };
  // close() refuses new fetches and ends every one in flight at once: a read and an unpublished submission as unavailable, a published one as outcome-unknown.
- // refusals: the last thing each relay said when it turned an event or a subscription away, so a wrong clock on this device reads differently from no connection.
+ // refusals: the last thing each relay said, in the whole life of this fetch, when it turned an event or a subscription away, so a wrong clock on this device reads differently from no connection.
  return Object.assign(sealedFetch,{close:()=>{closed=true;for(const stop of [...ending])stop();pool.destroy();},refusals:()=>new Map(refusals)});
 }
