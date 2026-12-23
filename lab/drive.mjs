@@ -147,10 +147,10 @@ async function press(pattern, { limit = 20, root } = {}) {
 // What the page says. A later version may use the second word of each pair.
 const DIAL = /^(wallet connection|connection):/i;
 const connected = event => (mode === 'tor' ? /^Tor connected( · wallet data delayed)?$/ : /^((Tor off · )?Direct connect(ion|ed)|Tor off · wallet data delayed)$/).test(event.connection);
-const hasBalance = event => /\d/.test(event.balance);
 const BUSY = /syncing|refreshing|reconnecting|checking|opening|connecting|closing|preparing|catching up|starting/i;
 const PROBLEM = /can.t reach|out of date|saved balance|couldn.t|unavailable|failed|timed out|too long|hit a problem|is delayed|aren.t confirmed/i;
-const isHome = event => hasBalance(event) && !/last known/.test(event.balance);
+const atHome = event => Boolean(event.balance) && !/last known/.test(event.balance);
+const isHome = event => atHome(event) && /\d/.test(event.balance);
 const upToDate = event => isHome(event) && !PROBLEM.test(event.live) && (/up to date/i.test(event.live) || !BUSY.test(event.live) && /^No (payments|activity) yet/.test(event.activity));
 
 async function launch() {
@@ -235,12 +235,20 @@ async function receive(step, from, { both, each } = {}) {
     if (now() - looked < 3000) return;
     looked = now();
     // The page can open the wallet again by itself, and the sheet is gone then.
-    if (!isHome(state()) || await find(/^Close$/i, SHEET)) return;
+    if (!atHome(state()) || await find(/^Close$/i, SHEET)) return;
     note(`${step}: ${seconds(now() - from)} s after the start the Receive sheet is gone, so it is opened again`);
     try { await openReceive(); await press(/^(Unified|Lightning)\b/i, { root: TABS }); } catch (error) { note(`${step}: ${error.message}`); }
   } });
   await shot(`${step} receive`);
   if (await find(/^Close$/i, SHEET)) await press(/^Close$/i, { root: SHEET });
+}
+/** The balance, and the addresses under Receive. Who waits in vain for the balance looks at them after half a minute all the same. */
+async function opens(step, from, { both, each } = {}) {
+  const early = await waitFor(isHome, from, 30, each);
+  if (early) record(step, 'balance shows', { from, to: early.t });
+  if (early || await waitFor(atHome, from, LIMIT, each)) await receive(step, from, { both, each });
+  else for (const name of [...(both ? ['shielded'] : []), 'Lightning']) record(step, `${name} address shows`, { from });
+  if (!early) await reach(step, 'balance shows', isHome, from, { each });
 }
 
 async function firstStart(step) {
@@ -261,9 +269,8 @@ async function firstStart(step) {
 
 async function newWallet(step) {
   const { t } = await press(/^Create (a )?(new )?wallet$/i, { limit: 60 });
-  await reach(step, 'balance shows', isHome, t, { each: choose });
-  await receive(step, t, { both: true });
-  await reach(step, 'up to date', upToDate, t);
+  await opens(step, t, { both: true, each: choose });
+  if (!await reach(step, 'up to date', upToDate, t)) await reconnect(step);
   await shot(`${step} home`);
 }
 
@@ -286,8 +293,14 @@ function helping(step) {
 }
 async function reconnect(step) {
   try {
-    if (!await offered()) await press(DIAL);
-    const { t } = await press(/^(Unlock and reconnect|Reconnect|Reload)\b/i, { root: '[role=region]' });
+    const RECONNECT = /^(Unlock and reconnect|Reconnect|Reload)\b/i;
+    if (!await offered()) {
+      await press(DIAL);
+      await copied(step);
+      // Copying closes the panel.
+      if (!await find(RECONNECT)) await press(DIAL);
+    }
+    const { t } = await press(RECONNECT, { root: '[role=region]' });
     const { pressed, each } = helping(step);
     await reach(step, 'up to date after Reconnect', upToDate, t, { limit: 120, each });
     if (pressed.length) note(`${step}: after Reconnect the page also needed ${pressed.join(', ')}`);
@@ -298,7 +311,7 @@ async function coldRestarts(step) {
   for (let turn = 1; turn <= 5; turn++) {
     const from = await again(), { pressed, each } = helping(step);
     await paints(step, from);
-    if (await reach(step, 'balance shows', isHome, from, { each })) await receive(step, from, { each });
+    await opens(step, from, { each });
     await reach(step, 'says connected', connected, from, { each });
     const fresh = await reach(step, 'up to date', upToDate, from, { each });
     if (!fresh && await reconnect(step)) pressed.push('Reconnect in the connection panel');
@@ -368,23 +381,26 @@ async function networkChange(step) {
 
 /** What was copied, read by pasting it into a field of the lab's own. */
 async function pasted() {
-  await page.run(`(() => { const field = document.createElement('textarea'); field.id = 'lab-paste'; (document.activeElement?.closest('dialog,[role=dialog],[role=region]') ?? document.body).append(field); field.focus(); })()`);
+  await page.run(`(() => { const field = document.createElement('textarea'); field.id = 'lab-paste'; field.inputMode = 'none'; (document.activeElement?.closest('dialog,[role=dialog],[role=region]') ?? document.body).append(field); field.focus(); })()`);
   await page.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'v', code: 'KeyV', modifiers: 2, windowsVirtualKeyCode: 86, commands: ['paste'] });
   await sleep(1000);
   return page.run(`(() => { const field = document.getElementById('lab-paste'); field.remove(); return window.__lab.mask(field.value); })()`);
 }
 
-/** A later version can copy what its connections did. The text stays with the results. */
-async function diagnostics(step) {
-  if (!await find(DIAL)) await settle(step);
-  await press(DIAL);
+/** A later version can copy what its connections did. The text stays with the results under the number of the picture taken with it. */
+async function copied(step) {
   await sleep(500);
   if (!await find(/^Copy diagnostics\b/i)) return note(`${step}: this version has no "Copy diagnostics"`);
   const { t } = await press(/^Copy diagnostics\b/i);
   await sleep(1500);
-  const text = await pasted();
-  writeFileSync(join(out, 'diagnostics.txt'), text);
-  record(step, 'the text is there', { from: t, to: text.trim() ? now() : undefined, picture: await shot(step) });
+  const picture = await shot(`${step} copied`), text = await pasted();
+  writeFileSync(join(out, `diagnostics-${pictures}.txt`), text);
+  record(step, 'Copy diagnostics gives a text', { from: t, outcome: text.trim() ? 'ok' : 'nothing', picture });
+}
+async function diagnostics(step) {
+  if (!await find(DIAL)) await settle(step);
+  await press(DIAL);
+  await copied(step);
 }
 
 const ASKED = 'connectivitycheck.gstatic.com';
@@ -455,11 +471,11 @@ let home = false;
 for (const [id, step, run] of plan) {
   console.log(`== ${step}`);
   if (loadavg()[0]) note(`${step}: load of the machine ${loadavg().map(value => value.toFixed(1)).join(', ')}`);
-  if (/restart|pull|away|network|slow|diagnostics/.test(id) && !home) { record(step, 'the step', { from: now(), outcome: 'not started, there is no wallet' }); continue; }
+  if (/restart|pull|away|network|slow/.test(id) && !home) { record(step, 'the step', { from: now(), outcome: 'not started, there is no wallet' }); continue; }
   try { await run(step); } catch (error) {
     record(step, 'the lab', { from: now(), outcome: `stopped: ${error.message}`, words: (await look()).text, picture: await shot(`${step} stopped`) });
   }
-  home ||= events.some(isHome);
+  home ||= events.some(atHome);
 }
 const crashes = await device.crashes();
 if (crashes) writeFileSync(join(out, 'crashes.txt'), crashes);
