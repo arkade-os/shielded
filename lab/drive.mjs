@@ -48,8 +48,11 @@ const page = {
     await page.call('Page.enable');
     await page.call('Page.addScriptToEvaluateOnNewDocument', { source });
     await page.run(source);
-    const asked = now(), there = await page.run('Date.now()');
-    skew = there - (asked + now()) / 2;
+    // A busy page answers late, so the quickest of five answers tells how its clock differs.
+    for (let i = 0, best = Infinity; i < 5; i++) {
+      const asked = now(), there = await page.run('Date.now()'), took = now() - asked;
+      if (took < best) { best = took; skew = there - asked - took / 2; }
+    }
   },
   drop() { socket?.close(); socket = undefined; },
 };
@@ -382,7 +385,8 @@ async function away(step) {
     const from = await device.back();
     await refresh(step, { name, from });
     record(step, `${name}: the app was out of sight`, { from: left, outcome: early.away && end.away ? 'ok' : 'it was not' });
-    const during = events.filter(event => event.t >= left && event.t < from);
+    // The two clocks agree only to some tenths of a second.
+    const during = events.filter(event => event.t > left - 1000 && event.t < from);
     record(step, `${name}: while it is away`, { from: left, to: from, outcome: 'says', words: `At the start ${early.words}, at the end ${end.words}. The page ${during.some(event => event.visible === 'hidden') ? 'was told' : 'was not told'} that nobody sees it, and began ${during.filter(event => /^Verifying/.test(event.connection)).length} checks of its connection` });
   }
 }
@@ -392,7 +396,8 @@ async function networkGone(step) {
     await settle(step);
     const gone = now();
     await device.network(false);
-    const early = device.reaches();
+    // A network needs a moment to go.
+    const early = sleep(3000).then(device.reaches);
     if (time > 10) {
       await watch(gone + time * 400);
       if (!await pull(step, 1)) note(`${step} ${name}: the page did not take the pull made without a network`);
@@ -405,8 +410,8 @@ async function networkGone(step) {
     await device.network(true);
     const online = (async () => { while (now() < from + 60_000) { const asked = now(); if (await device.reaches()) return asked; await sleep(500); } })();
     await refresh(step, { name, from });
-    const passed = [await early, await end].filter(Boolean).length;
-    record(step, `${name}: no program reached the network meanwhile`, { from: gone, outcome: passed ? `${passed} of 2 tries got through` : 'ok' });
+    const passed = [await early && 'the try after 3 s', await end && 'the try at the end'].filter(Boolean);
+    record(step, `${name}: no program reached the network meanwhile`, { from: gone, outcome: passed.length ? `${passed.join(' and ')} got through` : 'ok' });
     record(step, `${name}: another program reaches the network again`, { from, to: await online, limit: 60 });
   }
 }
