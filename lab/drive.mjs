@@ -381,8 +381,9 @@ async function away(step) {
     if (before !== await device.alive()) { note(`${step} ${name}: the system ended the app meanwhile`); page.drop(); first = events.length; doc = seen = 0; }
     const from = await device.back();
     await refresh(step, { name, from });
+    record(step, `${name}: the app was out of sight`, { from: left, outcome: early.away && end.away ? 'ok' : 'it was not' });
     const during = events.filter(event => event.t >= left && event.t < from);
-    record(step, `${name}: while it is away`, { from: left, to: from, outcome: 'says', words: `At the start ${early}, at the end ${end}. The page ${during.some(event => event.visible === 'hidden') ? 'was told' : 'was not told'} that nobody sees it, and began ${during.filter(event => /^Verifying/.test(event.connection)).length} checks of its connection` });
+    record(step, `${name}: while it is away`, { from: left, to: from, outcome: 'says', words: `At the start ${early.words}, at the end ${end.words}. The page ${during.some(event => event.visible === 'hidden') ? 'was told' : 'was not told'} that nobody sees it, and began ${during.filter(event => /^Verifying/.test(event.connection)).length} checks of its connection` });
   }
 }
 

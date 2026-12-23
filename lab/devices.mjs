@@ -4,6 +4,7 @@ import { resolve4 } from 'node:dns/promises';
 import { copyFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const sh = (file, args, options = {}) => new Promise((done, fail) => execFile(file, args, { timeout: 60_000, maxBuffer: 64 << 20, windowsHide: true, ...options },
@@ -91,7 +92,10 @@ export function phone(kept, note) {
       if (took.length || !there) note(`for both networks it took: ${took.join(', then ')}${there ? '' : '. They are still not both there'}`);
     },
     async others() { for (const app of ['android.settings.SETTINGS', 'android.intent.action.DIAL']) { await shell(`am start -a ${app}`).catch(error => note(`${app} did not open: ${error.output}`)); await sleep(3000); } },
-    placed: async pid => `${window(await front())} was in front and the app ${({ 0: 'was running', 1: 'was frozen' })[await shell(`cat /sys/fs/cgroup$(grep ^0:: /proc/${pid}/cgroup | cut -d: -f3)/cgroup.freeze`).catch(() => '')] ?? 'was in a state the lab cannot read'}`,
+    async placed(pid) {
+      const line = await front(), state = await shell(`cat /sys/fs/cgroup$(grep ^0:: /proc/${pid}/cgroup | cut -d: -f3)/cgroup.freeze`).catch(() => '');
+      return { away: !line.includes(name), words: `${window(line)} was in front and the app ${{ 0: 'was running', 1: 'was frozen' }[state] ?? 'was in a state the lab cannot read'}` };
+    },
     /** Every packet the phone sends leaves `extra` ms later, on Wi-Fi and on mobile data, so every round trip takes that much longer. */
     delay: extra => shell(['eth0', 'wlan0'].map(line => extra ? `tc qdisc replace dev ${line} root netem delay ${extra}ms limit 10000` : `tc qdisc del dev ${line} root`).join('; ')),
     // Not on the page: the round trip the system measures on every open connection of the phone, and the time Tor allows a circuit, as it saved it.
@@ -108,7 +112,7 @@ export function pc(kept, note) {
   const app = resolve(kept, 'app.exe'), probe = resolve(kept, 'probe.exe'), rule = 'NativeLab';
   let child, printed = '';
   const powershell = command => sh('powershell', ['-NoProfile', '-NonInteractive', '-Command', command]).then(text => text.trim());
-  const window = ask => powershell(`Add-Type -Namespace Lab -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);'; $window = (Get-Process -Id ${child.pid}).MainWindowHandle; [Lab.Window]::${ask}`);
+  const window = what => sh('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL('window.ps1', import.meta.url)), String(child.pid), what]).then(text => text.trim());
   // One name for the app's rule and the one of a copy of curl, so the copy tells what the rule does to a program.
   const firewall = async on => {
     if (on) return void await sh('netsh', ['advfirewall', 'firewall', 'delete', 'rule', `name=${rule}`]);
@@ -155,14 +159,14 @@ export function pc(kept, note) {
       for (let i = 1; i <= 20; i++) { await mouse('mouseMoved', y + PULL * i / 20); await sleep(20); }
       await mouse('mouseReleased', y + PULL);
     },
-    away: () => window('ShowWindow($window, 6)'),
+    away: () => window('minimise'),
     // The command itself takes a second or two, which is not the app's.
-    async back() { await window('ShowWindow($window, 9)'); return Date.now(); },
+    async back() { await window('restore'); return Date.now(); },
     picture: async page => Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' }, 30_000)).data, 'base64'),
     network: firewall,
     both: async () => {},
     reaches,
-    placed: async () => await window('IsIconic($window)') === 'True' ? 'the window was minimised' : 'the window was not minimised',
+    placed: async () => { const said = await window('ask'); return { away: said.startsWith('minimised'), words: `the window was ${said}` }; },
     learned: () => readFile(join(process.env.APPDATA, 'io.arkade.shielded', 'tor', 'state', 'state', 'circuit_timeouts.json'), 'utf8').catch(() => ''),
     crashes: async () => '',
     async why() {
