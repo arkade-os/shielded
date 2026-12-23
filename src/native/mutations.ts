@@ -97,8 +97,11 @@ export function makeNativeMutationJournal(storage:JournalStorage,{graceMs,now=()
   if(!result||!(result.status==='included'&&typeof result.txid==='string'&&/^[0-9a-f]{64}$/.test(result.txid)&&(result.batch===undefined||Number.isSafeInteger(result.batch)&&result.batch>=0)))return;
   drop(row=>row.origin===origin&&row.id===spend);
  };
+ /** Asks the pool for every pending id. `gone` names the ones it answered it no longer holds: dropped, or unknown to it. */
  const reconcileNativeMutations=async(fetcher:typeof fetch,poolOrigin:string)=>{
-  const origin=new URL(poolOrigin).origin,entries=load().filter(row=>row.origin===origin),controller=new AbortController();let next=0;
+  const origin=new URL(poolOrigin).origin,rows=load().filter(row=>row.origin===origin),controller=new AbortController(),gone=new Set<string>();let next=0;
+  // Each round starts at another entry, so reads that use up its ten seconds never leave the same later ones unasked.
+  const from=Math.floor(Math.random()*rows.length),entries=[...rows.slice(from),...rows.slice(0,from)];
   const expired=new Promise<void>(resolve=>{controller.signal.addEventListener('abort',()=>resolve(),{once:true});}),deadline=setTimeout(()=>controller.abort(),10_000);
   try{await Promise.race([expired,Promise.all(Array.from({length:Math.min(4,entries.length)},async()=>{
    while(!controller.signal.aborted){
@@ -107,16 +110,19 @@ export function makeNativeMutationJournal(storage:JournalStorage,{graceMs,now=()
     let response:Response,body:string;try{response=await fetcher(url,{cache:'no-store',credentials:'omit',redirect:'error',signal:controller.signal});if(controller.signal.aborted)return;body=await response.text();}catch{continue;}
     if(controller.signal.aborted)return;
     observeNativeResponse({url,method:'GET',status:response.status,body});
+    let answer:any;try{answer=JSON.parse(body);}catch{}
+    if(response.status===404||response.status===200&&answer?.status==='dropped')gone.add(row.id);
    }
   }))]);}finally{clearTimeout(deadline);controller.abort();}
-  return {pending:load().filter(row=>row.origin===origin).length};
+  return {pending:load().filter(row=>row.origin===origin).length,gone};
  };
  /**
   * A copy can still be admitted graceMs after the POST and its id answers for an hour after that; past both, only this wallet is left to say.
   * A deposit spends one coin of ours, and a coin can be spent once: past that bound it has either landed, leaving nothing to re-shield, or it never can, so its coin only settles it sooner.
   * A note spend can be rebuilt on other notes and two of those can both land, so the account's history answers, trusted once the pool count differs from the one the entry was first judged at: a stalled operator still answers /status, and a new genesis restarts the count lower.
+  * One the pool still holds can land at any age, so it also takes the pool's word, in `gone`, that it does not.
   */
- const settleLandedMutations=(poolOrigin:string,settled:(nullifiers:readonly bigint[])=>boolean|undefined,count:number,deposited?:(coin:string)=>boolean|undefined)=>{
+ const settleLandedMutations=(poolOrigin:string,settled:(nullifiers:readonly bigint[])=>boolean|undefined,count:number,gone:ReadonlySet<string>,deposited?:(coin:string)=>boolean|undefined)=>{
   if(graceMs===undefined||!Number.isSafeInteger(count)||count<0)return;
   const origin=new URL(poolOrigin).origin,at=now(),entries=load();let marked=false;
   const remaining=entries.filter(row=>{
@@ -125,13 +131,13 @@ export function makeNativeMutationJournal(storage:JournalStorage,{graceMs,now=()
    const verdict=settled(row.nullifiers.map(BigInt));
    if(verdict!==false)return verdict!==true;
    if(row.batchAt===undefined){row.batchAt=count;marked=true;}
-   return at-row.createdAt<=TRACKED_MS+graceMs||count===row.batchAt;
+   return at-row.createdAt<=TRACKED_MS+graceMs||count===row.batchAt||!gone.has(row.id);
   });
   if(marked||remaining.length!==entries.length)save(remaining);
  };
  /**
   * The reader's own release, from the banner: shields only, once past their grace, since one coin can be spent once and a retry cannot pay what the first attempt did.
-  * A payment keeps settleLandedMutations alone, which also waits for a pool count that has moved since the entry was first judged; no hand on a button stands in for that proof.
+  * A payment keeps settleLandedMutations alone, which also waits for a pool count that has moved since the entry was first judged and for the pool to let go of it; no hand on a button stands in for that proof.
   */
  // A shield younger than the grace may still be in flight, and an operator without one-slot-per-coin selection would batch it beside its retry.
  const fresh=(row:PendingMutation,at:number)=>graceMs===undefined||at-row.createdAt<graceMs;
@@ -152,11 +158,11 @@ export interface JournalWallet {settledNullifiers(nullifiers:readonly bigint[]):
 export const reconcileJournal=async(journal:ReturnType<typeof makeNativeMutationJournal>,fetcher:typeof fetch,poolOrigin:string,wallet?:JournalWallet):Promise<boolean>=>{
  const pending=()=>journal.pendingPoolNullifiers(poolOrigin).length>0||journal.pendingPoolOutpoints(poolOrigin).length>0;
  if(!pending())return false;
- await journal.reconcileNativeMutations(fetcher,poolOrigin);
+ const {gone}=await journal.reconcileNativeMutations(fetcher,poolOrigin);
  if(wallet){
   // A coin this wallet cannot read says nothing; it must not stop the pass that ages the rest out.
   const coins=new Map(await Promise.all(journal.pendingPoolOutpoints(poolOrigin).map(async coin=>[coin,await wallet.settledDeposit(coin).catch(()=>undefined)] as const)));
-  journal.settleLandedMutations(poolOrigin,nullifiers=>wallet.settledNullifiers(nullifiers),wallet.batchCount(),coin=>coins.get(coin));
+  journal.settleLandedMutations(poolOrigin,nullifiers=>wallet.settledNullifiers(nullifiers),wallet.batchCount(),gone,coin=>coins.get(coin));
  }
  return pending();
 }
