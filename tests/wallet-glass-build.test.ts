@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {build} from 'vite';
+import {sheetNames,sheets} from './fixtures/styles.ts';
 
 test('production CSS preserves standard and Safari glass backdrops',async()=>{
+ const dir=new URL('../app/src/',import.meta.url);
  const result=await build({
   configFile:false,
   logLevel:'silent',
   build:{
    write:false,
    emptyOutDir:false,
-   rollupOptions:{input:['wallet-glass','wallet-receive','native-tor-health'].map(name=>fileURLToPath(new URL(`../app/src/${name}.css`,import.meta.url)))},
+   rollupOptions:{input:sheetNames().map(name=>fileURLToPath(new URL(name,dir)))},
   },
  });
  const bundles=Array.isArray(result)?result:[result];
@@ -48,15 +50,15 @@ test('production CSS preserves standard and Safari glass backdrops',async()=>{
 });
 test('an open sheet is a readable surface whose veil and blur are one knob each',async()=>{
  const {readFileSync}=await import('node:fs');
- const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
- const sheet=/\.stock-page\.has-dock \.stock-panel\{([^}]*)\}/.exec(css)?.[1]??'';
+ const css=sheets();
+ const sheet=[...css.matchAll(/\.stock-page\.has-dock \.stock-panel\{([^}]*)\}/g)].map(match=>match[1]!).find(body=>body.includes('--sheet-veil'))??'';
  assert.match(sheet,/--sheet-veil:1;--sheet-blur:24px/);
  assert.match(sheet,/background:linear-gradient\(150deg,rgba\(249,253,255,calc\(\.9\*var\(--sheet-veil\)\)\),rgba\(246,249,248,calc\(\.84\*var\(--sheet-veil\)\)\) 65%,rgba\(247,241,230,calc\(\.88\*var\(--sheet-veil\)\)\)\)/);
  assert.doesNotMatch(css,/\.stock-panel\.has-liquid-refraction\{[^}]*blur\(4px\)/,'the refraction path keeps the same blur');
 });
 test('mobile payment sheets conceal home amounts and history even above the sheet or without blur',async()=>{
  const {readFileSync}=await import('node:fs');
- const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const css=sheets();
  const rule=/\.stock-page\.has-dock\.has-sheet:not\(\.has-activity\) :is\(([^)]+)\)\{([^}]*)\}/.exec(css);
  assert.ok(rule,'only the modal Receive and Send sheets conceal the home view');
  assert.deepEqual(rule[1]!.split(',').sort(),['.stock-balance','.stock-dock','.stock-history-preview']);
@@ -64,7 +66,7 @@ test('mobile payment sheets conceal home amounts and history even above the shee
 });
 test('wallet checkboxes stay a 20px box on their label row instead of a full-width field',async()=>{
  const {readFileSync}=await import('node:fs');
- const stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const stock=sheets(),glass=sheets();
  assert.match(stock,/\.stock-card input:not\(:where\(\[type=checkbox\],\[type=radio\]\)\),\.stock-card select\{width:100%;min-height:44px;/,'specificity-neutral, so no other input rule changes');
  assert.match(glass,/\.stock-page \.stock-card label:has\(>input\[type=checkbox\]\)\{display:flex;align-items:center;[^}]*min-height:44px/);
  assert.match(glass,/\.stock-page \.stock-card input\[type=checkbox\]\{[^}]*width:20px;height:20px;min-height:0;[^}]*accent-color:var\(--navy\)/);
@@ -72,8 +74,9 @@ test('wallet checkboxes stay a 20px box on their label row instead of a full-wid
 });
 test('short landscape keeps the full-size QR alongside the receive tabs and actions',async()=>{
  const {readFileSync}=await import('node:fs');
- const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
- const layout=glass.split('@media(min-width:480px) and (max-width:760px) and (max-height:440px)')[1]?.split('@media')[0]??'';
+ const glass=sheets();
+ // The sheet and the portal keep their own stylesheet, so this media query stands in more than one of them.
+ const layout=glass.split('@media(min-width:480px) and (max-width:760px) and (max-height:440px)').slice(1).map(part=>part.split('@media')[0]).join('');
  assert.match(layout,/@supports\(grid-template-columns:subgrid\)/);
  assert.match(layout,/\.receive-pill\{grid-column:2;grid-row:1/);
  assert.match(layout,/\.receive-display\{grid-column:1\/-1;grid-row:1\/5;grid-template-columns:subgrid;grid-template-rows:subgrid/);
@@ -85,27 +88,26 @@ test('short landscape keeps the full-size QR alongside the receive tabs and acti
 
 test('Receive Copy and Share draw their focus ring inside the clipped pill',async()=>{
  const {readFileSync}=await import('node:fs');
- const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const glass=sheets();
  assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:focus-visible\{outline-offset:-4px\}/);
  assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:first-child:focus-visible\{outline-color:var\(--receive-gold-fill\)\}/,'gold on navy is under 3:1');
  assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:first-child\{border-top-left-radius:999px;border-bottom-left-radius:999px\}/);
  assert.match(glass,/\.stock-page \.receive-portal \.receive-controls button:last-of-type\{border-top-right-radius:999px;border-bottom-right-radius:999px\}/,'Copy\'s live region follows it');
- const receive=readFileSync(new URL('../app/src/wallet-receive.css',import.meta.url),'utf8');
- for(const css of [glass,receive])assert.match(css,/\.receive-portal \.receive-controls button~button\{border-left:/);
+ // Two rules, one for the glass portal and one for the plain one; a single match would mean a surface lost its divider.
+ assert.equal(glass.match(/\.receive-portal \.receive-controls button~button\{border-left:/g)?.length,2);
 });
 test('a failed status line in an open sheet wraps instead of truncating',async()=>{
  const {readFileSync}=await import('node:fs');
- const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const glass=sheets();
  const clip=glass.indexOf('.stock-page .stock-sheet-status>span:nth-child(2){'),wrap=glass.indexOf('.stock-page .stock-sheet-status-dot.is-failed+span{white-space:normal;overflow:visible}');
  assert.ok(clip>0&&wrap>clip,'same specificity, so it must come after the one-line rule');
 });
 test('the built CSS registers the sheet drag, so a finger move restyles the sheet and not the page under it',async()=>{
- const {readdirSync}=await import('node:fs');
  const dir=new URL('../app/src/',import.meta.url);
  const result=await build({
   configFile:false,
   logLevel:'silent',
-  build:{write:false,emptyOutDir:false,rollupOptions:{input:readdirSync(dir).filter(name=>name.endsWith('.css')).map(name=>fileURLToPath(new URL(name,dir)))}},
+  build:{write:false,emptyOutDir:false,rollupOptions:{input:sheetNames().map(name=>fileURLToPath(new URL(name,dir)))}},
  });
  let css='';
  for(const bundle of Array.isArray(result)?result:[result]){

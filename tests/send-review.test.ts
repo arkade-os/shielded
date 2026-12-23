@@ -17,12 +17,13 @@ import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
 import {NO_LIGHTNING_LINE,NO_LN_ADDRESS_LINE,NO_RAIL_LINE,REFUNDED_LINE,SWAP_LAST_STEP,noRailErrorText,sendLimitFor} from '../app/src/rollup-client.ts';
 import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pagePaymentRoute,pageQuotes,pageRefresh,pageSheet,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {sendAmount}=await import('../app/src/wallet-receive.tsx');
 const {soundbarItem}=await import('../app/src/wallet-soundbar.tsx');
 
-const page=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+const page=()=>walletSource();
 const compose=()=>{const wallet=page(),start=wallet.indexOf('<form className="stock-send"');return wallet.slice(start,wallet.indexOf('</form>',start));};
 const ADDRESS='tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x';
 const quote=(o:Partial<{railId:string;amount:number;fee:number;total:number;meta:Record<string,unknown>}>={})=>({railId:'shielded-withdraw',amount:1000,fee:0,total:1000,...o});
@@ -55,7 +56,7 @@ test('the review step has no editable field and only buttons that do not submit 
   assert.doesNotMatch(html,/<(input|select|textarea|form)\b/);
   assert.equal(html.match(/<button /g)?.length,html.match(/<button type="button"/g)?.length);
  }
- const wallet=page();
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.deepEqual(wallet.match(/[^.\w]submit\b.{0,3}/g),[' submit=()','{submit} o'],'submit is defined once and reached from one place');
  assert.match(wallet,/<SendReview [^>]*onSend=\{submit\}/,'and that is the review\'s Send');
 });
@@ -371,7 +372,7 @@ test('dismissing the status row removes only what it shows: the failure, never a
 });
 
 test('Max is 13px/600 on the label line, its button itself grown to a touch target, and the review amount keeps its gap',()=>{
- const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const glass=sheets();
  assert.ok(glass.includes('.stock-page .stock-card button.stock-max{position:absolute;top:-14px;right:-8px;padding:14px 8px 5px 14px;color:var(--or-ink);font-size:13px;font-weight:600}'),'padding offset by the same amounts, so the text does not move');
  assert.doesNotMatch(glass,/stock-max::after/,'the glass styles hide these pseudo-elements, so a ::after target is dead');
  assert.ok(glass.includes('.stock-page .stock-review dd.stock-review-amount{margin:2px 0 14px}'),'out-ranks the amount rule\'s margin:0');
@@ -487,7 +488,7 @@ test('a memo past MEMO_FOLD, about three lines on a phone, folds into a native d
  assert.equal(folded.split(long).length-1,1,'the whole memo, once');
  assert.equal(view(),view({review:paymentReview(quote(),{to:ADDRESS})}),'no memo: unchanged');
  assert.doesNotMatch(view(),/<details/);
- const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const glass=sheets();
  assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary{list-style:none;cursor:pointer}.stock-page .stock-review .stock-review-memo>summary::-webkit-details-marker{display:none}'));
  assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.stock-page .stock-review .stock-review-memo[open]>summary>span{display:block}'),'the clamp sits on the span');
  assert.ok(glass.includes('.stock-page .stock-review .stock-review-memo>summary:focus-visible{outline:2px solid var(--or);outline-offset:2px}'),'the ring the page gives other summary text');
@@ -495,14 +496,14 @@ test('a memo past MEMO_FOLD, about three lines on a phone, folds into a native d
 });
 
 test('the secondary action of the review and result panels is a full-width stack under the primary, and no other ghost changes',()=>{
- const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const glass=sheets();
  assert.ok(glass.includes('.stock-page .stock-review>button.stock-ghost{justify-self:stretch;width:100%;border-radius:16px;min-height:47px}'));
  assert.equal(glass.match(/stock-review>button\.stock-ghost/g)?.length,1,'one selector');
  const panels=[view(),renderToStaticMarkup(createElement(LinkReview,{amount:'1 sats',onCreate:()=>{},onEdit:()=>{}})),...[{},{funded:true},{error:'x'},{error:'x',unknown:true}].map(props=>renderToStaticMarkup(createElement(SendResult,{review:paymentReview(quote(),{to:ADDRESS}),onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{},...props})))];
  for(const html of panels)if(html.includes('stock-ghost'))assert.match(html,/^<div class="stock-send stock-review">(?:(?!<div).)*<button type="button" class="stock-ghost"/,'a direct child of the panel');
- const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8'),wallet=page();
+ const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8');
  assert.equal(review.match(/className="stock-send stock-review"/g)?.length,5,'review, link review, funded, sent and failed panels');
- assert.doesNotMatch(wallet,/stock-review"/,'no other panel wears the class');
+ assert.doesNotMatch(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/stock-review"/,'no other panel wears the class');
 });
 
 test('a funded swap never offers a repeat payment or a success checkmark',()=>{

@@ -6,10 +6,11 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import WalletSettings from '../app/src/WalletSettings.tsx';
 import {earlyPhraseOffered} from '../app/src/shielded-page.ts';
 import {WalletBackupCard,WalletPhrase,WalletPhraseCheck,WalletPhrasePanel,WalletSecurityMenu,checkPositions,wordBackupOffered,wrongAnswers} from '../app/src/WalletSecurityMenu.tsx';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 const PHRASE='abandon ability able about above absent absorb abstract absurd abuse access accident';
 const panel=(props:Partial<Parameters<typeof WalletPhrasePanel>[0]>={})=>renderToStaticMarkup(createElement(WalletPhrasePanel,{words:12,secret:true,reveal:false,phrase:PHRASE,error:'',created:0,onReveal:()=>{},onHide:()=>{},...props}));
-const page=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+const page=()=>walletSource();
 const collect=(node:ReactNode,found:Record<string,()=>void>={})=>{
  Children.forEach(node,child=>{
   if(!isValidElement<{children?:ReactNode;onClick?:()=>void}>(child))return;
@@ -158,7 +159,7 @@ test('the early dialog goes, words and all, when the app backgrounds or the wall
  const wallet=page();
  assert.ok(wallet.includes('useEffect(()=>{if(phraseEarly.current&&!securityView){phraseEarly.current=false;closeSettings();}},[securityView,closeSettings]);'),'a background clears the view, so the dialog closes');
  assert.ok(wallet.includes('if(phraseEarly.current){phraseEarly.current=false;closeSettings();}setWallet(created);'),'closed in the same batch the wallet arrives, so the wallet Settings never renders the words');
- assert.match(readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8'),/\.stock-page\.stock-phrase-host\{display:contents\}/);
+ assert.match(sheets(),/\.stock-page\.stock-phrase-host\{display:contents\}/);
 });
 
 test('Hide forgets the words it showed, so the next Reveal asks the passkey again',()=>{

@@ -6,6 +6,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {AndroidUpdateState} from '../app/src/android-updates.ts';
 import {parseNativeRelease} from '../src/native-release.ts';
+import {sheets,withTokens} from './fixtures/styles.ts';
 import {androidUpdateFixture,nativeReleaseFixture} from './fixtures/native-release.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
@@ -50,7 +51,11 @@ test('signing conflicts protect the current installation without offering destru
 });
 
 test('the update dialog stays above the wallet with mobile safe areas and reduced-motion support',()=>{
- const css=readFileSync(new URL('../app/src/android-app-update.css',import.meta.url),'utf8');assert.match(css,/z-index:160/);assert.match(css,/env\(safe-area-inset-top\)/);assert.match(css,/env\(safe-area-inset-bottom\)/);assert.match(css,/max-height:calc\(100dvh/);assert.match(css,/overflow:auto/);assert.match(css,/prefers-reduced-motion:reduce/);
+ const css=withTokens(sheets()),body=(selector:string)=>[...css.matchAll(new RegExp(selector+'\\{([^}]*)\\}','g'))].map(match=>match[1]).join(';');
+ const layer=body('\\.android-update-layer'),dialog=body('\\.android-update-dialog');
+ assert.match(layer,/z-index:160/);assert.match(layer,/env\(safe-area-inset-top\)/);assert.match(layer,/env\(safe-area-inset-bottom\)/);
+ assert.match(dialog,/max-height:calc\(100dvh/);assert.match(dialog,/overflow:auto/);
+ assert.match(css,/prefers-reduced-motion:reduce\)\{\.android-update-dialog\{animation:none\}/);
  const provider=readFileSync(new URL('../app/src/AppUpdates.tsx',import.meta.url),'utf8');assert.match(provider,/\{children\}\{updateOpen&&updateController/);
 });
 

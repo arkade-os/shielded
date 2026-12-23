@@ -6,6 +6,7 @@ import {Children,createElement,Fragment,isValidElement,useReducer,type ReactNode
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {WalletOnboardingProps} from '../app/src/WalletOnboarding.tsx';
 import {NATIVE_FOREGROUND_HOLD,nativePhase} from '../app/src/native-open.ts';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {default:WalletOnboarding}=await import('../app/src/WalletOnboarding.tsx');
@@ -207,7 +208,7 @@ test('the passkey step says what the passkey is, asks for Options before the but
  assert.match(html,/>Back<\/button>/);assert.doesNotMatch(html,/wallet-onboarding-art|Use a passkey instead/);
  flow({passkey},['Use a passkey instead','Create with a passkey']);assert.deepEqual(created,[12]);
  assert.ok(readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8').includes('{(restore||choosing)&&<button className="wallet-onboarding-back" type="button" disabled={busy||transportBusy} onClick={()=>{setRestoring(false);setPasskeyStep(false);}}>'),'Back leaves either step for the first screen');
- assert.match(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),/\.wallet-onboarding-options label \{[^}]*min-height:24px/);
+ assert.match(sheets(),/\.wallet-onboarding-options label \{[^}]*min-height:24px/);
 });
 
 test('the restore step takes the phrase, or a passkey where passkeys work',()=>{
@@ -230,7 +231,7 @@ test('a cancelled second passkey prompt asks for the passkey once more, or a fre
 });
 
 test('the first screen fits 360x640 and Options shows that it opens',()=>{
- const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.match(css,/@media\(max-height:720px\) and \(max-width:799px\) \{[^@]*\.wallet-onboarding-passkey-entry \{margin-top:-6px\}/,'measured: 4px over at 360x640 without it');
  assert.match(css,/\.wallet-onboarding-options>summary::after \{content:'\+'/);
 });
@@ -239,7 +240,7 @@ test('the lost, erase and replace views name themselves, and each shrinks the sh
  const lost:Partial<WalletOnboardingProps>={transport:'tor',torHealth:{status:{phase:'ready',generation:1,mode:'tor'},check:'ok'},lost:{detail:'gone',onErase:()=>{}}},unlock={unlock:{label:'k',onUnlock:()=>{},onUsePhrase:()=>{}}};
  const view=(html:string)=>/^<div class="wallet-onboarding[^"]*"(?: data-view="([^"]+)")?>/.exec(html)?.[1];
  assert.deepEqual([view(render(lost)),view(flow(lost,['Erase this device’s wallet data'])),view(flow(lost,['Restore with recovery phrase'])),view(render(unlock)),view(flow(unlock,['Use recovery phrase instead'])),view(render())],['lost','erase','replace','unlock','replace',undefined]);
- const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ const css=sheets();
  for(const [selector,need] of [['[data-view=replace]',605],['[data-view=replace]:has(.native-tor-health)',643],['[data-view=lost]',649],['[data-view=erase]',667],[':has(.native-tor-health):has(.wallet-onboarding-passkey-entry)',575]] as const)for(const unit of ['vh','dvh'])assert.ok(css.includes(`.wallet-onboarding${selector} {--onboarding-hero:clamp(96px,calc(100${unit} - ${need}px),clamp(210px,34vh,290px))}`),`${selector} ${unit}`);
 });
 
@@ -280,7 +281,7 @@ test('a step change takes focus to the step heading (the restore step to its phr
  const restore=flow({},['I already have a wallet']),described=/<p id="([^"]+)" class="wallet-onboarding-description">Your recovery phrase brings your wallet back to this device\.<\/p>/.exec(restore);
  assert.match(restore,/<textarea[^>]*autofocus=""/,'the restore step exists to type the phrase');
  assert.ok(described,'the step description has an id');assert.match(restore,new RegExp(`<textarea[^>]*aria-describedby="${described![1]} [^"]+"`),'and the field is described by it');
- assert.match(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),/\.wallet-onboarding-content h1:focus \{outline:none\}/);
+ assert.match(sheets(),/\.wallet-onboarding-content h1:focus \{outline:none\}/);
 });
 
 const LEFT_OVER='The passkey you just made is not used by a wallet. You can delete it where your passkeys are kept.';
@@ -311,7 +312,7 @@ test('an opening that waits says why beside a still indicator, keeps the raw tex
  assert.match(html,/<details class="wallet-onboarding-options"><summary>Details<\/summary>The pool did not answer \(network error\)\.<\/details>/);
  assert.doesNotMatch(html,/wallet-onboarding-error|<button[^>]*disabled[^>]*>|Please wait/);
  assert.doesNotMatch(render({setup:false,opening:true,busy:true,phase:'Reading private pool history'}),/is-still/,'work in progress keeps its spinner');
- assert.ok(readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8').includes('.wallet-onboarding-spinner.is-still {animation:none}'));
+ assert.ok(sheets().includes('.wallet-onboarding-spinner.is-still {animation:none}'));
 });
 
 test('a busy button names its action instead of "Please wait…"',()=>{
@@ -334,7 +335,7 @@ test('"A wallet already exists in this browser. Reload to open it." comes with R
  const html=render({error:WALLET_EXISTS,onReload(){}});
  assert.match(html,/<p id="[^"]*" class="wallet-onboarding-error" role="alert">A wallet already exists in this browser\. Reload to open it\.<\/p><div class="wallet-onboarding-actions"><button class="wallet-onboarding-secondary" type="button">Reload<\/button><\/div>/);
  assert.doesNotMatch(render({error:WALLET_EXISTS}),/>Reload<\/button>/);
- assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes('onReload={restoreError.startsWith(WALLET_EXISTS)?reload:undefined}'),'the suffixed passkey variant too');
+ assert.ok(walletSource().includes('onReload={restoreError.startsWith(WALLET_EXISTS)?reload:undefined}'),'the suffixed passkey variant too');
 });
 
 test('the restore warning and an unfinished setup speak of payments in progress, not swaps or vault storage',()=>{

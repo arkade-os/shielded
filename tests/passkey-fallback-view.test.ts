@@ -8,6 +8,7 @@ import {prfSupport} from '@arkade-os/sdk';
 import {createLockedPageWallet,isWindowsBrowser} from '../app/src/locked-wallet.ts';
 import {CREATED,offersPasskeys,passkeyNextStep,passkeyUserName} from '../app/src/shielded-page.ts';
 import type {WalletOnboardingProps} from '../app/src/WalletOnboarding.tsx';
+import {walletSource} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 // All a static render of RollupWallet reads from the browser.
@@ -116,7 +117,7 @@ test('the passkey group shows when the PRF probe says yes or unknown, and stays 
  assert.deepEqual([await probe(false),await probe(true),await probe()],['no','yes','unknown']);
  assert.deepEqual((['no','yes','unknown',undefined] as const).map(offersPasskeys),[false,true,true,false]);
  assert.doesNotMatch(wallet(memory()),/Use a passkey instead/,'nothing shows before the probe answers');
- const source=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const source=walletSource();
  assert.match(source,/useEffect\(\(\)=>\{if\(!nativeHost\)void prfSupport\(\)\.then\(setPrf\);\},\[nativeHost\]\);/);
  assert.match(source,/passkey=\{offersPasskeys\(prf\)&&!passkeyOff\?/);
 });

@@ -12,6 +12,7 @@ import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
 import {UNCHECKED_NOTES} from '../src/shielded/pool.ts';
 import {shieldedHandle} from '../src/shielded/handle.ts';
 import {shieldedSteps} from '../src/shielded/wallet.ts';
+import {walletSource} from './fixtures/styles.ts';
 
 const deferred=<T=void>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};};
 // A handle that never ends: a stub for the watcher tests, which read only its steps.
@@ -732,7 +733,7 @@ test('a quote refused while the notes were unchecked is dropped once they are ch
  assert.equal(quotes.read(context).error,UNCHECKED_NOTES);
  snapshot.unchecked=false;const revision=funds.update();
  assert.notEqual(revision,context.revision);assert.equal(quotes.read(context).error,undefined);
- assert.ok(readFileSync('app/src/RollupWallet.tsx','utf8').includes('inFlight:created.inFlight,unchecked:created.unchecked}),'),'the page\'s funds read the flip');
+ assert.ok(walletSource().includes('inFlight:created.inFlight,unchecked:created.unchecked}),'),'the page\'s funds read the flip');
 });
 
 test('fresh confirmation reads reject a changed native coin before sending the displayed quote',async()=>{

@@ -22,6 +22,7 @@ import {ANSWER_BYTES} from '../src/rollup/nostr-carrier.ts';
 import {epochLeafPool} from './fixtures/epoch-pool.ts';
 import {NATIVE_GRACE_MS,makeNativeMutationJournal,reconcileJournal} from '../src/native/mutations.ts';
 import {decodeClaimToken,encodeClaimToken} from '../packages/protocol/src/rollup/bearer.ts';
+import {walletSource} from './fixtures/styles.ts';
 
 const privateApi=(api:PoolApi)=>Object.assign(api,{[Symbol.for('shielded.private.pool-api')]:true});
 const fakeHistory=(cursor:number,total:number,epochLen=128,page?:number)=>{
@@ -277,7 +278,7 @@ test('a private pull reads only /status while the pool reports the count the acc
   assert.equal(account.batchCount,141);
   assert.deepEqual(asked,['/status','/batches?from=128&limit=12','/batches?from=140&limit=12']);
  }
- assert.match(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/try\{await wallet\.syncIfMoved\(\);\}/,'pull-to-refresh and the foreground return take the skip');
+ assert.match(walletSource(),/try\{await wallet\.syncIfMoved\(\);\}/,'pull-to-refresh and the foreground return take the skip');
 });
 
 test('a direct pull syncs at once, with no status read',async()=>{

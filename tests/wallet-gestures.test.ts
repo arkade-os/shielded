@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {bindPullToRefresh,bindScrollHint,bindSheetBack,bindSheetGestures,bindSwipeGesture,longPress,sheetGesture,sheetOffset,sheetResistance,sheetSnap,sheetSnapMs} from '../app/src/wallet-gestures.ts';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 class TestDocument extends EventTarget {visibilityState='visible';defaultView=Object.assign(new EventTarget(),{getComputedStyle:(el:TestElement)=>({overflowX:el.overflowX})});scrollingElement?:TestElement;}
 class TestElement extends EventTarget {
@@ -170,18 +171,18 @@ test('a sheet of another height starts where the old one stood and glides to its
 });
 
 test('each open sheet names itself in its head, the dialog takes that heading as its name, and a swipe lands on a rendered sheet',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.match(wallet,/'aria-labelledby':'stock-panel-title'/);assert.doesNotMatch(wallet,/'aria-label':tab===/);
  assert.match(wallet,/<div className="stock-panel-head"><h2 id="stock-panel-title" data-sheet-page="">\{titled\(tab\)\}<\/h2>/);
  assert.match(wallet,/className="stock-panel-body" data-sheet-page=""/);assert.match(wallet,/data-sheet-page=\{side\} aria-hidden="true"><h2>\{titled\(name\)\}<\/h2>/);
  assert.match(wallet,/flushSync\(\(\)=>view\.openPanel\(next\)\)/);
- const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.match(css,/\.stock-page \.stock-panel-head\{[^}]*-webkit-user-select:none;user-select:none/,'dragging the header must not select the next page title');
  assert.match(css,/\.stock-panel\.is-send,\.stock-page\.has-dock \.stock-panel\.is-receive\{height:/,'Send and Receive share one frame, so paging between them never resizes the sheet');
 });
 
 test('switching docked tabs clears the shared scroll offset before paint without resetting a reopened sheet',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.match(wallet,/useLayoutEffect\(\(\)=>\{if\(docked&&panelBody\.current\)panelBody\.current\.scrollTop=0;\},\[tab,docked\]\);/);
 });
 
@@ -218,7 +219,7 @@ test('an open sheet holds one history entry that back closes, and a sheet closed
 });
 
 test('the dock offers Activity, Receive and Send, and no sheet open is home',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),dock=/<nav ref=\{dockNode\}[^\n]*<\/nav>/.exec(wallet)?.[0]??'';
+ const wallet=walletSource(),dock=/<nav ref=\{dockNode\}[^\n]*<\/nav>/.exec(wallet)?.[0]??'';
  assert.match(wallet,/const DOCK=\['activity','receive','send'\] as const;/);
  assert.match(dock,/'--glass-count':DOCK\.length/);assert.match(dock,/\{DOCK\.map\(/);assert.match(dock,/\(sheetOpen\?'':' is-home'\)/);
  assert.doesNotMatch(dock,/'home'/);
@@ -427,10 +428,10 @@ test('a refresh with nothing to do, as during a rate-limit pause, still puts the
 });
 
 test('the pull indicator opens its own space above the page, and only its settle animates',()=>{
- const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8'),rule=/\n\.wallet-pull-refresh\{([^}]*)\}/.exec(css)?.[1]??'';
+ const css=sheets(),rule=/\n\.wallet-pull-refresh\{([^}]*)\}/.exec(css)?.[1]??'';
  assert.match(rule,/height:var\(--wallet-pull-distance,0px\)/);assert.doesNotMatch(rule,/position:/,'a floating pill covers the cards beneath it');
  assert.match(css,/\.stock-page\.is-pulling-to-refresh \.wallet-pull-refresh\{transition:none\}/);
- assert.match(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/<div className="wallet-pull-refresh"[^>]*><span><Icon name="reset" size=\{16\}\/>/);
+ assert.match(walletSource(),/<div className="wallet-pull-refresh"[^>]*><span><Icon name="reset" size=\{16\}\/>/);
 });
 
 test('a pull refresh failure reaches the explicit error channel and releases its state',async()=>{

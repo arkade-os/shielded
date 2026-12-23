@@ -6,6 +6,7 @@ import {FetchError} from '@arkade-os/sdk';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {NativeTorHealthState} from '../app/src/native-tor-monitor.ts';
+import {sheets,walletSource,withTokens} from './fixtures/styles.ts';
 import {readErrorText} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
@@ -13,7 +14,7 @@ const {default:NativeTorHealth,torPanelPosition}=await import('../app/src/Native
 const render=(health:NativeTorHealthState,transportBusy=false)=>renderToStaticMarkup(createElement(NativeTorHealth,{health,transportBusy,onToggleTor:()=>{}}));
 
 test('the native connection panel paints above the wallet surface',()=>{
- const css=readFileSync(new URL('../app/src/native-tor-health.css',import.meta.url),'utf8');
+ const css=withTokens(sheets());
  assert.match(css,/\.native-tor-health\{[^}]*position:relative[^}]*z-index:\d+/);
  assert.match(css,/\.native-tor-panel\{[^}]*position:fixed[^}]*z-index:\d+/);
  assert.match(css,/\.native-tor-panel\{[^}]*max-width:calc\(100vw - 32px\)/);
@@ -22,7 +23,7 @@ test('the native connection panel paints above the wallet surface',()=>{
  assert.match(css,/\.native-tor-panel\[data-tone=dark\] \.native-tor-switch\{/);
  assert.match(css,/\.stock-page\.has-sheet \.stock-backdrop\{z-index:45\}/);
  assert.match(css,/\.stock-page\.has-dock\.has-sheet \.stock-panel\{z-index:50\}/);
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource(),native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
  assert.match(wallet,/<main className="stock-shell"><header className="stock-header"><h1 className="visually-hidden">Shielded wallet<\/h1><WalletBrand [^\n]*?\/><div className="app-header-status">\{headerControls\}<AppUpdateNotice\/><button type="button" className="stock-settings-open" /,'the controls sit before the Settings gear in the page header, which goes inert behind an open sheet; the brand still opens About');
  assert.doesNotMatch(native+css,/native-wallet-topbar/);
 });
@@ -43,7 +44,7 @@ test('the compact header control is an icon whose name, live text and badge carr
  }
  const delayed=renderToStaticMarkup(createElement(NativeTorHealth,{health:{status:{phase:'ready',generation:1},check:'ok'},compact:true,problem:'Explorer unreachable'}));
  assert.match(delayed,/data-health="error"/);assert.match(delayed,/aria-label="Wallet connection: Tor connected · wallet data delayed"/);
- const css=readFileSync(new URL('../app/src/native-tor-health.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.match(css,/\.native-wallet-controls \.native-tor-trigger,\.native-wallet-controls \.native-wallet-lock\{[^}]*width:44px;height:44px/);
  assert.match(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),/<button className="native-wallet-lock" type="button" aria-label="Lock wallet"[^>]*onClick=\{\(\)=>\{manualLock\.current=true;lockedSecret\.forget\(\);setConfirmDirect\(false\);void pause\(\)\.finally\(\(\)=>lockedSecret\.forget\(\)\)\.catch\(\(\)=>\{\}\);\}\}>/);
 });
@@ -127,7 +128,7 @@ test('a wallet-data problem reaches the connection panel, which owns the one Rec
  assert.match(html,/<p class="native-tor-problem">Bitcoin explorer could not be reached\. Wallet data may be out of date\.<\/p>/);
  assert.match(html,/<button class="native-tor-switch native-tor-reconnect" type="button"><span>Reconnect<\/span><span class="native-tor-reconnect-hint">New Tor circuits, wallet reopens<\/span><\/button>/);
  assert.doesNotMatch(render({status:{phase:'ready',generation:1},check:'ok'}),/native-tor-reconnect|wallet data delayed/);
- const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),wallet=walletSource();
  assert.match(native,/<NativeTorHealth health=\{torHealth\}[^>]*onReconnect=\{walletConnection\?\.reconnect\} reconnectBusy=\{walletConnection\?\.busy\} problem=\{walletConnection\?\.problem\}/);
  assert.match(native,/onConnection=\{setWalletConnection\}/);
  assert.match(wallet,/<WalletSyncStatus [^>]*retrying=\{retrying\}\/>/);assert.doesNotMatch(wallet,/<WalletSyncStatus [^>]*onRetry/,'the balance card holds no button');

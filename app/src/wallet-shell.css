@@ -1,0 +1,24 @@
+/* The wallet's frame: the shell column and the header above it. */
+.stock-shell{width:min(100% - 32px,880px);margin:0 auto;padding:26px 0 72px;display:grid;gap:18px}
+.stock-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:18px;border-bottom:1px solid var(--gilt)}.stock-brand{display:flex;align-items:baseline;gap:12px;padding:0;border:0;background:none;color:inherit;font-family:'Fraunces',Georgia,serif;font-size:30px;font-weight:600;letter-spacing:-.03em}.stock-brand span{font-family:'Geist',sans-serif;font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--gules)}button.stock-brand{cursor:pointer}.stock-loading{grid-template-columns:auto 1fr;align-items:center}.stock-loading>button,.stock-loading>:only-child{grid-column:1/-1}
+@media(max-width:600px){.stock-shell{width:min(100% - 22px,880px);padding-top:18px}.stock-brand{font-size:26px}}
+.stock-shell>*{min-width:0}
+@media(min-width:1080px){.stock-shell{width:min(100% - 48px,1180px)}}
+@media(max-width:760px){
+.stock-shell{gap:12px;padding-top:14px}
+.stock-header{padding-bottom:12px}
+.stock-brand{font-size:24px}
+.stock-page.has-dock .stock-shell{padding-bottom:calc(160px + env(safe-area-inset-bottom))}
+}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.stock-page .stock-shell{width:min(100% - 48px,720px);gap:16px;padding:24px 0 88px}
+.stock-page .stock-header{align-items:flex-start;border:0;padding:0 4px 4px}
+.stock-page .stock-header>.app-header-status{justify-content:flex-end}
+.stock-page .stock-brand{min-height:44px;align-items:center;gap:8px;font-family:'Fraunces',Georgia,serif;font-size:25px;font-weight:600;letter-spacing:-.035em}
+.stock-page .stock-brand-mark{flex:none;width:auto;height:1.15em}
+.stock-page .stock-brand span{font-family:'Geist',system-ui,sans-serif;font-size:14px;font-weight:500;letter-spacing:0;text-transform:none;color:var(--slate)}
+@media(max-width:760px){
+ .stock-page .stock-shell{width:min(100% - 28px,560px);gap:10px;padding:18px 0 calc(126px + env(safe-area-inset-bottom))}
+ .stock-page .stock-header{padding:0 2px 2px}
+ .stock-page .stock-brand{font-size:20px}
+}
