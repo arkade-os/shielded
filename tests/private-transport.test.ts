@@ -3,7 +3,8 @@ import {readFileSync} from 'node:fs';
 import {test,type TestContext} from 'node:test';
 import {buildOffchainTx,CSVMultisigTapscript,DefaultVtxo,ESPLORA_URL,SingleKey} from '@arkade-os/sdk';
 import {base64,hex} from '@scure/base';
-import {finalizeEvent,generateSecretKey,getPublicKey} from 'nostr-tools/pure';
+import {AbstractSimplePool} from 'nostr-tools/abstract-pool';
+import {finalizeEvent,generateSecretKey,getPublicKey,verifyEvent} from 'nostr-tools/pure';
 import {normalizeURL} from 'nostr-tools/utils';
 import {NOSTR_CHUNK_BYTES,NOSTR_RELAYS,NOSTR_REQUEST_KIND,readRequest} from '../packages/protocol/src/nostr-carrier.ts';
 import {IsolatedOnchainProvider} from '../src/native/providers.ts';
@@ -12,8 +13,9 @@ import {generateOhttpKey,loadOhttpKey} from '../src/rollup/ohttp-keys.ts';
 import {startNostrCarrier} from '../src/rollup/nostr-carrier.ts';
 import {PRIVATE_ONCHAIN_POLL_MS,isPrivateFetch,isSealedFetch,markPrivateFetch,privatePoolPage} from '../src/shielded/network-privacy.ts';
 import {poolApiOf} from '../src/shielded/pool.ts';
-import {installPrivateTransport,privateTransport,PRIVATE_GRACE_MS,PRIVATE_PAGE,PRIVATE_SHIELD_COINS} from '../src/shielded/private-transport.ts';
-import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
+import {laneSockets} from '../src/shielded/lane-socket.ts';
+import {installPrivateTransport,privateTransport,PRIVATE_CONNECT_MS,PRIVATE_GRACE_MS,PRIVATE_PAGE,PRIVATE_SHIELD_COINS} from '../src/shielded/private-transport.ts';
+import {createSealedFetch,SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {createNostrBus} from './fixtures/nostr-bus.ts';
 import info from './fixtures/ark-info.json' with {type:'json'};
 
@@ -284,8 +286,72 @@ test(`a ${PRIVATE_SHIELD_COINS}-coin shield's submit and finalize bodies each se
  assert.ok(sealed.length===2&&sealed.every(size=>size<=NOSTR_CHUNK_BYTES),String(sealed));
 });
 
+/** A socket that never opens, and counts what is still open. */
+const deadSockets=()=>{
+ const made:{url:string;open:boolean}[]=[];
+ class Dead {
+  static readonly OPEN=1;static readonly CLOSING=2;static readonly CLOSED=3;
+  readyState=0;onopen:unknown=null;onmessage:unknown=null;onerror:unknown=null;onclose:unknown=null;
+  private me;
+  constructor(readonly url:string){this.me={url,open:true};made.push(this.me);}
+  send(){}
+  close(){this.me.open=false;this.readyState=3;}
+ }
+ return {made,Dead:Dead as unknown as typeof WebSocket,open:()=>made.filter(socket=>socket.open).length};
+};
+
+test('a socket that cannot even be made reports an error and a close, and the next one works',async t=>{
+ const {Dead}=deadSockets();let throws=true;
+ // WebKit throws a SecurityError for an address the page's policy blocks, where Chromium sends an error event.
+ const Throwing=function(url:string){if(throws){throws=false;throw new DOMException('blocked','SecurityError');}return new Dead(url);} as unknown as typeof WebSocket;
+ const lane=laneSockets(Throwing,50);t.after(()=>lane.closeAll());
+ const seen:string[]=[],first=new lane.Socket('wss://a.example');
+ first.onerror=()=>seen.push('error');first.onclose=()=>seen.push('close');
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.deepEqual([seen,first.readyState],[['error','close'],3],'the constructor never threw');
+ assert.equal(new lane.Socket('wss://a.example').readyState,0,'the second one was made');
+});
+
+test('a socket that does not open within the connect limit closes itself, and send on it does nothing',async t=>{
+ const {Dead,open}=deadSockets(),lane=laneSockets(Dead,40);t.after(()=>lane.closeAll());
+ const socket=new lane.Socket('wss://a.example');let closed=0;socket.onclose=()=>{closed++;};
+ assert.equal(open(),1);
+ await new Promise(resolve=>setTimeout(resolve,80));
+ assert.deepEqual([closed,socket.readyState,open()],[1,3,0],'it closed the socket under it and left the set');
+ socket.send('["REQ"]');assert.equal(closed,1,'send on a closed socket does nothing');
+});
+
+test('relays that never open leave no more sockets open than relays, and none after close()',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval','Date'],now:Date.now()});
+ const key=(await loadOhttpKey((await generateOhttpKey()).env))!,sockets=deadSockets(),{Dead,open}=sockets,relays=NOSTR_RELAYS.map(normalizeURL);
+ const lane=laneSockets(Dead,PRIVATE_CONNECT_MS);
+ const pool=new AbstractSimplePool({verifyEvent,maxWaitForConnection:PRIVATE_CONNECT_MS,websocketImplementation:lane.Socket});
+ const sealedFetch=createSealedFetch({config:key.config,gateway:key.nostrPublic,origin:POOL,relays,pool});
+ const reads:Promise<unknown>[]=[];
+ for(let at=0;at<60_000;at+=2000){
+  reads.push(sealedFetch('/api/rollup/status').catch(()=>{}));
+  for(let step=0;step<40;step++){t.mock.timers.tick(50);await settle();}
+ }
+ assert.ok(open()<=relays.length,`${open()} sockets were open after a minute of asking, of ${sockets.made.length} made`);
+ sealedFetch.close();lane.closeAll();await settle();
+ assert.equal(open(),0,'close() closed every socket, those the pool had forgotten included');
+ await Promise.all(reads);
+});
+
+test('closing the transport closes the sockets the lane made',async t=>{
+ const key=(await loadOhttpKey((await generateOhttpKey()).env))!,{Dead,open,made}=deadSockets();
+ const target:Record<string,unknown>={fetch:(async()=>new Response(null,{status:500})) as typeof fetch};
+ const transport=installPrivateTransport({config:key.config,gateway:key.nostrPublic,poolOrigin:POOL,pageOrigin:PAGE,storage:memory(),socket:Dead,globals:target});
+ t.after(()=>{if(privateTransport()===transport)transport.close();});
+ const read=transport.fetch(POOL+'/api/rollup/status').catch(()=>{});
+ for(let i=0;i<200&&!made.length;i++)await settle();
+ transport.close();await settle();
+ assert.equal(open(),0,`${open()} of ${made.length} sockets the lane made were left open`);
+ await read;
+});
+
 test('the module never imports the native entry point',()=>{
  const entry=/(?:from|import\(?)\s*'(?:\.\.\/native|\.)(?:\/index(?:\.[jt]s)?)?\/?'|@tauri-apps/;
  for(const bad of ["import {x} from '../native';","import {x} from '../native/index.ts';","import {x} from '.';","import {x} from './index.js';","import '../native/';","await import('../native/index');","import {invoke} from '@tauri-apps/api/core';"])assert.match(bad,entry,bad);
- for(const file of ['src/shielded/private-transport.ts','src/shielded/sealed-fetch.ts','src/shielded/network-privacy.ts','src/native/policy.ts','src/native/providers.ts','src/native/mutations.ts'])assert.doesNotMatch(readFileSync(file,'utf8'),entry,file);
+ for(const file of ['src/shielded/private-transport.ts','src/shielded/sealed-fetch.ts','src/shielded/lane-socket.ts','src/shielded/network-privacy.ts','src/native/policy.ts','src/native/providers.ts','src/native/mutations.ts'])assert.doesNotMatch(readFileSync(file,'utf8'),entry,file);
 });

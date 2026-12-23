@@ -6,6 +6,7 @@ import type {EpochAccount} from '../packages/protocol/src/rollup/epoch-account.t
 import {InMemoryShieldedNoteRepository,type ShieldedSnapshot} from '../src/shielded/repository.ts';
 import {epochCatchUp,epochIdle} from '../src/shielded/epoch-sync.ts';
 import {reportRateLimit} from '../src/shielded/network-privacy.ts';
+import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {BORN,CREATED,SENT,SECRET,activityReceived,createPageWallet,importLegacySent,openPageWallet,pageCache,pageQuoteRoute,pageQuotes,pageSheet,renewPageCoins,restorePageWallet,startPageLightning} from '../app/src/shielded-page.ts';
 import * as page from '../app/src/shielded-page.ts';
 import {PAUSED_ERROR} from '../app/src/rollup-client.ts';
@@ -114,6 +115,25 @@ test('retiring a page inside retry callbacks cannot report a terminal startup fa
   const result=await page.retryPageRead(async()=>{reads++;throw Object.assign(new Error('unavailable'),{status:503});},controller.signal,{onError:()=>{if(retiring==='notice')controller.abort();},shouldRetry:()=>{if(retiring==='policy')controller.abort();return false;},onTerminal:error=>terminal.push(error)});
   assert.equal(result,undefined);assert.equal(reads,1);assert.deepEqual(terminal,[]);
  }
+});
+
+test('one sealed answer the relays lost keeps the opening status read retrying',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const controller=new AbortController(),terminal:unknown[]=[];let reads=0;
+ // What rollupApi throws for it: the sealed error's own words, with it as the cause.
+ const lost=new SealedFetchError('unavailable','No relay brought an answer in time.');
+ const failure=Object.assign(new Error(lost.message),{cause:lost});
+ const opening=page.retryPageRead(async()=>{if(++reads===1)throw failure;return 'ready';},controller.signal,{delayMs:1,onTerminal:error=>terminal.push(error)});
+ await flush();assert.equal(reads,1);assert.deepEqual(terminal,[]);
+ t.mock.timers.tick(2);assert.equal(await opening,'ready');assert.equal(reads,2);
+});
+
+test('a submission the relays may have carried still ends the read it came from',async()=>{
+ const controller=new AbortController(),terminal:unknown[]=[];
+ const unknown=new SealedFetchError('outcome-unknown','The request went out and no answer came back, so it may have run.');
+ const maybe=Object.assign(new Error(unknown.message),{cause:unknown});
+ await assert.rejects(page.retryPageRead(async()=>{throw maybe;},controller.signal,{delayMs:1,attempts:3,onTerminal:error=>terminal.push(error)}),error=>error===maybe);
+ assert.deepEqual(terminal,[maybe]);
 });
 
 test('a rate-limited origin keeps an explorer read retrying instead of failing the page',async t=>{

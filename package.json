@@ -40,6 +40,7 @@
     "@arkade-os/swap-legacy": "npm:@arkade-os/swap@0.1.23",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
+    "@panva/hpke-noble": "1.1.8",
     "@scure/base": "2.4.0",
     "@scure/bip32": "2.4.0",
     "@scure/bip39": "2.4.0",
