@@ -75,6 +75,16 @@ test('a live companion has its own plain boarding addresses answered on the devi
  assert.deepEqual(asked,['somebody-else',addresses[0]]);
 });
 
+test('where an operator gives boarding and exit one delay, the receive script stays with the explorer',async()=>{
+ const f=await fixture();f.releaseBoot();
+ const arkProvider={getInfo:async()=>({...info,boardingExitDelay:info.unilateralExitDelay})} as unknown as typeof f.providers.arkProvider;
+ const wallet=await createLightningWallet(f.secret,{...f.providers,arkProvider,lazyInitialization:true});
+ try{
+  assert.ok((await wallet.getBoardingAddresses()).includes(wallet.offchainTapscript.onchainAddress(wallet.network)),'its boarding script is the receive script');
+  assert.deepEqual([...await answeredHere()],[]);
+ }finally{await wallet.dispose();}
+});
+
 test('native Lightning can bind its payouts without holding the unified address behind swap startup',async t=>{
  const f=await fixture(),journal=new InMemoryLightningRepository(),stages:string[]=[];let active=true,binds=0,finished=0;
  const payoutRegistered=deferred();
