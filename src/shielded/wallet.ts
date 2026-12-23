@@ -1,4 +1,4 @@
-import {ArkAddress,PaymentRouter,ReadonlyWallet,VtxoScript,Wallet,arkRail,isVtxoSpent,onchainRail,walletFeeSource,type Activity,type ArkTransaction,type ExtendedVirtualCoin,type IWallet,type Identity,type NormalizedExtendedVirtualCoin,type PaymentHandle,type WalletConfig} from '@arkade-os/sdk';
+import {ArkAddress,PaymentRouter,ReadonlyWallet,VtxoScript,Wallet,arkRail,collectContracts,isVtxoSpent,onchainRail,walletFeeSource,type Activity,type ArkTransaction,type ExtendedVirtualCoin,type IWallet,type Identity,type NormalizedExtendedVirtualCoin,type PaymentHandle,type WalletConfig} from '@arkade-os/sdk';
 import {hex} from '@scure/base';
 import {Script} from '@scure/btc-signer';
 import {EpochAccount,type EpochAnchorPlan,type EpochHistoryEntry,type EpochOwnedNote,type EpochSpendRequest} from '../../packages/protocol/src/rollup/epoch-account.ts';
@@ -636,8 +636,8 @@ export class ShieldedWallet extends Wallet {
  }
  isPoolPayout(coin:{txid:string}){return this.account.txids.has(coin.txid);}
  async ownBoardingAddresses(){
-  const scripts=await this.getBoardingTapscripts();
-  return ownBoardingOf(this,scripts,await this.delegatedExecutorContracts('boarding'));
+  const scripts=await this.getBoardingTapscripts(this.watchedBoardingSigners());
+  return ownBoardingOf(this,scripts,await collectContracts(this.contractRepository,{type:['default']}),await this.delegatedExecutorContracts('boarding'));
  }
  async restoreLightningSpends(store?:LightningSpendStore):Promise<void>{
   if(store){if(this.lightningStore&&this.lightningStore!==store)throw new Error('Lightning funding must use the wallet\'s durable journal.');this.lightningStore=store;}

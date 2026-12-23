@@ -406,11 +406,12 @@ test("the SDK's own poll loop schedules every round on a freshly drawn interval"
  const delays=armed.map(timer=>timer.ms);
  assert.equal(delays.length,7);assert.ok(delays.every(ms=>ms>=60_000&&ms<=75_000)&&new Set(delays).size>1,delays.join());
 });
-const boardingWallet=(own:()=>string[],handed:string[]=[]):OwnBoardingWallet=>({
- ownBoardingAddresses:async()=>ownBoardingOf({network:'mutinynet' as never,defaultContractScript:'receive'},
-  [...own(),...handed].map(address=>({pkScript:new TextEncoder().encode(address),onchainAddress:()=>address})),
-  handed.map(address=>({script:{onchainAddress:()=>address}}))),
-});
+const boardingWallet=(own:()=>string[],handed:string[]=[]):OwnBoardingWallet=>{
+ const after=(value:bigint)=>({csvTimelock:{value,type:'seconds'}}) as never;
+ return {ownBoardingAddresses:async()=>ownBoardingOf({network:'mutinynet' as never,offchainTapscript:{options:after(2048n)}},
+  [...own(),...handed].map(address=>({pkScript:new TextEncoder().encode(address),options:after(604672n),onchainAddress:()=>address})),[],
+  handed.map(address=>({script:{onchainAddress:()=>address}})))};
+};
 const addressReads=(t:{mock:{method:typeof import('node:test').mock.method}})=>{
  const asked:string[]=[];
  t.mock.method(EsploraProvider.prototype,'getCoins',(async(address:string)=>{asked.push('coins '+address);return [];}) as never);

@@ -1,18 +1,18 @@
-import {EsploraProvider,RestIndexerProvider,isVtxoSpent,type EventSourceFactory,type ExplorerTransaction,type GetVtxosOptions,type IndexerProvider,type PaginationOptions,type SubscriptionResponse,type SubscriptionFilter,type SubscriptionEvent,type SubscriptionHeartbeat,type VirtualCoin,type Wallet} from '@arkade-os/sdk';
+import {EsploraProvider,RestIndexerProvider,isVtxoSpent,timelockToSequence,type DefaultVtxo,type EventSourceFactory,type ExplorerTransaction,type GetVtxosOptions,type IndexerProvider,type PaginationOptions,type SubscriptionResponse,type SubscriptionFilter,type SubscriptionEvent,type SubscriptionHeartbeat,type VirtualCoin,type Wallet} from '@arkade-os/sdk';
 import {hex} from '@scure/base';
 import {privateInterval} from '../shielded/network-privacy.ts';
 
 /** A wallet that can name its own plain boarding addresses, which no build has ever shown. */
 export interface OwnBoardingWallet {ownBoardingAddresses():Promise<string[]>}
-interface BoardingScript {pkScript:Uint8Array;onchainAddress(network:Wallet['network']):string}
+type BoardingScript=Pick<DefaultVtxo.Script,'pkScript'|'options'|'onchainAddress'>;
 /**
- * The boarding addresses a private transport may answer on the device, out of `scripts`, which must come from the current operator key alone:
- * a stored contract under a retired key can be the script a receive address resolves to, and so can a boarding script where an operator gives
- * boarding and exit the same delay. Neither the delegated executor watch a person is handed to pay nor any of those is answered here. Read `scripts` before `handed`, so an address handed out between the two reads is in the later list rather than missing from it.
+ * The boarding addresses a private transport may answer on the device: `scripts` without every one a person can have been given. That is a delegated executor watch, in `handed`,
+ * and any script a receive address resolves to: a stored one, in `receive`, which the SDK lists as boarding too once its operator key is retired, and one with the receive script's own exit delay.
+ * Opening a wallet reads what is left out here from the explorer, one address after another. Read `scripts` first, so an address handed out between the reads is in a later list rather than missing from it.
  */
-export const ownBoardingOf=(wallet:{network:Wallet['network'];defaultContractScript:string},scripts:readonly BoardingScript[],handed:readonly {script:{onchainAddress(network:Wallet['network']):string}}[]):string[]=>{
- const given=new Set(handed.map(watch=>watch.script.onchainAddress(wallet.network)));
- return scripts.filter(script=>hex.encode(script.pkScript)!==wallet.defaultContractScript).map(script=>script.onchainAddress(wallet.network)).filter(address=>!given.has(address));
+export const ownBoardingOf=(wallet:Pick<Wallet,'network'>&{offchainTapscript:Pick<DefaultVtxo.Script,'options'>},scripts:readonly BoardingScript[],receive:readonly {script:string}[],handed:readonly {script:Pick<BoardingScript,'onchainAddress'>}[]):string[]=>{
+ const delay=(script:Pick<BoardingScript,'options'>)=>timelockToSequence(script.options.csvTimelock),receiving=new Set(receive.map(contract=>contract.script)),given=new Set(handed.map(watch=>watch.script.onchainAddress(wallet.network)));
+ return scripts.filter(script=>delay(script)!==delay(wallet.offchainTapscript)&&!receiving.has(hex.encode(script.pkScript))).map(script=>script.onchainAddress(wallet.network)).filter(address=>!given.has(address));
 };
 const ownBoarding=new Set<OwnBoardingWallet>();
 /** Registers `wallet` so that a private transport answers explorer reads of its own plain boarding addresses on the device: the SDK reads each one before the wallet reports ready and polls it every minute, and no build has ever shown one. Call it before the contract manager starts. */
