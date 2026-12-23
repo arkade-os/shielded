@@ -294,7 +294,7 @@ export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<v
   if(!current.distance&&dy<8)return;
   if(!surface.isConnected){reset(current.id);return;}
   // A mouse selects the words it passes, and the next pull would drag them away instead of refreshing.
-  if(!current.distance)doc.getSelection()?.removeAllRanges();
+  if(!current.distance&&event.pointerType!=='touch')doc.getSelection()?.removeAllRanges();
   try{surface.setPointerCapture(event.pointerId);}catch{}
   current.distance=dy;
   publish({distance:dy,ready:dy>=threshold,refreshing:false});

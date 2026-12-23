@@ -401,6 +401,8 @@ test('a mouse pull leaves no words selected, and one that starts on selected wor
  pointer(doc,'pointermove',1,20,20);pointer(doc,'pointermove',1,40,30);assert.equal(cleared,1,'once, where the pull begins');
  pointer(doc,'pointerup',1,40,40);assert.equal(dragged(),true,'no pull is under way');
  pointer(surface,'pointerdown',0,0,100);pointer(doc,'pointermove',6,2,110);assert.deepEqual([dragged(),cleared],[true,1],'sideways the words can still be dragged out');
+ pointer(doc,'pointerup',6,2,120);pointer(surface,'pointerdown',0,0,130,{pointerType:'touch'});pointer(doc,'pointermove',0,20,140,{pointerType:'touch'});
+ assert.deepEqual([surface.classes.has('is-pulling-to-refresh'),cleared],[true,1],'a finger selects nothing on its way');pointer(doc,'pointerup',0,20,150,{pointerType:'touch'});
  dispose();pointer(surface,'pointerdown',0,0,200);pointer(doc,'pointermove',0,6,210);assert.equal(dragged(),true);
 });
 
