@@ -259,7 +259,7 @@ const pullOffset=(distance:number)=>Math.round(sheetResistance(distance,600));
 
 export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<void>,options:{distance?:number;onState?:(state:PullToRefreshState)=>void;onError?:(error:unknown)=>void}={}):()=>void {
  const doc=surface.ownerDocument,threshold=options.distance??96;
- let pointer:{id:number;y:number;x:number;distance:number}|undefined,refreshing=false,disposed=false,suppressUntil=0,shown=phase(IDLE);
+ let pointer:{id:number;y:number;x:number;distance:number;falling?:boolean}|undefined,refreshing=false,disposed=false,suppressUntil=0,shown=phase(IDLE);
  const flag=(name:string,on:boolean)=>{if(on)surface.classList.add(name);else surface.classList.remove(name);};
  // The distance goes on the indicator, the only element that reads it: on the page it is inherited, so every finger move restyles the whole wallet.
  const offset=(distance?:number)=>{const node=surface.querySelector<HTMLElement>('.wallet-pull-refresh');if(distance===undefined)node?.style.removeProperty('--wallet-pull-distance');else node?.style.setProperty('--wallet-pull-distance',`${distance}px`);};
@@ -288,11 +288,13 @@ export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<v
  };
  const move=(event:PointerEvent)=>{
   const current=pointer;if(!current||event.pointerId!==current.id)return;
-  const dy=event.clientY-current.y,dx=event.clientX-current.x;
+  const dy=event.clientY-current.y,dx=event.clientX-current.x;current.falling=dy>Math.abs(dx);
   // A landing finger wobbles, so before the slop only a clear upward start ends the pull; `panning` still claims only downward moves.
   if(dy<=(current.distance?0:-8)||Math.abs(dx)>=8&&Math.abs(dx)>=Math.abs(dy)){reset(current.id);notify(IDLE);return;}
   if(!current.distance&&dy<8)return;
   if(!surface.isConnected){reset(current.id);return;}
+  // A mouse selects the words it passes, and the next pull would drag them away instead of refreshing.
+  if(!current.distance&&event.pointerType!=='touch')doc.getSelection()?.removeAllRanges();
   try{surface.setPointerCapture(event.pointerId);}catch{}
   current.distance=dy;
   publish({distance:dy,ready:dy>=threshold,refreshing:false});
@@ -320,6 +322,7 @@ export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<v
    notify(IDLE);
   });
  };
+ const drag=(event:Event)=>{if(pointer?.falling)event.preventDefault();};
  const cancel=(event?:Event)=>{
   if(event?.type==='lostpointercapture'&&event.target!==surface)return;
   if(event&&'pointerId' in event&&pointer?.id!==(event as PointerEvent).pointerId)return;
@@ -332,14 +335,14 @@ export function bindPullToRefresh(surface:HTMLElement,refresh:()=>void|Promise<v
   if(suppress){event.preventDefault();event.stopImmediatePropagation();}
  };
  const hidden=()=>{if(doc.visibilityState==='hidden')cancel();};
- surface.addEventListener('pointerdown',down);surface.addEventListener('lostpointercapture',cancel);surface.addEventListener('click',click,true);
+ surface.addEventListener('pointerdown',down);surface.addEventListener('lostpointercapture',cancel);surface.addEventListener('click',click,true);surface.addEventListener('dragstart',drag);
  doc.addEventListener('pointermove',move,{passive:false});doc.addEventListener('touchmove',panning,{passive:false});doc.addEventListener('pointerup',up);doc.addEventListener('pointercancel',cancel);
  doc.addEventListener('visibilitychange',hidden);doc.defaultView?.addEventListener('blur',cancel);
  return()=>{
   if(disposed)return;disposed=true;refreshing=false;suppressUntil=0;if(pointer)reset(pointer.id);
   offset();flag('is-pulling-to-refresh',false);flag('is-pull-ready',false);flag('is-pull-refreshing',false);
   notify(IDLE);
-  surface.removeEventListener('pointerdown',down);surface.removeEventListener('lostpointercapture',cancel);surface.removeEventListener('click',click,true);
+  surface.removeEventListener('pointerdown',down);surface.removeEventListener('lostpointercapture',cancel);surface.removeEventListener('click',click,true);surface.removeEventListener('dragstart',drag);
   doc.removeEventListener('pointermove',move);doc.removeEventListener('touchmove',panning);doc.removeEventListener('pointerup',up);doc.removeEventListener('pointercancel',cancel);
   doc.removeEventListener('visibilitychange',hidden);doc.defaultView?.removeEventListener('blur',cancel);
  };
