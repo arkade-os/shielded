@@ -101,7 +101,14 @@ export function phone(kept, note) {
     // Not on the page: the round trip the system measures on every open connection of the phone, and the time Tor allows a circuit, as it saved it.
     trips: async () => [...(await shell('ss -tin state established')).matchAll(/\brtt:([\d.]+)/g)].map(match => Math.round(match[1])),
     learned: () => shell(`find /data/data/${name} -name circuit_timeouts.json -exec cat {} \\;`).catch(() => ''),
-    crashes: () => raw(['logcat', '-d', '-b', 'crash']).then(text => text.slice(-6000)).catch(() => ''),
+    // The head of each record says why, the system's own list says who ended a program and when. Frames past the first thirty say nothing more.
+    async crashes() {
+      const log = (...args) => raw(['logcat', '-d', '-v', 'time', ...args]).catch(error => error.message);
+      const crash = (await log('-b', 'crash')).split('\n').filter(line => !/ #([3-9]\d) pc /.test(line)).join('\n').trim();
+      const ends = (await log('-b', 'events', '-s', 'am_crash', 'am_proc_died', 'am_kill', 'am_anr')).split('\n').filter(line => line.includes(name) || line.includes('webview')).join('\n');
+      const engine = (await log('-b', 'main,system', '-s', 'chromium', 'cr_AwBrowserTerminator', 'cr_ChildProcLH', 'EGL_emulation', 'libEGL', 'lowmemorykiller', 'RustStdoutStderr')).split('\n').filter(line => /FATAL|ERROR| [EF]\/|kill|panick/i.test(line)).slice(-200).join('\n');
+      return `${crash.slice(0, 200_000)}\n\n== ended by the system\n${ends.slice(-20_000)}\n\n== the web engine\n${engine.slice(-40_000)}\n`;
+    },
     async why() {
       return `process ${await this.alive() || 'none'}; pages ${(await shell('cat /proc/net/unix').catch(() => '')).match(/webview_devtools_remote_\d+/g) ?? 'none'}; in front ${window(await front())}`;
     },
