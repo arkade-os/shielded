@@ -1,5 +1,34 @@
-import {EsploraProvider,RestIndexerProvider,isVtxoSpent,type EventSourceFactory,type ExplorerTransaction,type GetVtxosOptions,type IndexerProvider,type PaginationOptions,type SubscriptionResponse,type SubscriptionFilter,type SubscriptionEvent,type SubscriptionHeartbeat,type VirtualCoin} from '@arkade-os/sdk';
+import {EsploraProvider,RestIndexerProvider,isVtxoSpent,timelockToSequence,type DefaultVtxo,type EventSourceFactory,type ExplorerTransaction,type GetVtxosOptions,type IndexerProvider,type PaginationOptions,type SubscriptionResponse,type SubscriptionFilter,type SubscriptionEvent,type SubscriptionHeartbeat,type VirtualCoin,type Wallet} from '@arkade-os/sdk';
+import {hex} from '@scure/base';
 import {privateInterval} from '../shielded/network-privacy.ts';
+
+/** A wallet that can name its own plain boarding addresses, which no build has ever shown. */
+export interface OwnBoardingWallet {ownBoardingAddresses():Promise<string[]>}
+type BoardingScript=Pick<DefaultVtxo.Script,'pkScript'|'options'|'onchainAddress'>;
+/**
+ * The boarding addresses a private transport may answer on the device: `scripts` without every one a person can have been given. That is a delegated executor watch, in `handed`,
+ * and any script a receive address resolves to: a stored one, in `receive`, which the SDK lists as boarding too once its operator key is retired, and one with the receive script's own exit delay.
+ * Opening a wallet reads what is left out here from the explorer, one address after another. Read `scripts` first, so an address handed out between the reads is in a later list rather than missing from it.
+ */
+export const ownBoardingOf=(wallet:Pick<Wallet,'network'>&{offchainTapscript:Pick<DefaultVtxo.Script,'options'>},scripts:readonly BoardingScript[],receive:readonly {script:string}[],handed:readonly {script:Pick<BoardingScript,'onchainAddress'>}[]):string[]=>{
+ const delay=(script:Pick<BoardingScript,'options'>)=>timelockToSequence(script.options.csvTimelock),receiving=new Set(receive.map(contract=>contract.script)),given=new Set(handed.map(watch=>watch.script.onchainAddress(wallet.network)));
+ return scripts.filter(script=>delay(script)!==delay(wallet.offchainTapscript)&&!receiving.has(hex.encode(script.pkScript))).map(script=>script.onchainAddress(wallet.network)).filter(address=>!given.has(address));
+};
+const ownBoarding=new Set<OwnBoardingWallet>();
+/** Registers `wallet` so that a private transport answers explorer reads of its own plain boarding addresses on the device: the SDK reads each one before the wallet reports ready and polls it every minute, and no build has ever shown one. Call it before the contract manager starts. */
+export function answerOwnBoarding(wallet:OwnBoardingWallet):()=>void{ownBoarding.add(wallet);void retireOwn();return()=>{ownBoarding.delete(wallet);};}
+const watching=new Set<Map<string,()=>void>>();
+/** The SDK starts watching a wallet's boarding addresses while that wallet is still being created, so a watch can predate the registration that would have answered it here; each one left running would poll the explorer for the session. */
+const retireOwn=async()=>{
+ const own=await answeredHere();
+ for(const live of watching)for(const [address,stop] of live)if(own.has(address)){live.delete(address);stop();}
+};
+export const answeredHere=async():Promise<ReadonlySet<string>>=>{
+ const own=new Set<string>();
+ for(const wallet of ownBoarding)try{for(const address of await wallet.ownBoardingAddresses())own.add(address);}
+ catch{/* a set this device cannot name leaves every address to the explorer */}
+ return own;
+};
 
 export const ISOLATED_RETRY_MS=2_000,ISOLATED_RETRY_CAP_MS=60_000,ISOLATED_RETRIES=6;
 /** A gap this snapshot cannot describe: only the SDK's own reset re-reads far enough back to close it. */
@@ -86,16 +115,21 @@ export class IsolatedIndexerProvider extends RestIndexerProvider {
   const id=existingId??crypto.randomUUID(),record=existingId?this.subscriptions.get(id):{entries:new Map(),streams:new Set<LogicalStream>(),tail:Promise.resolve(),closed:false};
   if(!record||record.closed)throw new Error('Native subscription not found');this.subscriptions.set(id,record);
   const update=record.tail.catch(()=>{}).then(async()=>{
-   const added:string[]=[];
+   const added:string[]=[];let failure:unknown;
+   const cancelled=()=>record.closed||signal?.aborted?{reason:signal?.reason??new DOMException('Subscription cancelled','AbortError') as unknown}:undefined;
    try{
-    for(const script of new Set(scripts)){
-     if(record.closed||signal?.aborted)throw signal?.reason??new DOMException('Subscription cancelled','AbortError');
-     if(record.entries.has(script))continue;
+    const stop=cancelled();if(stop)throw stop.reason;
+    // Four at a time: a registration that fails stops the others starting, and one that lands after the failure gives its reservation back here rather than in the rollback.
+    await mapItems([...new Set(scripts)].filter(script=>!record.entries.has(script)),async script=>{
+     if(failure!==undefined)return;
+     const early=cancelled();if(early){failure??=early.reason;return;}
      let remote:string|null=null;
-     if(streamReservations<this.streams){streamReservations++;try{remote=await this.base.subscribeForScripts([script],undefined,signal);}catch(error){streamReservations--;throw error;}}
-     if(record.closed||signal?.aborted){if(remote){streamReservations--;await this.base.unsubscribeForScripts(remote).catch(()=>{});}throw signal?.reason??new DOMException('Subscription cancelled','AbortError');}
+     if(streamReservations<this.streams){streamReservations++;try{remote=await this.base.subscribeForScripts([script],undefined,signal);}catch(error){streamReservations--;failure??=error;return;}}
+     const late=cancelled();
+     if(late||failure!==undefined){if(remote){streamReservations--;await this.base.unsubscribeForScripts(remote).catch(()=>{});}if(late)failure??=late.reason;return;}
      record.entries.set(script,remote);added.push(script);for(const stream of record.streams)stream.attach(script,remote);
-    }
+    });
+    if(failure!==undefined)throw failure;
    }catch(error){
     for(const script of added){const remote=record.entries.get(script);record.entries.delete(script);for(const stream of record.streams)stream.detach(script);if(remote){streamReservations--;await this.base.unsubscribeForScripts(remote).catch(()=>{});}}
     if(!existingId){record.closed=true;this.subscriptions.delete(id);}throw error;
@@ -186,10 +220,13 @@ export class IsolatedOnchainProvider extends EsploraProvider {
   // The SDK re-reads this every round; its own class field would shadow an accessor declared on this class.
   if(pollMs!==undefined)Object.defineProperty(this,'pollingInterval',{get:()=>privateInterval(pollMs)});
  }
+ override async getCoins(address:string):ReturnType<EsploraProvider['getCoins']>{return (await answeredHere()).has(address)?[]:super.getCoins(address);}
+ override async getTransactions(address:string):ReturnType<EsploraProvider['getTransactions']>{return (await answeredHere()).has(address)?[]:super.getTransactions(address);}
  override async watchAddresses(addresses:string[],callback:(txs:ExplorerTransaction[])=>void):Promise<()=>void>{
-  const stopped:(()=>void)[]=[];
-  try{for(const address of new Set(addresses))stopped.push(await super.watchAddresses([address],callback));}
-  catch(error){for(const stop of stopped)stop();throw error;}
-  return ()=>{for(const stop of stopped)stop();};
+  const live=new Map<string,()=>void>(),own=await answeredHere();
+  try{for(const address of new Set(addresses))if(!own.has(address))live.set(address,await super.watchAddresses([address],callback));}
+  catch(error){for(const stop of live.values())stop();throw error;}
+  watching.add(live);void retireOwn();
+  return ()=>{watching.delete(live);for(const stop of live.values())stop();};
  }
 }

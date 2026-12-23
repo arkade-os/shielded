@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {EsploraProvider,RestIndexerProvider,type SubscriptionResponse,type VirtualCoin} from '@arkade-os/sdk';
-import {AsyncQueue,ISOLATED_RETRIES,ISOLATED_RETRY_CAP_MS,ISOLATED_RETRY_MS,IsolatedIndexerProvider,IsolatedOnchainProvider} from '../src/native/providers.ts';
+import {AsyncQueue,ISOLATED_RETRIES,ISOLATED_RETRY_CAP_MS,ISOLATED_RETRY_MS,IsolatedIndexerProvider,IsolatedOnchainProvider,answerOwnBoarding,ownBoardingOf,type OwnBoardingWallet} from '../src/native/providers.ts';
 import {bindNativeProvider} from '../src/native/transport.ts';
 import {NativeBridge,type NativeBackend} from '../src/native/transport.ts';
 import {NativePolicy} from '../src/native/policy.ts';
@@ -155,11 +155,13 @@ test('a live logical subscription receives scripts added later on separate serve
  await p.unsubscribeForScripts(id,['a']);assert.deepEqual(removed,['remote-a']);
  await iterator.return?.();assert.equal(abort.signal.aborted,false);await p.unsubscribeForScripts(id);assert.deepEqual(removed,['remote-a','remote-b']);
 });
-test('an aborted subscription creation cleans up its late server id',async()=>{
- let release!:(id:string)=>void;const removed:string[]=[],base=new RestIndexerProvider('https://ark.example');
- base.subscribeForScripts=()=>new Promise(r=>{release=r;});base.unsubscribeForScripts=async id=>{removed.push(id);};
- const p=new IsolatedIndexerProvider('https://ark.example',undefined,base),abort=new AbortController(),pending=p.subscribeForScripts(['a'],undefined,abort.signal);
- await new Promise(r=>setTimeout(r,0));abort.abort();release('late');await assert.rejects(pending,/abort|cancel/i);assert.deepEqual(removed,['late']);
+test('an aborted subscription creation cleans up its late server id, whatever the reason was',async()=>{
+ for(const reason of [undefined,false]){
+  let release!:(id:string)=>void;const removed:string[]=[],base=new RestIndexerProvider('https://ark.example');
+  base.subscribeForScripts=()=>new Promise(r=>{release=r;});base.unsubscribeForScripts=async id=>{removed.push(id);};
+  const p=new IsolatedIndexerProvider('https://ark.example',undefined,base),abort=new AbortController(),pending=p.subscribeForScripts(['a'],undefined,abort.signal);
+  await new Promise(r=>setTimeout(r,0));abort.abort(reason);release('late');await assert.rejects(pending,error=>error===abort.signal.reason);assert.deepEqual(removed,['late']);
+ }
 });
 test('retiring a logical stream rejects an already waiting next call',async()=>{
  const base=new RestIndexerProvider('https://ark.example');base.getVtxos=async()=>({vtxos:[]});base.subscribeForScripts=async()=> 'remote';base.getSubscription=(_id,signal)=>{const queue=new AsyncQueue<SubscriptionResponse>();signal.addEventListener('abort',()=>queue.end(),{once:true});return queue;};
@@ -192,6 +194,35 @@ test('an indexer provider built with no stream reservations polls every script i
  streaming.subscribeForScripts=async scripts=>{subscribed.push(scripts);return 'remote-1';};streaming.unsubscribeForScripts=async()=>{};
  const q=new IsolatedIndexerProvider('https://ark.example',undefined,streaming);await q.unsubscribeForScripts(await q.subscribeForScripts(['a']));
  assert.deepEqual(subscribed,[['a']],'the three-argument default still reserves a stream');
+});
+test('script subscriptions register four at a time, and a refusal or an ended signal registers none and keeps every reservation',async()=>{
+ let active=0,maximum=0,refuse='';const opened:string[]=[],removed:string[]=[],base=new RestIndexerProvider('https://ark.example');
+ base.getVtxos=async()=>({vtxos:[]});
+ base.subscribeForScripts=async scripts=>{
+  active++;maximum=Math.max(maximum,active);await new Promise(r=>setTimeout(r,1));active--;
+  if(scripts[0]===refuse)throw new Error('the indexer refused this script');
+  opened.push('remote-'+scripts[0]);return 'remote-'+scripts[0];
+ };
+ base.unsubscribeForScripts=async id=>{removed.push(id);};
+ const p=new IsolatedIndexerProvider('https://ark.example',undefined,base,20_000,12),scripts=Array.from({length:12},(_,i)=>'s'+i);
+ refuse='s7';
+ await assert.rejects(p.subscribeForScripts(scripts),/refused this script/);
+ assert.equal(maximum,4,'four registrations run side by side');
+ assert.deepEqual([...removed].sort(),[...opened].sort(),'a refusal leaves no server subscription behind');
+ refuse='';opened.length=0;removed.length=0;
+ const id=await p.subscribeForScripts(scripts);
+ assert.equal(opened.length,12,'every reservation the refused round took is free again, so the whole budget is available');
+ await p.unsubscribeForScripts(id);
+ assert.deepEqual([...removed].sort(),[...opened].sort());
+ const abort=new AbortController(),stopAt='s3';
+ opened.length=0;removed.length=0;
+ base.subscribeForScripts=async scripts=>{if(scripts[0]===stopAt)abort.abort();await new Promise(r=>setTimeout(r,1));opened.push('remote-'+scripts[0]);return 'remote-'+scripts[0];};
+ await assert.rejects(p.subscribeForScripts(scripts,undefined,abort.signal),{name:'AbortError'});
+ assert.deepEqual([...removed].sort(),[...opened].sort(),'a signal that ends mid-round leaves no server subscription behind either');
+ opened.length=0;removed.length=0;
+ const again=await p.subscribeForScripts(scripts);
+ assert.equal(opened.length,12,'and every reservation it took is free again');
+ await p.unsubscribeForScripts(again);
 });
 const streamFixture=(coins:Map<string,VirtualCoin[]>,read?:(script:string)=>void)=>{
  const opens=new Map<string,number>(),open=new Map<string,AsyncQueue<SubscriptionResponse>>(),base=new RestIndexerProvider('https://ark.example');
@@ -374,6 +405,68 @@ test("the SDK's own poll loop schedules every round on a freshly drawn interval"
  await flush();stop();
  const delays=armed.map(timer=>timer.ms);
  assert.equal(delays.length,7);assert.ok(delays.every(ms=>ms>=60_000&&ms<=75_000)&&new Set(delays).size>1,delays.join());
+});
+const boardingWallet=(own:()=>string[],handed:string[]=[]):OwnBoardingWallet=>{
+ const after=(value:bigint)=>({csvTimelock:{value,type:'seconds'}}) as never;
+ return {ownBoardingAddresses:async()=>ownBoardingOf({network:'mutinynet' as never,offchainTapscript:{options:after(2048n)}},
+  [...own(),...handed].map(address=>({pkScript:new TextEncoder().encode(address),options:after(604672n),onchainAddress:()=>address})),[],
+  handed.map(address=>({script:{onchainAddress:()=>address}})))};
+};
+const addressReads=(t:{mock:{method:typeof import('node:test').mock.method}})=>{
+ const asked:string[]=[];
+ t.mock.method(EsploraProvider.prototype,'getCoins',(async(address:string)=>{asked.push('coins '+address);return [];}) as never);
+ t.mock.method(EsploraProvider.prototype,'getTransactions',(async(address:string)=>{asked.push('txs '+address);return [];}) as never);
+ return asked;
+};
+test('a private transport answers a wallet\'s own plain boarding addresses on the device and asks the explorer for every other address',async t=>{
+ const asked=addressReads(t),off=answerOwnBoarding(boardingWallet(()=>['own'],['handed']));
+ try{
+  const p=new IsolatedOnchainProvider('https://chain.example/api');
+  assert.deepEqual(await p.getCoins('own'),[]);assert.deepEqual(await p.getTransactions('own'),[]);
+  assert.deepEqual(asked,[],'nothing left the device for an address no build has shown');
+  await p.getCoins('handed');await p.getTransactions('other');
+  assert.deepEqual(asked,['coins handed','txs other'],'the address a person is handed, and any other, still reach the explorer');
+ }finally{off();}
+});
+test('an address the wallet derives later is answered on the device from the read after it appears, and a closed wallet hides nothing',async t=>{
+ const asked=addressReads(t);let band=['own'];
+ const off=answerOwnBoarding(boardingWallet(()=>band));
+ try{
+  const p=new IsolatedOnchainProvider('https://chain.example/api');
+  await p.getCoins('later');assert.deepEqual(asked,['coins later']);
+  band=['own','later'];
+  await p.getCoins('later');assert.deepEqual(asked,['coins later']);
+  off();
+  await p.getCoins('later');assert.deepEqual(asked,['coins later','coins later']);
+ }finally{off();}
+});
+test('a boarding set this device cannot read leaves every address to the explorer',async t=>{
+ const asked=addressReads(t);
+ const off=answerOwnBoarding({ownBoardingAddresses:async()=>{throw new Error('the contract store is closed');}});
+ try{await new IsolatedOnchainProvider('https://chain.example/api').getCoins('own');assert.deepEqual(asked,['coins own']);}finally{off();}
+});
+test('a private transport watches no own plain boarding address and keeps watching the one a person is handed',async()=>{
+ const original=EsploraProvider.prototype.watchAddresses,calls:string[][]=[];
+ EsploraProvider.prototype.watchAddresses=async addresses=>{calls.push(addresses);return ()=>{};};
+ const off=answerOwnBoarding(boardingWallet(()=>['own','second'],['handed']));
+ try{
+  await new IsolatedOnchainProvider('https://chain.example/api').watchAddresses(['own','handed','second','other'],()=>{});
+  assert.deepEqual(calls,[['handed'],['other']]);
+ }finally{off();EsploraProvider.prototype.watchAddresses=original;}
+});
+test('a watch the SDK began before its wallet registered is retired the moment that wallet claims the address',async()=>{
+ const original=EsploraProvider.prototype.watchAddresses,calls:string[][]=[],closed:string[]=[];
+ EsploraProvider.prototype.watchAddresses=async addresses=>{calls.push(addresses);return ()=>{closed.push(...addresses);};};
+ let off=()=>{};
+ try{
+  const stop=await new IsolatedOnchainProvider('https://chain.example/api').watchAddresses(['companion','other'],()=>{});
+  assert.deepEqual(calls,[['companion'],['other']],'nothing names the address yet, so the explorer is asked');
+  off=answerOwnBoarding(boardingWallet(()=>['companion']));
+  await settle();
+  assert.deepEqual(closed,['companion'],'and the poll on it ends as soon as the wallet that owns it is there');
+  stop();
+  assert.deepEqual(closed,['companion','other'],'the caller\'s own stop still releases the rest, each once');
+ }finally{off();EsploraProvider.prototype.watchAddresses=original;}
 });
 test('native onchain watches split addresses and release every watch',async()=>{
  const original=EsploraProvider.prototype.watchAddresses,calls:string[][]=[],closed:string[]=[];

@@ -22,6 +22,7 @@ import {epochTransferBody,type EpochSpendBody} from '../src/shielded/epoch-pool.
 import type {SubmitMember} from '../src/shielded/submit.ts';
 import {HELD_NOTES,UNCHECKED_NOTES,poolApiOf,rejected,type ArkCoin,type PoolApi,type RollupPoolStatus} from '../src/shielded/pool.ts';
 import {POOL_FLOOR_LINE} from '../src/shielded/rails.ts';
+import {recentPoolStatus} from '../src/shielded/pool.ts';
 import {epochLeafPool,epochPool,fromBody,posted,type PoolSpend} from './fixtures/epoch-pool.ts';
 import {errorText,failedSend,historyDirection,outcomeUnknown,pageActivityHistory,pageActivityNotice,pageQuotes,pageSheet} from '../app/src/shielded-page.ts';
 import {createLnurlClient} from '@arkade-os/lnurl-client';
@@ -31,7 +32,7 @@ import {PAUSED_ERROR,payTarget} from '../app/src/rollup-client.ts';
 import {sendTarget} from '../app/src/wallet-assets.ts';
 import type {SyncProgressObserver} from '../src/shielded/sync-progress.ts';
 import {NATIVE_GRACE_MS,REFUSED_CODES,TRACKED_MS} from '../src/native/mutations.ts';
-import {markPrivateFetch,markSealedFetch} from '../src/shielded/network-privacy.ts';
+import {markPrivateFetch,markPrivatePoolApi,markPrivatePoolPage,markSealedFetch} from '../src/shielded/network-privacy.ts';
 import {batchWitnessOutput} from './fixtures/batch-witness.ts';
 
 const poseidon=await buildPoseidon(),hash=(v:bigint[])=>BigInt(poseidon.F.toObject(poseidon(v)));
@@ -103,8 +104,8 @@ test('private startup reuses its supplied status once, but later account reloads
  const {fetcher,paths}=poolFetcher(0),progress:Parameters<SyncProgressObserver>[0][]=[];
  const wallet=await open({fetcher,networkPrivacy:true,onSyncProgress:p=>{progress.push(p);}});
  try{
-  assert.equal(paths.filter(path=>path==='/status').length,0);
-  assert.ok(paths.some(path=>path.startsWith('/batches?from=0&')));
+  assert.ok(paths[0]?.startsWith('/batches?from=0&'),'the supplied status served the account load');
+  assert.equal(paths.filter(path=>path==='/status').length,1,'the first auto-shield reads one, to see whether the pool moved');
   assert.ok(progress.some(p=>p.stage==='verified'));
   paths.length=0;
   await (wallet as unknown as {load():Promise<void>}).load();
@@ -112,11 +113,11 @@ test('private startup reuses its supplied status once, but later account reloads
  }finally{await wallet.dispose();}
 });
 
-test('private startup resumes a compatible saved snapshot without another status circuit',async()=>{
+test('private startup resumes a compatible saved snapshot, and only its first auto-shield reads a status',async()=>{
  const repository=new InMemoryShieldedNoteRepository(),first=await open({repository,networkPrivacy:true});
  try{await first.save();}finally{await first.dispose();}
  const {fetcher,paths}=poolFetcher(0),second=await open({repository,networkPrivacy:true,fetcher});
- try{assert.equal(second.resumed,true);assert.equal(paths.filter(path=>path==='/status').length,0);}
+ try{assert.equal(second.resumed,true);assert.deepEqual(paths,['/batches?from=0&limit=50','/status'],'the resume itself reads no status');}
  finally{await second.dispose();}
 });
 
@@ -132,8 +133,64 @@ for(const mode of ['browser','native','sealed'])test(`a fresh ${mode} pool statu
   assert.equal(second.resumed,true);
   assert.deepEqual(served.paths,['/status']);
   gate.resolve();await second.started;
-  assert.deepEqual(served.paths,['/status','/batches?from=0&limit=50']);
+  // A private wallet's first auto-shield asks whether the pool moved; unchanged, it reads no page at all.
+  assert.deepEqual(served.paths,mode==='browser'?['/status','/batches?from=0&limit=50']:['/status','/status']);
  }finally{gate.resolve();await second.dispose();}
+});
+
+test('a pool status counts its minute from the answer, not from the request',async t=>{
+ let clock=1_000_000;t.mock.method(Date,'now',()=>clock);
+ const fetcher=(async()=>{clock+=20_000;return new Response(JSON.stringify(status(0)),{status:200,headers:{'content-type':'application/json'}});}) as unknown as typeof fetch;
+ const answered=await poolApiOf('',fetcher)<RollupPoolStatus>('/status');
+ clock+=50_000;
+ assert.equal(recentPoolStatus(answered,'',false),true,'a status 20 s on the wire is still recent 50 s after it arrived');
+ clock+=11_000;
+ assert.equal(recentPoolStatus(answered,'',false),false,'and is old a minute after that answer');
+});
+
+test('a status answered 50 s ago still opens a saved wallet without a page, and its first auto-shield applies the batch the pool has added since',async t=>{
+ const fake=epochPool(hash,4),{keys,self}=shieldedKeysOf(hash,'11'.repeat(32)),repository=new InMemoryShieldedNoteRepository();
+ const saved=EpochAccount.owning(hash,keys,{epochLen:4});
+ fake.land('spend',[await fake.deposit(self,500n)]);
+ await epochCatchUp(saved,fake.api);
+ await repository.saveAccount(TOKEN,{v:2,token:TOKEN,account:saved.snapshot(),sent:{},listings:[],links:[]});
+ const asked:string[]=[],api=(async(path:string)=>{asked.push(path);const result=await fake.api<RollupPoolStatus>(path);return path==='/status'?{...result,pool:{...result.pool,token:TOKEN,script:POOL_SCRIPT,address:POOL_ADDRESS}}:result;}) as PoolApi;
+ const fetcher=markPrivateFetch(fetcherOf(api));
+ const status=await poolApiOf('',fetcher)<RollupPoolStatus>('/status');
+ const gate=deferred<void>();
+ t.mock.method(Wallet.prototype,'notifyIncomingFunds',async()=>{await gate.promise;return ()=>{};});
+ const real=Date.now();t.mock.method(Date,'now',()=>real+50_000);
+ fake.land();asked.length=0;
+ const wallet=await opening({repository,fetcher,status,networkPrivacy:true});
+ try{
+  assert.deepEqual([wallet.resumed,asked],[true,[]],'the 50 s old status resumed the saved account with no read of its own');
+  gate.resolve();await wallet.started;
+  assert.equal(wallet.batchCount(),fake.state.batchCount,'and the first auto-shield applied the batch the pool added in those 50 s');
+ }finally{gate.resolve();await wallet.dispose();}
+});
+
+for(const mode of ['native','sealed','browser'] as const)test(`a resumed ${mode} wallet asks whether the pool moved before it chooses a note`,async t=>{
+ const fake=epochPool(hash,4),{keys,self}=shieldedKeysOf(hash,'11'.repeat(32)),repository=new InMemoryShieldedNoteRepository();
+ const saved=EpochAccount.owning(hash,keys,{epochLen:4});
+ fake.land('spend',[await fake.deposit(self,500n)]);
+ await epochCatchUp(saved,fake.api);
+ await repository.saveAccount(TOKEN,{v:2,token:TOKEN,account:saved.snapshot(),sent:{},listings:[],links:[]});
+ const asked:string[]=[],api=(async(path:string)=>{asked.push(path);const result=await fake.api<RollupPoolStatus>(path);return path==='/status'?{...result,pool:{...result.pool,token:TOKEN,script:POOL_SCRIPT,address:POOL_ADDRESS}}:result;}) as PoolApi;
+ const plain=fetcherOf(api),fetcher=mode==='browser'?plain:mode==='native'?markPrivateFetch(plain):markSealedFetch(markPrivateFetch(plain));
+ const status=await poolApiOf('',fetcher)<RollupPoolStatus>('/status');
+ const gate=deferred<void>();
+ t.mock.method(Wallet.prototype,'notifyIncomingFunds',async()=>{await gate.promise;return ()=>{};});
+ const real=Date.now();t.mock.method(Date,'now',()=>real+50_000);
+ // An earlier session's spend lands in this batch: the saved snapshot is a note behind whatever the pool has recorded since.
+ fake.land();asked.length=0;
+ const wallet=await opening({repository,fetcher,status,networkPrivacy:mode!=='browser'});
+ try{
+  assert.deepEqual([wallet.resumed,asked],[true,[]],'the open itself still reads nothing');
+  const handle=await wallet.pay(wallet.shieldedAddress(),200n);
+  await handle.settled().catch(()=>{});
+  assert.equal(asked[0],mode==='browser'?'/batches?from=1&limit=50':'/status','the payment read the pool before it chose a note');
+  assert.equal(wallet.batchCount(),fake.state.batchCount,'and chose against what the pool had recorded');
+ }finally{gate.resolve();await wallet.dispose();}
 });
 
 test('a disposed wallet does not publish delayed sync progress',async()=>{
@@ -2021,11 +2078,37 @@ test('notes held after a landed spend whose sync failed are freed by the next sy
  }finally{await wallet.dispose();}
 });
 
+test('a second private payment started the moment the first says Sent takes another note, never the one that spend took',async()=>{
+ const wallet=await open({networkPrivacy:true}),status=deferred<void>();let blocked=false;
+ try{
+  const pool=await fundPrivate(wallet,[{amount:500n},{amount:600n}]);
+  wallet.api=markPrivatePoolPage(markPrivatePoolApi((async(path:string,body?:EpochSpendBody)=>{
+   if(path==='/spends'){pool.land('spend',[fromBody(body!)]);return {};}
+   if(path.startsWith('/spends/'))return {status:'included',batch:pool.records.length-1,txid:pool.records.at(-1)!.txid};
+   if(path==='/status'&&blocked)await status.promise;
+   return pool.api(path);
+  }) as PoolApi),50) as never;
+  blocked=true;
+  const first=await wallet.pay(recipient.address,500n);
+  assert.deepEqual(await first.settled(),{railId:'shielded',txid:pool.records.at(-1)!.txid,unsynced:true},'the pool\'s verdict ends the payment, with the catch-up still owed');
+  await flush();
+  const taken=[...wallet.inFlight];
+  assert.equal(taken.length,1,'the landed spend keeps its note while its catch-up waits on a status');
+  assert.equal(wallet.account.owns(taken[0]!),true,'the account has not applied that batch, so only the hold keeps the note out of reach');
+  const second=await wallet.pay(recipient.address,500n);
+  for(let i=0;i<200&&wallet.inFlight.size<2;i++)await setImmediate();
+  assert.deepEqual([wallet.inFlight.size,wallet.inFlight.has(taken[0]!)],[2,true],'the second payment took the other note, and the first one is still held');
+  assert.throws(()=>wallet.assertPrivatePayment(500n),{message:HELD_NOTES},'and a third is refused in the wallet\'s own words');
+  blocked=false;status.resolve();
+  await second.settled();
+ }finally{status.resolve();await wallet.dispose();}
+});
+
 test('a note one sync freed and a new payment reserved stays reserved when an overlapping sync ends',async()=>{
  const wallet=await open(),pages:{resolve:(v:unknown)=>void}[]=[];
  try{
   const pool=await fundPrivate(wallet,[{amount:500n}]),[note]=wallet.account.notes();
-  wallet.notes.inFlight.add(note!.nullifier);(wallet as any).heldUntilSync=new Set([note!.nullifier]);
+  wallet.notes.inFlight.add(note!.nullifier);(wallet as any).heldUntilSync=new Map([[note!.nullifier,1]]);
   wallet.api=(async(path:string)=>path.startsWith('/batches')?new Promise(resolve=>pages.push({resolve:()=>resolve(pool.api(path))})):pool.api(path)) as never;
   const first=wallet.sync(),second=wallet.sync();
   for(let i=0;i<50&&!pages.length;i++)await setImmediate();pages.shift()!.resolve(undefined);await first;
