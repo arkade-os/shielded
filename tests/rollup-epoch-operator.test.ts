@@ -25,6 +25,7 @@ import {headCommitment} from '../src/rollup/epoch-snapshot.ts';
 import {readEpochBatchTx} from '../src/rollup/external.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
 import {rollupSpecOf} from '../src/rollup/service.ts';
+import {EngineStore} from '../src/storage.ts';
 import type {StockNativeReceipt,StockWireRequest} from '../src/stock/transport.ts';
 import {epochHarness,rejection} from './fixtures/epoch.ts';
 import {executeVmBinary,offlineNativeFixture} from './fixtures/native.ts';
@@ -440,6 +441,21 @@ test('the first batch after a reopening still pads the root its payment names',a
  const named=recordAt(w,1).slots.filter(s=>s.rCur!.root===String(first.root));
  assert.ok(named.length>1,`${named.length} slot(s) name the root the payment names`);
  again.close();
+});
+
+test('a batch the journal stores only at the second try is one landing, so padding goes on naming the newest root',async t=>{
+ const w=await world(64),op=await w.open(t,{makePad:w.padMaker().make}),{save}=EngineStore.prototype;let saves=0;
+ // A batch is stored as sent, as accepted and as landed; the third write fails once.
+ t.mock.method(EngineStore.prototype,'save',function(this:EngineStore,value:unknown){if(++saves===3)throw new Error('disk full');save.call(this,value);});
+ await op.submit(fastSpend(op.state));
+ assert.match(await blocked(op),/disk full/);
+ assert.equal(await landsAs(op),0);
+ for(let n=0;n<BATCH_SLOTS;n++)await op.submit(fastSpend(op.state));
+ assert.equal(await landsAs(op),1);
+ const newest=String(op.state.latestRoot());
+ await op.submit(fastSpend(op.state));
+ assert.equal(await landsAs(op),2);
+ assert.deepEqual([...new Set(recordAt(w,2).slots.map(s=>s.rCur!.root))],[newest],'no payment has named an older one');
 });
 
 test('a batch keeps no padding across a landing, and builds its own instead',async t=>{
@@ -1026,7 +1042,7 @@ test('a follow of another transaction leaves a kept plan alone, and the tick dro
  const {w,op}=await abandonedLate(t),a=await w.open(t,{directory:mkdtempSync(join(tmpdir(),'rollup-epoch-other-'))});
  await land(a,'spend',[fastSpend(a.state)]);
  assert.deepEqual(await op.follow({...landedTx(w,1),at:1}),{batch:0,txid:landedTx(w,1).tx.id});
- assert.deepEqual([chainOnly(recordAt(w,0)),kept(w),op.undecided().size],[true,1,0],'its head is spent, so it can no longer land');
+ assert.deepEqual([chainOnly(recordAt(w,0)),kept(w),op.undecided()?.size],[true,1,0],'its head is spent, so it can no longer land');
  assert.deepEqual([await op.tick(),kept(w)],[undefined,0]);
 });
 
@@ -1090,6 +1106,19 @@ test('a kept plan that failed to read once is read again, so a later follow stil
  assert.deepEqual([body(recordAt(w,0)),warn.mock.calls.length],[body(expected),1]);
 });
 
+test('while a kept plan cannot be read, what may still land is unknown, until the head it could spend is gone',async t=>{
+ const {w,op,mine}=await abandonedLate(t),path=join(w.dir,'abandoned',`${landedTx(w,0).tx.id}.json`),text=readFileSync(path,'utf8'),plan=JSON.parse(text);
+ t.mock.method(console,'warn',()=>{});
+ for(const broken of ['{"version":1,"req',JSON.stringify({...plan,record:{}}),JSON.stringify({...plan,record:{slots:[null]}})]){
+  writeFileSync(path,broken);assert.equal(op.undecided(),undefined,broken.slice(0,20));
+ }
+ writeFileSync(path,text);assert.ok(op.undecided()!.has(String(mine.publics[0])),'readable again');
+ writeFileSync(path,'');
+ const other=await w.open(t,{directory:mkdtempSync(join(tmpdir(),'rollup-epoch-other-'))});
+ await land(other,'spend',[fastSpend(other.state)]);await op.follow({...landedTx(w,1),at:1});
+ assert.deepEqual([op.undecided(),kept(w)],[new Set(),1],'the file stays for a person to read, and no longer matters');
+});
+
 test('a batch the network keeps refusing is abandoned: its deposit is dropped, the rest is rebuilt and lands, and the kept plan goes once the head moves',async t=>{
  let clock=1_000_000,submits=0,flaky=1;
  const w=await world(64),drops:[string[],string][]=[];
@@ -1144,7 +1173,7 @@ test('an abandoned batch that lands late is adopted after a restart, head and re
  let op=await w.open(t,{transport,now:()=>clock});
  const mine=await queue(op);
  assert.match(await blocked(op),/proxy timeout/);
- const may=()=>op.undecided().has(String(mine.publics[0]));assert.ok(may(),'its plan has no outcome yet');
+ const may=()=>op.undecided()?.has(String(mine.publics[0]));assert.ok(may(),'its plan has no outcome yet');
  for(const reason of [/already knows/,/abandoned/]){clock+=ROLLUP_RESEND_GRACE_MS;assert.match(await blocked(op),reason);}
  op.close();op=await w.open(t,{transport,now:()=>clock});
  assert.deepEqual([await op.tick(),kept(w),may()],[undefined,1,true],'a kept plan the network does not show stays kept, and may still land');

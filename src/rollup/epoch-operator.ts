@@ -87,7 +87,7 @@ export const ROLLUP_GROUP_WAIT_MS=120_000;
 export const ROLLUP_ROOT_AGES=50;
 /** A padding proof is repeated this many times in all before the batch is undone. */
 export const ROLLUP_PAD_TRIES=3;
-/** After this long a batch starts no further padding proof: its turn ends, what is proved serves the next one, and a renewal, a listing or a follow gets its place. */
+/** After this long a batch starts no further padding proof, so its turn lasts at most this and one proof's own limit: what is proved serves the next one, and a renewal, a listing or a follow gets its place. */
 export const ROLLUP_PAD_LIMIT_MS=15*60_000;
 
 /** A spend with `origin` set is a recovery of a note from that archived epoch. */
@@ -147,8 +147,14 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  // The window leaves the accepted batches wrote, newest last. In memory only, so after a restart only the newest is known.
  const roots:EpochAnchorRef[]=[];
  // A landing moves the root a fresh padding slot would name, so an operator that can build its own keeps none across it.
- const remember=()=>{accepted=acceptedOf(state);roots.push({epoch:state.epoch,root:state.latestRoot()});if(roots.length>2**WINDOW_DEPTH)roots.shift();
-  if(o.makePad)for(const kind of KINDS)padding[kind]=[];};
+ const remember=()=>{
+  accepted=acceptedOf(state);
+  // A batch the journal could not store at first is applied, and so remembered, a second time.
+  const last=roots.at(-1),newest={epoch:state.epoch,root:state.latestRoot()};
+  if(!last||!sameRef(last,newest))roots.push(newest);
+  if(roots.length>2**WINDOW_DEPTH)roots.shift();
+  if(o.makePad)for(const kind of KINDS)padding[kind]=[];
+ };
  const sameRef=(a:EpochAnchorRef,b:EpochAnchorRef)=>a.epoch===b.epoch&&a.root===b.root;
  const ageOf=(ref:EpochAnchorRef)=>{const i=roots.findIndex(r=>sameRef(r,ref));return i<0?roots.length-1:roots.length-1-i;};
  // The epoch an about-to-run batch opens in, and whether a root is still a window leaf of it: what apply() will accept.
@@ -506,11 +512,17 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   }
  };
 
- // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read; it is read again each tick, as the error may pass.
- const warned=new Set<string>();
+ // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read; it is read again each tick, as the error may pass. Each is warned about once, and `unread` holds the head that was current then.
+ const unread=new Map<string,string>();
  const readKept=(name:string)=>{
-  try{const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;return {plan,head:headOf(plan)};}
-  catch(error){if(!warned.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);warned.add(name);return undefined;}
+  try{
+   const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;
+   if(!plan.record.slots.every(s=>typeof s.publics[0]==='string'))throw new Error('its record names no statements');
+   return {plan,head:headOf(plan)};
+  }catch(error){
+   if(!unread.has(name)){console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);unread.set(name,journal.status().archive.head.txid);}
+   return undefined;
+  }
  };
  const keptNames=()=>readdirSync(kept).filter(name=>/^[0-9a-f]{64}\.json$/.test(name));
  /** With `txid`, false says this call could not read that plan. */
@@ -534,10 +546,17 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   addPadding:(spends:RollupEpochSpend[])=>{for(const s of spends){const kind=kindOf(s);if(kind==='recover'||!s.slot.rCur)throw new Error('Padding is a spend or join slot that names its window leaf.');padding[kind].push(s);}},
   pending:()=>queued(pending).length,
   pendingIds:()=>[...queued(pending),...inflight].map(s=>s.id),
-  /** The statements a batch already sent may still land: the plan without a known outcome, and any abandoned one that spends the current head. Both are on disk, so a restart still knows them. */
-  undecided:()=>{
-   const {head}=journal.status().archive,abandoned=keptNames().map(readKept).filter(read=>read?.head.txid===head.txid&&read.head.vout===head.vout).map(read=>read!.plan);
-   return new Set([journal.pendingPlan(),...abandoned].flatMap(plan=>plan?.record.slots.map(s=>s.publics[0]!)??[]));
+  /** The statements a batch already sent may still land: the plan without a known outcome, and any abandoned one that spends the current head. Both are on disk, so a restart still knows them. Undefined while a kept plan that may be one of them cannot be read; a file found unreadable under an earlier head is none. */
+  undecided:():Set<string>|undefined=>{
+   const {head}=journal.status().archive,plans=[journal.pendingPlan()];
+   try{
+    for(const name of keptNames()){
+     const read=readKept(name);
+     if(!read&&unread.get(name)===head.txid)return undefined;
+     if(read?.head.txid===head.txid&&read.head.vout===head.vout)plans.push(read.plan);
+    }
+   }catch{return undefined;}
+   return new Set(plans.flatMap(plan=>plan?.record.slots.map(s=>s.publics[0]!)??[]));
   },
   /** How many proved spares are waiting: 0 unless a batch was undone, since a batch builds the padding it needs. */
   padding:(kind?:EpochBatchKind)=>kind?padding[kind].length:queued(padding).length,

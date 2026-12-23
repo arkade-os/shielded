@@ -249,10 +249,14 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   }
   return undefined;
  };
- /** A pending spend whose note is spent: included on the batch that carried its own slot; dropped where no batch did, as another spend of that note is then what landed; and, where its slot cannot be proven either way, the bare included of old. */
- const settleLanded=(id:string,t:{statement?:string;from?:number})=>{
-  const carried=t.statement&&t.from!==undefined?carriedBy(t.statement,t.from):'unproven';
-  settle(id,carried==='unproven'?{status:'included'}:carried?{status:'included',...carried}:{status:'dropped',reason:'Another spend of this note landed first, so this one can never land.'});
+ /** Settles a pending spend that no queue holds, and tells whether it did. Its own slot in an accepted batch, of whichever epoch, makes it included; a spent note without one means another spend of it landed, or reads as the bare included of old where the slot cannot be proven either way; and where no batch already `sent` can land it, it is dropped for `reason`. It waits while one may, or while a file that would tell cannot be read. */
+ const conclude=(id:string,t:{nullifier:string;statement?:string;from?:number},reason='',sent:()=>Set<string>|undefined=()=>undefined):boolean=>{
+  let carried:ReturnType<typeof carriedBy>;
+  try{carried=t.statement&&t.from!==undefined?carriedBy(t.statement,t.from):'unproven';}catch{return false;}
+  if(carried&&carried!=='unproven')settle(id,{status:'included',...carried});
+  else if(landed(live!.operator.state,BigInt(t.nullifier)))settle(id,carried?{status:'included'}:{status:'dropped',reason:'Another spend of this note landed first, so this one can never land.'});
+  else{const may=sent();if(!may||may.has(t.statement??''))return false;settle(id,{status:'dropped',reason});}
+  return true;
  };
  /** A deposit coin as the indexer knows it: value, script and asset holdings come from there, never from the client. */
  const resolveCoin=async(c:CoinRef):Promise<RollupCoin&{assetAmount?:bigint;assetId?:string}>=>{
@@ -263,7 +267,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   if(assets.length>1)throw new Error('A deposit coin may hold at most one asset.');
   return {txid:c.txid,vout:c.vout,value:Number(output.amount),sourceTx:raw.toBytes(true,true),tapTree:tree.encode(),leaf:tree.findLeaf(c.leaf),...(assets[0]?{assetAmount:BigInt(assets[0].amount),assetId:assets[0].assetId}:{})};
  };
- /** Re-admits spends that were waiting when the service stopped, oldest first so groups keep the order their id commits to. One that waited over an hour goes back only if a batch already sent may still land it, and is dropped otherwise: its wallet may have paid another way by now. */
+ /** Re-admits spends that were waiting when the service stopped, oldest first so groups keep the order their id commits to. One that waited over an hour is not queued again, as its wallet may have paid another way by now: it waits for the batch already sent that carries it, or is dropped. */
  async function restore(operator:RollupEpochOperator){
   const undecided=operator.undecided();
   for(const record of store.load()){
@@ -279,10 +283,10 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    // A landing whose correction to included could not be written is read back from the batches, as included() does.
    if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){const carried=carriedBy(entry.statement,entry.from);if(carried&&carried!=='unproven'){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
    if(record.status!=='pending'||!record.spend)continue;
-   if(landed(operator.state,BigInt(record.nullifier))){settleLanded(record.id,entry);continue;}
-   if(old&&!undecided.has(statement!)){settle(record.id,{status:'dropped',reason:'It waited over an hour and then the pool restarted; build it again.'});continue;}
+   if(old){conclude(record.id,entry,'It waited over an hour and then the pool restarted; build it again.',()=>undecided);continue;}
+   if(conclude(record.id,entry))continue;
    try{const {spend}=record,coin=spend.coin?await resolveCoin(spend.coin):undefined;await operator.submit({...decodeEpochSpend(spend as EncodedEpochSpend),...(coin?{coin}:{})});}
-   catch(error){if(!stopped)settle(record.id,{status:'dropped',reason:'It could not be re-admitted after the pool restarted: '+(error as Error).message});}
+   catch(error){if(!stopped)conclude(record.id,entry,'It could not be re-admitted after the pool restarted: '+(error as Error).message,()=>undecided);}
    }catch(error){tracked.delete(record.id);entered.delete(record.id);if(old)removeRecord(record.id);else warn(record.id,'restore',`warning: the record of spend ${record.id} could not be restored (${(error as Error).message}); it is skipped and left on disk.`);}
   }
  }
@@ -395,7 +399,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    for(let i=0;i<BATCH_SLOTS;i++)pads.push(await epochPaddingTransfer(hash,{rPrev:state.nextAnchorRoot(),rCur:{epoch:state.epoch,root:state.latestRoot()},self,width:1}));
    await client.warm?.(pads[0]!.witness.input);
    await batch.warm?.(epochBatchInput(state.apply('spend',pads.map(p=>p.slot)).witness));
-  }catch(error){log('warm-up: '+(error as Error).message);}
+  }catch(error){if(!stopped)log('warm-up: '+(error as Error).message);}
  }
 
  function run(){
@@ -405,12 +409,11 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   follow=work=>exclusive(work,true);
   const note=(message:string)=>{if(message!==lastError)log(message);lastError=message;};
   const sweep=()=>{
-   const waiting=new Set(operator.pendingIds());
+   const waiting=new Set(operator.pendingIds());let sent:{set?:Set<string>}|undefined;
+   // Read from disk, so once a sweep at most, and only when a spend waits outside the queue.
+   const undecided=()=>(sent??={set:operator.undecided()}).set;
    for(const [id,t] of tracked){
-    if(t.status==='pending'&&!waiting.has(id)&&!sessions.has(id)){
-     if(landed(operator.state,BigInt(t.nullifier)))settleLanded(id,t);
-     else settle(id,{status:'dropped',reason:'The operator dropped this spend before it reached a batch; build it again.'});
-    }
+    if(t.status==='pending'&&!waiting.has(id)&&!sessions.has(id)&&!conclude(id,t,'The operator dropped this spend before it reached a batch; build it again.',undecided))continue;
     const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };

@@ -197,6 +197,15 @@ test('a warm-up that fails is reported once and the pool still lands its first b
  assert.equal(net.logs.filter(line=>line.startsWith('warm-up: ')).length,1);
 });
 
+test('a warm-up that fails after the pool closed is not reported',async()=>{
+ const net=offline(),fails:((error:Error)=>void)[]=[];
+ const prover=(a:{zkey:string})=>({...net.providers.prover(a),warm:()=>new Promise<void>((_,reject)=>{fails.push(reject);})});
+ const service=await ready(net,scratch('rollup-epoch-warm-closed-'),keySet('epoch'),'64',{providers:{...net.providers,prover}});
+ await until('a warm-up runs',()=>fails.length>0,net);
+ service.close();for(const fail of fails)fail(new Error('the program was ended'));await new Promise(resolve=>setTimeout(resolve,200));
+ assert.deepEqual(net.logs.filter(line=>line.startsWith('warm-up: ')),[]);
+});
+
 test('the stall across a rotation is measured and the pool resumes',async t=>{
  const {net,service}=await bakedPool({epochLen:64,batches:63,record:epochRecord(64)}),pool=()=>service.status().pool!;
  const spend=()=>{const p=pool(),view={epoch:p.epoch,latestRoot:()=>BigInt(p.root),nextAnchorRoot:()=>BigInt(rotatesAt(p.batches,64)?p.root:p.prevNoteRoot!)};return epochSpend(deposit(view as unknown as EpochState,0n));};
@@ -502,10 +511,70 @@ test('an old spend outlives a restart while the batch that carries it is unresol
  writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path,'utf8')),at:Date.now()-2*3600_000}));
  const held=net.hold(),again=await reopen(net,directory);
  await until('the batch is sent again',()=>held.reached,net);
- assert.deepEqual(again.spend(spend.id),{status:'pending'},'its batch can still land');
+ assert.deepEqual([again.spend(spend.id),again.status().pool!.pending],[{status:'pending'},0],'its batch can still land, and it is not queued for another');
  held.release();await until('it lands',()=>again.spend(spend.id)?.status==='included',net);
  const result=again.spend(spend.id);again.close();
  assert.deepEqual((await reopen(net,directory)).spend(spend.id),result,'admitted two hours ago, settled just now');
+});
+
+/** Another operator's batch takes the head of the pool in `directory`, which is closed or has yet to notice. */
+async function rivalBatch(t:TestContext,net:ReturnType<typeof offline>,directory:string){
+ const saved=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8')),leaves=await loadRollupEpochLeaves(DEFAULT_VM_BINARY,join(directory,'spec.json')),stub={prove:async()=>proof};
+ const rival=await openRollupEpochOperator({directory:scratch('rollup-epoch-rival-'),epochLen:64,genesis:saved.archive,leaves,token,serverKey:hex.decode(serverKey),emulatorKey:hex.decode(emulatorKey),exitDelay,checkpoint,hash,
+  pin:rollupEpochPin({leaves,manifest:readFileSync(join(directory,'keys','manifest.json')),checkpoint:checkpoint.script,genesisTxid:saved.txid,serverKey,emulatorKey}),
+  clientKey:{spend:{},join:{},recover:{}},prover:{spend:stub,join:stub,recover:stub},transport:net.transport,signDeposits:async()=>undefined,verify:async()=>true,batchWaitMs:0});
+ t.after(()=>rival.close());
+ await rival.submit(epochSpend(deposit(rival.state,0n)));
+ rival.addPadding(Array.from({length:BATCH_SLOTS-1},()=>({...epochSpend(deposit(rival.state,0n)) as object,receivedAt:Infinity}) as never));
+ assert.ok('txid' in (await rival.tick())!);return net.landed.at(-1)!.id;
+}
+test('an old spend whose batch loses the head after a restart is dropped, and never batched again',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-old-lost-'),service=await ready(net,directory,keySet('epoch'),'64'),{submit}=net.transport,lost=async()=>{throw new Error('proxy timeout');};
+ t.after(()=>{net.transport.submit=submit;});
+ net.transport.submit=lost;
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored,path=join(directory,'spends',`${spend.id}.json`);
+ await service.submit(spend as never);await until('its batch waits for an answer',()=>net.logs.some(line=>line.includes('proxy timeout')),net);
+ service.close();writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path,'utf8')),at:Date.now()-2*3600_000}));
+ net.transport.submit=submit;const winner=await rivalBatch(t,net,directory);net.transport.submit=lost;
+ const again=await reopen(net,directory);assert.deepEqual(again.spend(spend.id),{status:'pending'});
+ assert.deepEqual(await again.external(winner),{batch:0,txid:winner});
+ await until('it is settled',()=>again.spend(spend.id)?.status!=='pending',net);
+ assert.deepEqual([again.spend(spend.id)?.status,again.status().pool!.pending,again.status().pool!.batches],['dropped',0,1]);
+});
+
+test('a deposit whose coin cannot be looked up at a restart waits for the batch that carries it, and reads included once that lands',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-coin-lookup-'),service=await ready(net,directory,keySet('epoch'),'64'),{submit}=net.transport,read=net.indexer.getVirtualTxs;
+ t.after(()=>{net.transport.submit=submit;net.indexer.getVirtualTxs=read;});
+ const sats=1000,ref={...net.fund(userTree.pkScript,sats),tapTree:hex.encode(userTree.encode()),leaf:hex.encode(collab)};
+ const spend={...epochSpend(deposit(anchors(service),BigInt(sats))) as object,coin:await service.depositCoin(ref)} as never,{id}=spend as Stored;
+ net.transport.submit=async()=>{throw new Error('proxy timeout');};
+ await service.submit(spend,ref);await until('the batch asks the depositor to sign',()=>service.spend(id)?.status==='signing',net);
+ service.sign(id,await signDeposit(depositor,service.spend(id)!));
+ await until('its batch waits for an answer',()=>net.logs.some(line=>line.includes('proxy timeout')),net);
+ service.close();net.transport.submit=submit;net.indexer.getVirtualTxs=async()=>{throw new Error('the indexer does not answer');};
+ const held=net.hold(),again=await reopen(net,directory);
+ await until('the batch is sent again',()=>held.reached,net);
+ assert.deepEqual(again.spend(id),{status:'pending'});
+ held.release();await until('it lands',()=>again.spend(id)?.status==='included',net);
+});
+
+test('a spend that landed before the epoch turned reads included after a restart, though its record still says pending',async t=>{
+ const {net,directory,service:first}=await bakedPool({epochLen:64,batches:62,record:epochRecord(64)}),pool=()=>first.status().pool!;
+ const own=epochSpend(deposit(anchors(first),0n)) as Stored;
+ await first.submit(own as never);await until('it lands',()=>first.spend(own.id)?.status==='included',net);
+ for(const batches of [64,65]){for(let n=0;n<BATCH_SLOTS;n++)await first.submit(epochSpend(deposit(anchors(first),0n)));await until('a full batch lands',()=>pool().batches===batches,net);}
+ const result=first.spend(own.id)!;assert.deepEqual([pool().epoch,result.batch],[1,62]);first.close();
+ const store=openSpendStore(join(directory,'spends')),pending=(id:string,at:number,body=true)=>store.save({id,status:'pending',nullifier:String(own.slot.nullifiers[0]),statement:String(own.publics[0]),from:62,at,...(body?{spend:encodeEpochSpend({...own,id} as never)}:{})});
+ pending(own.id,Date.now());pending('old',Date.now()-2*3600_000);pending('swept',Date.now(),false);
+ // The operator reads the batches when it opens, so the fault starts with the first spend record.
+ const read=fs.readFileSync;let busy=true,opened=false;
+ t.mock.method(fs,'readFileSync',(...args:Parameters<typeof fs.readFileSync>)=>{const path=String(args[0]);opened||=path.includes('spends');if(busy&&opened&&path.endsWith(join('batches','62.json')))throw Object.assign(new Error('EMFILE: too many open files'),{code:'EMFILE'});return read(...args);});
+ syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+ const service=await reopen(net,directory),ids=[own.id,'old','swept'],statuses=()=>ids.map(id=>service.spend(id)?.status);
+ await new Promise(resolve=>setTimeout(resolve,2500));
+ assert.deepEqual(statuses(),['pending','pending','pending'],'the batch that tells cannot be read');
+ busy=false;await until('the sweep settles them',()=>!statuses().includes('pending'),net);
+ assert.deepEqual(ids.map(id=>service.spend(id)),[result,result,result]);
 });
 
 test('a restart asks what became of a spend that waited over an hour, and forgets a result only an hour after it came',async()=>{
@@ -739,6 +808,17 @@ test('an indexer landing time after first sight cannot stretch the grace: it run
 /** Runs the one tick waiting on the frozen loop's mocked clock, then lets it finish. */
 const oneTick=async(t:TestContext,wait:typeof setTimeout)=>{t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,500));};
 const keptPlan=(directory:string,txid:string)=>join(directory,'operator','abandoned',`${txid}.json`);
+
+test('an old spend waits for a kept plan that cannot be read at first, and lands with it',async t=>{
+ const {net,id,nullifier,publish,answering,copy}=await abandonedThatLanded(),receipt=await publish(),directory=copy('rollup-epoch-unread-plan-'),path=keptPlan(directory,receipt.txid),text=readFileSync(path,'utf8');
+ const plan=JSON.parse(text) as {record:RollupEpochRecord},statement=plan.record.slots.find(s=>s.nullifiers.includes(nullifier))!.publics[0]!;
+ openSpendStore(join(directory,'spends')).save({id,status:'pending',nullifier,statement,from:0,at:Date.now()-2*3600_000});
+ t.mock.method(console,'warn',()=>{});writeFileSync(path,JSON.stringify({...plan,record:{}}));
+ const service=await reopen(net,directory);await new Promise(resolve=>setTimeout(resolve,2500));
+ assert.deepEqual(service.spend(id),{status:'pending'},'two sweeps on, it is not taken for gone');
+ answering(true);t.after(()=>answering(false));writeFileSync(path,text);
+ await until('the kept plan is adopted',()=>service.spend(id)?.status==='included',net);service.close();
+});
 
 test('a spend that rode the pool\'s own batch, given up past the grace and followed with the plan\'s own slots, reads included after the follow and after the next tick',async t=>{
  const net=offline(),directory=scratch('rollup-epoch-given-up-'),service=await ready(net,directory,keySet('epoch'),'64'),{submit,lookup}=net.transport,wait=setTimeout;
