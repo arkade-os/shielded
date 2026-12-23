@@ -5,7 +5,7 @@ import {RELEASE,Wallet,noop,type GalleryState} from './parts.tsx';
 
 const state=(o:Partial<UpdateState>={}):UpdateState=>({phase:'available',release:RELEASE,received:0,total:RELEASE.androidUpdate!.bytes,networkReady:true,torReady:true,error:'',...o});
 const dialog=(o:Partial<UpdateState>={})=><Wallet overlay={<AndroidAppUpdateDialog state={state(o)} onClose={noop} onUpdate={noop} onCancel={noop}/>}/>;
-const desktop:UpdateController={getSnapshot:()=>({...state(),info:{}}),subscribe:()=>noop,setRelease:noop,refresh:()=>Promise.resolve(),update:()=>Promise.resolve(),cancel:noop,visibilityChanged:noop,stop:noop};
+const installed={...state(),info:{}},desktop:UpdateController={getSnapshot:()=>installed,subscribe:()=>noop,setRelease:noop,refresh:()=>Promise.resolve(),update:()=>Promise.resolve(),cancel:noop,visibilityChanged:noop,stop:noop};
 
 export const UPDATES:GalleryState[]=[
  {id:'update-available',group:'updates',render:()=>dialog()},
