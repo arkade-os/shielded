@@ -6,9 +6,10 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {Icon,WalletBalanceNotice,maskAmount} from '../app/src/components.tsx';
 import {WalletBackupCard,WalletSecurityMenu,clearNeedsBackup} from '../app/src/WalletSecurityMenu.tsx';
 import WalletSettings from '../app/src/WalletSettings.tsx';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
-const page=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
-const css=()=>readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+const page=()=>walletSource();
+const css=()=>sheets();
 const menu=(props:Partial<Parameters<typeof WalletSecurityMenu>[0]>={})=>renderToStaticMarkup(createElement(WalletSecurityMenu,{canReveal:true,settled:true,ready:true,contacts:0,native:false,canClear:true,onOpen:()=>{},onAbout:()=>{},...props}));
 const titles=(html:string)=>[...html.matchAll(/<strong>([^<]+)/g)].map(m=>m[1]);
 
@@ -82,9 +83,11 @@ test('every way out of Settings, and every tab switch or teardown, goes through 
 
 test('the sheet reuses the transaction sheet layer and the readable sheet material',()=>{
  const style=css();
- assert.match(style,/\.stock-page \.tx-sheet-layer,\.stock-page \.stock-settings-layer\{position:fixed;inset:0/);
+ // One body, asserted for both selectors: the two sheets now own their own stylesheet, so the rule they shared is written twice.
+ const layer='{position:fixed;inset:0;box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;color:inherit;background:rgba(13,42,67,.28);animation:stock-fade .2s ease}';
+ for(const name of ['tx-sheet-layer','stock-settings-layer'])assert.ok(style.includes(`.stock-page .${name}${layer}`),name);
  assert.match(style,/\.stock-page \.stock-card\.stock-settings\{--sheet-veil:1;--sheet-blur:24px;[^}]*backdrop-filter:blur\(var\(--sheet-blur\)\)/);
- assert.match(style,/@media\(min-width:761px\)\{\.stock-page \.tx-sheet-layer\[open\],\.stock-page \.stock-settings-layer\[open\]\{align-items:center;padding:24px\}/);
+ for(const [layer,card] of [['tx-sheet-layer','tx-sheet'],['stock-settings-layer','stock-settings']])assert.ok(style.includes(`@media(min-width:761px){.stock-page .${layer}[open]{align-items:center;padding:24px}.stock-page .stock-card.${card}{border-radius:26px}}`),layer);
  assert.match(style,/prefers-reduced-transparency:reduce\)\{\r?\n [^\n]*\.stock-page \.stock-card\.stock-settings[,{]/);
 });
 
@@ -216,7 +219,7 @@ test('a row with no description centres its title on the row',()=>{
 });
 
 test('no stylesheet keeps rules for stock-advanced, which no markup uses since its blocks moved into Settings',()=>{
- for(const file of ['wallet-glass.css','stock-wallet.css'])assert.doesNotMatch(readFileSync(new URL(`../app/src/${file}`,import.meta.url),'utf8'),/stock-advanced/,file);
+ assert.doesNotMatch(css(),/stock-advanced/);
  assert.doesNotMatch(page(),/stock-advanced/);
 });
 

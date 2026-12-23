@@ -1,0 +1,10 @@
+/* What a reduced-motion or reduced-transparency preference takes away, from every surface at once. Loaded last, so it wins over all of them. */
+@media(prefers-reduced-motion:reduce){.stock-page .stock-shell>*,.stock-page .stock-balance strong,.stock-page .stock-soundbar-track span{animation:none}.stock-page .stock-card button,.stock-page .stock-dock button,.stock-page .stock-panel,.stock-page .stock-soundbar{transition:none}}
+@media(prefers-reduced-motion:reduce){.stock-page .wallet-glass-lens,.stock-page .wallet-glass-lens::before,.stock-page .stock-grabber,.wallet-pull-refresh,.wallet-pull-refresh>span,.wallet-pull-refresh svg{transition:none}.stock-page .wallet-glass-lens{will-change:auto}.stock-page.is-pull-refreshing .wallet-pull-refresh svg{animation:none}.wallet-balance-notice{animation:none}}
+@media(prefers-reduced-transparency:reduce){
+ .stock-page .stock-card,.stock-page .stock-balance,.stock-page .stock-tabs,.stock-page .stock-dock,.stock-page.has-dock .stock-panel,.stock-page.has-dock .stock-panel.has-liquid-refraction,.stock-page .stock-card.stock-settings,.stock-page .receive-portal,.stock-page .wallet-glass-lens,.stock-page .wallet-glass-lens.has-liquid-refraction,.stock-page .stock-soundbar.has-refraction,.stock-page .wallet-balance-notice{background:#faf7f0;-webkit-backdrop-filter:none;backdrop-filter:none}
+ .stock-page .wallet-glass-lens{background:#e9dfca;border-color:var(--gilt)}
+ .stock-page .stock-balance{background:#103554}
+ .stock-page .stock-balance::before,.stock-page .stock-balance::after{display:none}
+ .stock-page .wallet-glass-field{display:none}
+}

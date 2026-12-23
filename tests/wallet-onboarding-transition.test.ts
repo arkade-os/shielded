@@ -5,6 +5,7 @@ import {test} from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {WalletOnboardingProps} from '../app/src/WalletOnboarding.tsx';
+import {sheets,withTokens} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {default:WalletOnboarding}=await import('../app/src/WalletOnboarding.tsx');
@@ -46,12 +47,12 @@ test('opening a wallet keeps the onboarding scene and removes competing actions 
 });
 
 test('the mobile onboarding footer gives connection and privacy copy separate rows',()=>{
- const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.match(css,/@media\(max-width:520px\)\s*\{[\s\S]*?\.wallet-onboarding-footer\s*\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
  assert.match(css,/\.wallet-onboarding-footer \.native-tor-trigger>\[role=status\][^{]*\{[^}]*text-overflow:ellipsis/);
  const zIndex=(source:string,rule:string)=>Number(new RegExp(`${rule} ?\\{[^}]*z-index:(\\d+)`).exec(source)?.[1]);
- const tor=zIndex(readFileSync(new URL('../app/src/native-tor-health.css',import.meta.url),'utf8'),'\\.native-tor-health');
- assert.ok(zIndex(css,'\\.wallet-onboarding-privacy-menu')>tor,'the open privacy popover covers the Tor status it opens over');
+ const tor=zIndex(withTokens(sheets()),'\\.native-tor-health');
+ assert.ok(zIndex(withTokens(css),'\\.wallet-onboarding-privacy-menu')>tor,'the open privacy popover covers the Tor status it opens over');
 });
 
 test('the wallet entry reveals mounted wallet children with a pointer-inert shared shield handoff',()=>{
@@ -79,14 +80,14 @@ test('privacy describes its separate named popover without replacing the connect
 });
 
 test('the restore phrase field draws its whole focus ring inside the horizontally clipped stage',()=>{
- const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.match(css,/\.wallet-onboarding-stage \{[^}]*overflow-x:hidden/);
  assert.match(css,/\.wallet-onboarding-restore-form>textarea:focus-visible \{outline-offset:-2px\}/);
 });
 
 test('with passkeys, a narrow onboarding scales its shield and gaps by height, and fades a stage that still scrolls',()=>{
- const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8'),view=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
- assert.match(css,/\.wallet-onboarding \{\r?\n --onboarding-hero:clamp\(210px,34vh,290px\);/,'unchanged without passkeys');
+ const css=sheets(),view=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
+ assert.match(readFileSync(new URL('../app/src/tokens.css',import.meta.url),'utf8'),/\.wallet-onboarding\{[^}]*--onboarding-hero:clamp\(210px,34vh,290px\)/,'unchanged without passkeys');
  assert.match(css,/\.wallet-onboarding-art \{height:var\(--onboarding-hero\);/);
  assert.match(css,/@media\(max-width:799px\) \{\r?\n \.wallet-onboarding:has\(\.wallet-onboarding-passkey\) \{--onboarding-hero:clamp\(96px,calc\(100vh - 742px\),290px\)\}/,'a vh value first: an unsupported dvh inside a custom property would leave the shield height auto');
  assert.match(css,/@supports \(height:100dvh\) \{\r?\n @media\(max-width:799px\) \{\r?\n {2}\.wallet-onboarding:has\(\.wallet-onboarding-passkey\) \{--onboarding-hero:clamp\(96px,calc\(100dvh - 742px\),290px\)\}/);
@@ -96,7 +97,7 @@ test('with passkeys, a narrow onboarding scales its shield and gaps by height, a
 });
 
 test('a disabled brass primary is a legible ghost of the primary, not a faded fill',()=>{
- const css=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.match(css,/\.wallet-onboarding \.wallet-onboarding-primary:disabled \{opacity:1;background:rgba\(210,174,117,\.14\);border-color:rgba\(210,174,117,\.22\);color:rgba\(222,192,141,\.62\);box-shadow:none\}/);
  const shared=css.indexOf('.wallet-onboarding button:disabled {'),ghost=css.indexOf('.wallet-onboarding .wallet-onboarding-primary:disabled {');
  assert.ok(shared>=0&&ghost>shared,'it overrides the shared .48 fade, which keeps the not-allowed cursor');

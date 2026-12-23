@@ -3,6 +3,7 @@ import {bootInOrder,bootPrivate,closedMessage,codeLoaded,type FlagStorage} from 
 import {routePath,routeScreen} from '../../src/routes.ts';
 declare const __NATIVE_BUILD__:boolean;
 // The landing's own stylesheets, in the order the app reaches them: imported here, they stay in the head instead of arriving with the app chunk.
+import './tokens.css';
 import './guilloche.css';
 import './native-downloads.css';
 import './shielded-home.css';
@@ -10,12 +11,20 @@ import './native-tor-health.css';
 import './wallet-onboarding.css';
 import './fonts.css';
 import '@fontsource/ibm-plex-mono/latin-400.css';
-import '@fontsource/ibm-plex-mono/latin-500.css';
 import '@fontsource/space-mono/latin-400.css';
-import '@fontsource/space-mono/latin-700.css';
-import './style.css';
-import './stock-wallet.css';
-import './wallet-glass.css';
+import './base.css';
+import './wallet-primitives.css';
+import './wallet-shell.css';
+import './wallet-home.css';
+import './wallet-activity.css';
+import './wallet-notices.css';
+import './wallet-send.css';
+import './wallet-receive-glass.css';
+import './wallet-settings.css';
+import './wallet-tx.css';
+import './wallet-progress.css';
+import './wallet-sheets.css';
+import './wallet-reduced.css';
 import './app-updates.css';
 
 const root=document.getElementById('root');

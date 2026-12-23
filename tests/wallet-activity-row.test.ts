@@ -4,10 +4,11 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {maskAmount} from '../app/src/components.tsx';
+import {walletSource} from './fixtures/styles.ts';
 
 // The row is an inline closure in RollupWallet, so its JSX is lifted verbatim into a module and rendered with an ordinary private receive.
 const rowOf=async(metadata?:object)=>{
- const page=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),start=page.indexOf('return <li key={item.id}>')+7,li=page.slice(start,page.indexOf('</li>;',start)+5);
+ const page=walletSource(),start=page.indexOf('return <li key={item.id}>')+7,li=page.slice(start,page.indexOf('</li>;',start)+5);
  const dir=new URL('../node_modules/.cache/wallet-activity-row/',import.meta.url),file=new URL(`row-${createHash('sha256').update(li).digest('hex').slice(0,12)}.tsx`,dir);
  mkdirSync(dir,{recursive:true});writeFileSync(file,`import React from 'react';export default (s:any)=>{const {item,kind,SWATCH,label,name,status,direction,maskAmount,amount,balanceHidden,when,whereOf,received,tx,txLink,feePaid,satsText,Copyable,sats,wallet,LightningRecoveryQuote,busy,restoring,revealFor,open}=s;return ${li};};`);
  const row=(await import(file.href)).default as (scope:object)=>Parameters<typeof renderToStaticMarkup>[0];

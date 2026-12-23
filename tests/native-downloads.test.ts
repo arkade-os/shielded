@@ -8,6 +8,7 @@ import decodeQR from 'qr/decode.js';
 import {nativeDownloadUrl,parseNativeRelease,WINDOWS_UPDATE_FORMAT,type NativePlatform,type NativeReleasePackage} from '../src/native-release.ts';
 import type {NativeDownloadsState} from '../app/src/NativeDownloads.tsx';
 import {androidUpdateFixture,nativeReleaseFixture} from './fixtures/native-release.ts';
+import {sheets} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:/\/app\/src\/AppUpdates\.(?:tsx|js)(?:\?|$)/.test(url)?{format:'module',source:"export const AppUpdateNotice=()=> 'Update available';",shortCircuit:true}:next(url,context)});
 const {NativeDownloadsContent,NativeDownloadQr,detectNativeDownloadPlatform,nativeDownloadPlatforms,loadNativeDownloads,createNativeDownloadsLoader}=await import('../app/src/NativeDownloads.tsx');
@@ -129,7 +130,7 @@ test('headings on / and /download descend one level at a time, the platform guid
  assert.deepEqual([...new Set(levels(downloads))],[1,2,3]);assert.match(downloads,/<h2 id="nd-windows-x86_64">/);
  assert.deepEqual([...new Set(levels(section))],[2,3,4]);assert.match(section,/<h3 id="nd-windows-x86_64">/);
  for(const [page,list] of [['/download',levels(downloads)],['the downloads section',levels(section)],['/',levels(landing)],['/download page',levels(renderToStaticMarkup(createElement(ShieldedHome,{downloadOnly:true})))]] as const)assert.deepEqual(gaps(list),[],page);
- const css=readFileSync('app/src/native-downloads.css','utf8');
+ const css=sheets();
  assert.doesNotMatch(css,/\.nd-platform-heading h3\b|\.nd-checks h4\b/,'styled by both levels, so the two pages look alike');
 });
 
@@ -150,8 +151,8 @@ test('the dedicated downloads page starts with downloads instead of the large he
 });
 
 test('focus rings on the paper pages are --or-ink, at 3:1 or more on paper and card, and gold only on the dark plate',()=>{
- const home=readFileSync('app/src/shielded-home.css','utf8'),downloads=readFileSync('app/src/native-downloads.css','utf8');
- const token=(name:string)=>new RegExp(`\\.shielded-home\\{[^}]*--${name}:(#[0-9a-f]{6})`).exec(home)?.[1]??'',plate=(name:string)=>new RegExp(`\\.sh-plate\\{[^}]*--${name}:(#[0-9a-f]{6})`).exec(home)?.[1]??'';
+ const home=readFileSync('app/src/shielded-home.css','utf8'),downloads=readFileSync('app/src/native-downloads.css','utf8'),tokens=readFileSync('app/src/tokens.css','utf8');
+ const token=(name:string)=>new RegExp(`\\.shielded-home\\{[^}]*--${name}:(#[0-9a-f]{6})`).exec(tokens)?.[1]??'',plate=(name:string)=>new RegExp(`\\.sh-plate\\{[^}]*--${name}:(#[0-9a-f]{6})`).exec(tokens)?.[1]??'';
  const lum=(hex:string)=>{const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*r!+.7152*g!+.0722*b!;};
  const ratio=(a:string,b:string)=>{const [x,y]=[lum(a),lum(b)].sort((p,q)=>q-p);return (x!+.05)/(y!+.05);};
  assert.equal(token('or-ink'),'#795712');

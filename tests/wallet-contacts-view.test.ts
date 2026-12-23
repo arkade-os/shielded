@@ -6,6 +6,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {shortValue} from '../app/src/rollup-client.ts';
 import {CONTACT_PRIVACY,RECENTS_LINE} from '../app/src/wallet-contacts.ts';
 import {ContactPicker,ContactsCard,SaveContactOffer} from '../app/src/WalletContacts.tsx';
+import {sheets} from './fixtures/styles.ts';
 
 const SH='shrol21fwljy697marav7lxj5uspcpncmusg35wxjzf4l3s2fzs5cy0yqzyg8a6jqchj66k4jvtdvg0dez79z4memfsu4m36d8e9nxcpgsuc6clprr5h';
 const ARK='tark1qqcpq7yq3e8hhsx6ml3fud93m7827qggaurtzu3zwsr4a0qs0gf85wps4nhxlv3uxq3ez3gszlwfe62xcpa4tfv0rehdws8ww0g8utrwk48tu0';
@@ -53,7 +54,7 @@ test('the picker fills To on each change, so arrow keys walk it, and resets when
 });
 
 test('the picker takes its own row under To, so it never narrows the field',()=>{
- const css=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.ok(css.includes('.stock-to.has-contacts select{grid-column:1/-1}'));
  assert.doesNotMatch(css,/\.stock-to\.has-contacts\{/,'no fourth column beside To');
 });

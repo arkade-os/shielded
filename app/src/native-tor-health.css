@@ -10,7 +10,7 @@
 .native-tor-health[data-health=direct] .native-tor-dot{background:#b36c30;box-shadow:0 0 0 3px #b36c301a}
 .native-tor-health[data-health=paused] .native-tor-dot{background:#7d8790;box-shadow:none}
 .native-tor-percent{font-variant-numeric:tabular-nums;opacity:.75}
-.native-tor-panel{position:fixed;z-index:130;box-sizing:border-box;max-width:calc(100vw - 32px);min-width:0;overflow:auto;overscroll-behavior:contain;padding:19px 20px;border:1px solid #d6dce1;border-radius:15px;background:#fcfbf7;box-shadow:0 12px 36px #0c21352b;white-space:normal;color:#244258;font-size:13px}
+.native-tor-panel{position:fixed;z-index:var(--z-tor-panel);box-sizing:border-box;max-width:calc(100vw - 32px);min-width:0;overflow:auto;overscroll-behavior:contain;padding:19px 20px;border:1px solid #d6dce1;border-radius:15px;background:#fcfbf7;box-shadow:0 12px 36px #0c21352b;white-space:normal;color:#244258;font-size:13px}
 .native-tor-panel>strong{display:block;font-family:'Manrope',sans-serif;font-size:15px;font-weight:650}
 .native-tor-panel>p{margin:9px 0 0;line-height:1.6}
 .native-tor-panel>progress{width:100%;height:5px;margin-top:14px;accent-color:#b8862b}
@@ -18,8 +18,6 @@
 .native-tor-panel .native-tor-privacy{padding-top:12px;margin-top:14px;border-top:1px solid #dce2e5;font-size:11px;color:#6b7d88}
 .native-tor-panel .native-tor-problem{font-size:12px;color:#a15a25;overflow-wrap:anywhere}
 .native-tor-panel[hidden]{display:none}
-.stock-page.has-sheet .stock-backdrop{z-index:45}
-.stock-page.has-dock.has-sheet .stock-panel{z-index:50}
 .native-tor-switch{display:flex;align-items:center;justify-content:space-between;gap:18px;width:100%;min-height:44px;margin-top:14px;padding:8px 12px;border:1px solid #b8862b55;border-radius:12px;background:#b8862b0b;color:inherit;font:550 12px 'DM Sans',sans-serif;cursor:pointer}
 .native-tor-switch:focus-visible{outline:2px solid #b8862b;outline-offset:3px}
 .native-tor-switch:disabled{opacity:.48;cursor:not-allowed}
@@ -51,5 +49,4 @@
 @media(max-width:359px){.native-tor-health[data-tone=dark]{font-size:10px}.native-tor-trigger{gap:6px}}
 @media(prefers-reduced-transparency:reduce){.native-wallet-controls .native-tor-trigger,.native-wallet-controls .native-wallet-lock{background:#fffdf8;-webkit-backdrop-filter:none;backdrop-filter:none}}
 @media(prefers-reduced-motion:reduce){.native-tor-trigger>svg,.native-tor-switch-track::after{transition:none}}
-@keyframes native-tor-pulse{50%{opacity:.35;transform:scale(.72)}}
 @media(prefers-reduced-motion:reduce){.native-tor-health[data-health=connecting] .native-tor-dot{animation:none}}

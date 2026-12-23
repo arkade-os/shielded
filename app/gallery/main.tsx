@@ -1,6 +1,7 @@
-// app/src/main.tsx's stylesheets in its order, which is what the app's head carries; none of its boot, so no transport and no requests.
+// app/src/main.tsx's stylesheets in its order, which is what the app's head carries; none of its boot, so no transport, and a screen's own request is answered below.
 import React from 'react';
 import {createRoot} from 'react-dom/client';
+import '../src/tokens.css';
 import '../src/guilloche.css';
 import '../src/native-downloads.css';
 import '../src/shielded-home.css';
@@ -8,12 +9,20 @@ import '../src/native-tor-health.css';
 import '../src/wallet-onboarding.css';
 import '../src/fonts.css';
 import '@fontsource/ibm-plex-mono/latin-400.css';
-import '@fontsource/ibm-plex-mono/latin-500.css';
 import '@fontsource/space-mono/latin-400.css';
-import '@fontsource/space-mono/latin-700.css';
-import '../src/style.css';
-import '../src/stock-wallet.css';
-import '../src/wallet-glass.css';
+import '../src/base.css';
+import '../src/wallet-primitives.css';
+import '../src/wallet-shell.css';
+import '../src/wallet-home.css';
+import '../src/wallet-activity.css';
+import '../src/wallet-notices.css';
+import '../src/wallet-send.css';
+import '../src/wallet-receive-glass.css';
+import '../src/wallet-settings.css';
+import '../src/wallet-tx.css';
+import '../src/wallet-progress.css';
+import '../src/wallet-sheets.css';
+import '../src/wallet-reduced.css';
 import '../src/app-updates.css';
 import {STATES,type GalleryState} from './states.tsx';
 
@@ -34,6 +43,13 @@ async function play(state:GalleryState,root:HTMLElement){
  for(const step of state.play??[]){await new Promise(requestAnimationFrame);await step(root);}
  await new Promise(requestAnimationFrame);
 }
+
+// A public page asks a server for the pool and for the releases; here the pool answers the same thing every time and everything else is refused, so a state draws one screen and no request leaves the page.
+const ANSWERS:Record<string,unknown>={'/api/rollup/status':{phase:'ready'}};
+globalThis.fetch=async input=>{
+ const url=typeof input==='string'?input:input instanceof URL?input.href:input.url,body=ANSWERS[new URL(url,location.origin).pathname];
+ return body===undefined?new Response(null,{status:404}):new Response(JSON.stringify(body),{headers:{'content-type':'application/json'}});
+};
 
 addEventListener('hashchange',()=>location.reload());
 const id=decodeURIComponent(location.hash.slice(1)),state=STATES.find(candidate=>candidate.id===id),node=document.getElementById('root')!;
