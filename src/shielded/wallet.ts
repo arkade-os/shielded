@@ -31,6 +31,7 @@ import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './
 import {PRIVATE_SUBMIT_JITTER_MS,cacheVtxoSync,isPrivatePoolApi,isSealedFetch,markPrivatePoolApi,markPrivatePoolPage,privateInterval,privatePoolPage} from './network-privacy.ts';
 import type {SyncProgressObserver} from './sync-progress.ts';
 import {NATIVE_GRACE_MS,REFUSED_BODY,REFUSED_CODES,TRACKED_MS} from '../native/mutations.ts';
+import {answerOwnBoarding,ownBoardingOf} from '../native/providers.ts';
 export type {ShieldedSyncProgress,SyncProgressObserver} from './sync-progress.ts';
 
 export interface ShieldedPoolConfig {origin:string;status:RollupPoolStatus}
@@ -192,9 +193,9 @@ export class ShieldedWallet extends Wallet {
  account!:EpochAccount;
  self!:RollupRecipient;
  // Unchecked notes may anchor on a stale or drifted root, so nothing is built from them until tick() checks the wallet.
- /** Notes of a landed spend whose sync failed: the next sync that succeeds frees them, as hold() would have. */
- private heldUntilSync?:Set<bigint>;
- readonly notes=new NoteReservation(async()=>{if(this.offline)throw new Error(this.repositoryError??'The pool has not checked this wallet yet.');await this.restoreLightningSpends();});
+ /** Notes of a landed spend the account has not applied yet, each against the ordinal at which its hold was left: the next sync that succeeds frees them, as hold() would have. */
+ private heldUntilSync?:Map<bigint,number>;
+ readonly notes=new NoteReservation(async()=>{if(this.offline)throw new Error(this.repositoryError??'The pool has not checked this wallet yet.');await this.checkHere();await this.restoreLightningSpends();});
  repository?:ShieldedNoteRepository;
  /** Set by the page once the wallet exists (the client needs it); adds the Lightning rails, and is disposed first. */
  swaps?:PrivateLightningService;
@@ -235,6 +236,13 @@ export class ShieldedWallet extends Wallet {
  private nativeOperations=0;
  private statusAt=Date.now();
  private statusReadAt=0;
+ /** Orders holds against the status reads that may free them, with no clock: both draw from it, so "the hold was left before that read began" is exact. */
+ private ordinal=0;
+ /** The ordinal at which the read behind the current `pool.status` began. */
+ private statusBegan=0;
+ /** False while the account rests only on a status an earlier session read: such a snapshot can be a batch behind a spend that session made, so no note is chosen until this session has read the pool. */
+ private checked=true;
+ private checking?:Promise<unknown>;
  private networkPrivacy=false;
  private sealedTransport=false;
  private batchSwaps?:boolean;
@@ -256,6 +264,7 @@ export class ShieldedWallet extends Wallet {
   const maxDepositFee=config.maxDepositFee===undefined?undefined:validSchedule(config.maxDepositFee,'maxDepositFee');
   const wallet=await super.create(config) as ShieldedWallet;
   try{
+   wallet.unwatch.push(answerOwnBoarding(wallet));
    // The manager starts up against the indexer while load() reads the pool; start() awaits this same start-up.
    void wallet.getContractManager().catch(()=>{});
    config.onArkAddress?.(await wallet.getAddress());
@@ -390,8 +399,9 @@ export class ShieldedWallet extends Wallet {
  /** Only the sealed browser transport re-draws its timers; native is private too but keeps its fixed ones. */
  private pace(ms:number){return this.sealedTransport?privateInterval(ms):ms;}
  async start():Promise<void>{
-  // A confirmed account is already at the pool's count; autoShield's sync below runs once the watches are up, so nothing lands unseen.
+  // A confirmed account is at the count of whichever status confirmed it, which may be one an earlier session read; autoShield's sync below runs once the watches are up, so nothing lands unseen.
   if(!epochConfirmed(this.account))await this.sync();
+  else this.checked=false;
   if(this.stopped)return;
   // Armed before the watch setup, so the tick runs even when that setup fails or stalls on a POST with no deadline.
   this.timer=setTimeout(()=>void this.tick().catch(()=>{}),this.pace(WATCHDOG_MS));
@@ -408,7 +418,7 @@ export class ShieldedWallet extends Wallet {
   this.unwatch.push(manager.onContractEvent(event=>{
    // A watch-only event carries no contract, which is the point: the pool script is not ours. Any movement on it
    // means the head moved, and `connection_reset` means an event may have been missed.
-   if(event.type==='vtxo_received'||event.type==='vtxo_spent'||event.type==='connection_reset')void catchUpAfterEvent(()=>this.sync(),()=>this.stopped,EVENT_RETRY_MS.map(ms=>this.pace(ms))).catch(()=>{});
+   if(event.type==='vtxo_received'||event.type==='vtxo_spent'||event.type==='connection_reset')void catchUpAfterEvent(()=>this.syncIfMoved(false),()=>this.stopped,EVENT_RETRY_MS.map(ms=>this.pace(ms))).catch(()=>{});
   }));
   const off=await this.notifyIncomingFunds(()=>{this.changed();void this.autoShield().catch(()=>{});});
   // dispose() has already drained `unwatch`, so a watch that arrives after it is stopped here rather than kept.
@@ -442,11 +452,12 @@ export class ShieldedWallet extends Wallet {
  private refreshPoolStatus():Promise<boolean>{
   if(this.stopped)return Promise.resolve(false);
   if(this.statusRead)return this.statusRead;
+  const began=++this.ordinal;
   const run:Promise<boolean>=(async()=>{
    const status=await this.api<RollupPoolStatus>('/status');
    if(this.stopped)return false;
    const recovered=!!this.operatorDown,was=this.depositFeePaused;
-   this.pool={...this.pool,status};this.statusAt=this.statusReadAt=Date.now();this.headExpiry=undefined;this.statusRevision++;
+   this.pool={...this.pool,status};this.statusAt=this.statusReadAt=Date.now();this.statusBegan=began;this.headExpiry=undefined;this.statusRevision++;
    this.rememberHeadExpiry();
    const now=this.depositFeePaused;
    return recovered||was?.fixedSats!==now?.fixedSats||was?.bps!==now?.bps;
@@ -467,7 +478,7 @@ export class ShieldedWallet extends Wallet {
   let atHead=false;
   // Only a tick has just read the status; finish(), renew() and catchUpAfterEvent sync without one, so the skip is not in sync().
   // Every private transport, sealed or native: the counts and the status read behind the skip are the same either way.
-  try{await this.refreshPoolStatus();if(this.stopped)return;if(this.offline){await this.load();this.assertOpen();}if(!this.networkPrivacy||this.pool.status.pool?.batches!==this.account.batchCount)await this.sync();if(this.stopped)return;atHead=!this.offline;}
+  try{await this.refreshPoolStatus();if(this.stopped)return;if(this.offline){await this.load();this.assertOpen();}if(!this.networkPrivacy||this.pool.status.pool?.batches!==this.account.batchCount)await this.sync();else{this.checked=true;if(this.heldUntilSync?.size){const due=this.takeHeld();await this.syncHeld(due,()=>this.freedAtHead(due));}}if(this.stopped)return;atHead=!this.offline;}
   // Once per outage: null on an unavailable head stops the retry, and it stalls the two below by one RTT only on that tick.
   catch{if(!this.stopped&&this.operatorDown&&this.headExpiry===undefined){
    const revision=this.statusRevision,expiry=await this.fetchHeadExpiry().catch(()=>undefined)??null;
@@ -501,23 +512,51 @@ export class ShieldedWallet extends Wallet {
  }
  /** Not announced: its notes show in flight, and a recovery shows as the one recovering line. */
  private upkeep(nullifiers:bigint[],built:EpochBuiltSpend){const run=this.submit([{built}],()=>{},MERGE_WAIT_MS);this.hold(nullifiers,{settled:()=>run});this.changed();return run;}
+ /** Only a sync begun after a hold was left can have seen its spend land; each held note is this one sync's, so an overlapping one cannot free a note reserved again since. */
+ private takeHeld(){const due=new Map(this.heldUntilSync??[]);this.heldUntilSync?.clear();return due;}
+ private putBackHeld(due:ReadonlyMap<bigint,number>){const held=this.heldUntilSync??=new Map<bigint,number>();for(const [nullifier,at] of due)held.set(nullifier,Math.max(at,held.get(nullifier)??0));}
+ /** The one read every note choice waits for after an open that trusted an earlier session's status; it is the first auto-shield's read in all but a stalled start-up, and it fails the choice rather than offering a note the pool may already have spent. */
+ private async checkHere(){
+  if(this.checked)return;
+  this.checking??=this.syncIfMoved(false).finally(()=>{this.checking=undefined;});
+  await this.checking;
+ }
  /** Offline, only tick()'s checked load() moves the account, so a first-run open never replays from batch 0. */
  async sync():Promise<number>{
   if(this.offline)return 0;
-  // Only a sync begun after a hold was left can have seen its spend land; each held note is this one sync's, so an overlapping one cannot free a note reserved again since.
-  const due=[...this.heldUntilSync??[]];this.heldUntilSync?.clear();
-  const applied=await epochCatchUp(this.account,this.api,(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),()=>this.save(),()=>this.openLinkNullifiers(),this.onSyncProgress).catch((error:unknown)=>{for(const n of due)this.heldUntilSync!.add(n);throw error;});
-  if(due.length)this.notes.release(due);
-  if(applied||due.length)this.changed();
+  return this.syncHeld(this.takeHeld());
+ }
+ /** `settled`, run inside the sync queue, may name the held notes to free in place of the history read; whatever it does not name stays held. */
+ private async syncHeld(due:Map<bigint,number>,settled?:()=>ReadonlyMap<bigint,number>|undefined):Promise<number>{
+  let free:ReadonlyMap<bigint,number>=due;
+  const applied=await epochCatchUp(this.account,this.api,(cursor,batch,account)=>this.watchLinks(cursor-1,batch,account),()=>this.save(),()=>this.openLinkNullifiers(),this.onSyncProgress,
+   ()=>{const named=settled?.();if(!named)return true;free=named;return false;}).catch((error:unknown)=>{this.putBackHeld(due);throw error;});
+  this.checked=true;
+  if(free!==due)this.putBackHeld(new Map([...due].filter(([nullifier])=>!free.has(nullifier))));
+  if(free.size)this.notes.release([...free.keys()]);
+  if(applied||free.size)this.changed();
   return applied;
  }
- /** A pull's sync: in private mode the status read decides first, as in tick(), so an unchanged head skips the epoch re-read. */
- async syncIfMoved():Promise<number>{
-  if(this.networkPrivacy&&!this.offline){
-   await this.refreshPoolStatus();this.changed();
-   if(this.pool.status.pool?.batches===this.account.batchCount)return 0;
-  }
-  return this.sync();
+ /**
+  * A pull's sync, and every private catch-up: the batch count decides, read after this call began and compared inside the sync queue, so an unchanged head skips the epoch re-read.
+  * `pulled`: somebody is looking, so the status it read is drawn even when nothing moved. Any other catch-up says nothing then: each change notice makes the page read coins, balance and activity again.
+  */
+ async syncIfMoved(pulled=true):Promise<number>{
+  if(!this.networkPrivacy||this.offline)return this.sync();
+  const due=this.takeHeld();
+  try{
+   // A read already running may have begun before whatever asked for this one, so it cannot answer it.
+   await this.statusRead?.catch(()=>{});this.assertOpen();
+   const news=await this.refreshPoolStatus();this.assertOpen();if(pulled||news)this.changed();
+  }catch(error){this.putBackHeld(due);throw error;}
+  return this.syncHeld(due,()=>this.freedAtHead(due));
+ }
+ /** The held notes the answered status read can free: at the pool's own count the account has applied every batch the pool held when that read began, so a hold left before it has seen its spend; a later one has not. */
+ private freedAtHead(due:ReadonlyMap<bigint,number>){
+  if(this.pool.status.pool?.batches!==this.account.batchCount)return undefined;
+  const freed=new Map([...due].filter(([,at])=>at<this.statusBegan));
+  // A landed spend's own notes are gone from the account, so while one of these is still there the count cannot be answering for its batch: read instead of trusting it.
+  return [...freed.keys()].some(nullifier=>this.account.owns(nullifier))?undefined:freed;
  }
  private openLinkNullifiers(){return [...this.linkRecords.values()].flatMap(link=>link.open.map(BigInt));}
  /** Finds the links a batch minted and marks those it claimed; replaying the pool rebuilds them, so a restore needs nothing else. */
@@ -548,7 +587,8 @@ export class ShieldedWallet extends Wallet {
    const field=asset?assetFieldOfId(asset):BTC_ASSET,legs=(inFlight:ReadonlySet<bigint>)=>this.account.pay(bearer,amount,this.self,inFlight,field,{join:this.prover.joinReady?.()??false});
    const {spends}=await this.notes.pick(choosing(legs,()=>this.inFlight),chosen=>chosen.spends.flatMap(s=>s.witness.slot.nullifiers));
    held.push(...spends.flatMap(s=>s.witness.slot.nullifiers));this.assertOpen();
-   return this.submit(spends.map(built=>({built})),step,undefined,async()=>(await legs(this.others(held,[field]))).spends.map(built=>({built})));
+   // The link's own token is read off the batch this mint landed in, so it is not ready to share before the account holds it.
+   return this.settledHere(await this.submit(spends.map(built=>({built})),step,undefined,async()=>(await legs(this.others(held,[field]))).spends.map(built=>({built}))));
   });
   this.hold(held,handle);
   return this.announce(handle);
@@ -571,7 +611,8 @@ export class ShieldedWallet extends Wallet {
     return spends.map(built=>({built}));
    };
    const members=await claim();
-   try{return await this.submit(members,step,undefined,claim);}
+   // The claimed notes are this wallet's only once the account holds the batch, and no hold speaks for them.
+   try{return await this.settledHere(await this.submit(members,step,undefined,claim));}
    // A racing claim of the same notes carries the same group id, so the pool may refuse it as a full group instead.
    catch(error){throw rejected(error,'double-spend')||rejected(error,'group-invalid')?new Error('Someone claimed this link first, or an earlier claim of it is still pending.'):error;}
   });
@@ -588,6 +629,10 @@ export class ShieldedWallet extends Wallet {
   return coinExpiry(coins,now,coin=>this.isPoolPayout(coin)||this.reserved(coin,pending));
  }
  isPoolPayout(coin:{txid:string}){return this.account.txids.has(coin.txid);}
+ async ownBoardingAddresses(){
+  const scripts=await this.getBoardingTapscripts();
+  return ownBoardingOf(this,scripts,await this.delegatedExecutorContracts('boarding'));
+ }
  async restoreLightningSpends(store?:LightningSpendStore):Promise<void>{
   if(store){if(this.lightningStore&&this.lightningStore!==store)throw new Error('Lightning funding must use the wallet\'s durable journal.');this.lightningStore=store;}
   if(!this.account||!this.lightningStore)return;
@@ -687,7 +732,8 @@ export class ShieldedWallet extends Wallet {
     this.notes.release(record.nullifiers.map(BigInt));if(record.coin)this.used.delete(`${record.coin.txid}:${record.coin.vout}`);
     await this.restoreLightningSpends();this.changed();throw released(new Error(final.reason??'The pool dropped this Lightning spend.'));
    }
-   await this.finish(final);this.changed();return final.txid!;
+   // The journal is the authority on these notes, not a hold, so the account must hold the spend before the reservation can retire.
+   await this.settledHere(await this.finish(final));this.changed();return final.txid!;
   })();
   this.lightningSubmissions.set(record.id,run);
   try{return await run;}finally{if(this.lightningSubmissions.get(record.id)===run)this.lightningSubmissions.delete(record.id);}
@@ -802,17 +848,34 @@ export class ShieldedWallet extends Wallet {
    }
   }catch(error){throw new ReservationFailure(error,unresolved.size===0);}
  }
- /** One place where a dropped spend becomes an error and a landed one triggers sync. */
+ /** One place where a dropped spend becomes an error and a landed one triggers sync. A private transport reads no history here: the hold keeps its notes and the catch-up behind it frees them. */
  private async finish(final:SpendStatus){
   if(final.status==='dropped')throw new Error(final.reason??'The pool dropped this spend.');let synced=true;
-  // A sealed landedBy has just synced; an id poll (a deposit, a verdict) reads no status, so a matching count can predate the spend's batch.
-  if(!(this.sealedTransport&&this.pool.status.pool?.batches===this.account.batchCount&&(final.batch??Infinity)<this.account.batchCount))await this.sync().catch(()=>{synced=false;});
+  // The account has applied the spend's own batch, so nothing is owed: a sealed landedBy has just synced, while a matching count alone can predate that batch.
+  const applied=this.pool.status.pool?.batches===this.account.batchCount&&(final.batch??Infinity)<this.account.batchCount;
+  if(this.networkPrivacy)synced=applied;
+  else await this.sync().catch(()=>{synced=false;});
   return {...(final.txid?{txid:final.txid}:{}),...(synced?{}:{unsynced:true})};
+ }
+ /** For a flow whose next step needs the new account state: `finish` may have reported the pool's verdict without reading, so catch up, as today when that read failed. */
+ private async settledHere<T>(result:T):Promise<T>{
+  if(!(result as {unsynced?:unknown})?.unsynced)return result;
+  let synced=true;await this.sync().catch(()=>{synced=false;});
+  if(!synced)return result;
+  // The read this flow waited for has happened, so its caller is not told to catch up again.
+  const {unsynced:_caught,...rest}=result as object as {unsynced?:unknown};
+  return rest as T;
  }
  private hold(nullifiers:readonly bigint[],handle:{settled():Promise<unknown>},onFail?:()=>void){
   const release=(free=nullifiers)=>{this.notes.release(free);this.changed();};
   // A landed spend whose sync failed keeps every note the account still lists held; the next sync begun after it that succeeds frees them all, the spent ones gone from the account by then and any the spend did not use spendable again.
-  void handle.settled().then(result=>{if(!(result as {unsynced?:unknown}|undefined)?.unsynced)return release();for(const n of nullifiers)(this.heldUntilSync??=new Set()).add(n);release(nullifiers.filter(n=>!this.account.owns(n)));},error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
+  void handle.settled().then(result=>{
+   if(!(result as {unsynced?:unknown}|undefined)?.unsynced)return release();
+   for(const n of nullifiers)(this.heldUntilSync??=new Map()).set(n,++this.ordinal);
+   release(nullifiers.filter(n=>!this.account.owns(n)));
+   // The hold is left, so this catch-up is one begun after it and frees what the pool's count allows.
+   void this.syncIfMoved(false).catch(()=>{});
+  },error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
  }
  private assertOpen(){if(this.stopped)throw new Error('The wallet was closed.');}
  assertBatchSwaps(){if(this.batchSwaps===false)throw new Error('Renewal and on-chain exits need Arkade\'s live batch stream, which this private transport cannot carry.');}
@@ -891,7 +954,8 @@ export class ShieldedWallet extends Wallet {
    };
    return this.submit(await deposit(),step,undefined,deposit);
   });
-  void handle.settled().catch(error=>{
+  // No note of ours is held here, so the deposit's own catch-up is what puts it in the balance.
+  void handle.settled().then(result=>{if((result as {unsynced?:unknown})?.unsynced)void this.syncIfMoved(false).catch(()=>{});},error=>{
    if(canRelease(error)){for(const outpoint of taken)this.used.delete(outpoint);for(const txid of sentTxids)this.usedTxids.delete(txid);}
    this.retryAt=Date.now()+RETRY_MS;
   });
@@ -900,7 +964,7 @@ export class ShieldedWallet extends Wallet {
  /** `current`: tick() has just shown the account at the pool's count. Every other caller syncs first, for planFor's payout skip. */
  private async autoShield(current=false){
   if(this.stopped||this.offline||Date.now()<this.retryAt)return;
-  if(!current)await this.sync();
+  if(!current)await this.syncIfMoved(false);
   if(this.stopped||Date.now()<this.retryAt||this.depositFeePaused)return;
   await this.shield();
  }
@@ -1010,7 +1074,8 @@ export class ShieldedWallet extends Wallet {
     const key=ArkAddress.decode(payout.address),pool=ArkAddress.decode(this.ownPoolAddress);
     if(key.hrp!==pool.hrp||hex.encode(key.serverPubKey)!==hex.encode(pool.serverPubKey))throw new ReservationFailure(new Error('The exit payout key belongs to another Arkade server.'),true);
     const record:SentRecord={to:dest.to,onchainSats:dest.sats};
-    await this.withdrawal(payout.address,BigInt(amount),{record}).settled();
+    // The payout is only recognised as the pool's once the account holds this withdrawal's batch, and auto-shield reads that.
+    await this.settledHere(await this.withdrawal(payout.address,BigInt(amount),{record}).settled());
     step(1);
     let coin:NormalizedExtendedVirtualCoin|undefined;
     for(let i=0;!(coin=await payout.coin(amount));i++){
