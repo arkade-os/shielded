@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 const jobs = readdirSync(process.argv[2], { recursive: true }).filter(name => name.endsWith('results.json')).sort()
   .map(name => ({ name: name.split(/[\\/]/)[0], ...JSON.parse(readFileSync(join(process.argv[2], name), 'utf8')) }));
-const listed = Object.keys(JSON.parse(readFileSync(new URL('refs.json', import.meta.url), 'utf8')));
+const refs = JSON.parse(readFileSync(new URL('refs.json', import.meta.url), 'utf8')), listed = Object.keys(refs);
 const text = value => String(value ?? '').replace(/\s+/g, ' ').replaceAll('|', '/').trim();
 const number = value => value.toFixed(1);
 const middle = list => { const sorted = [...list].sort((a, b) => a - b), half = sorted.length >> 1; return sorted.length % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2; };
@@ -14,7 +14,8 @@ const cell = rows => {
   return `${took.length ? `${number(middle(took))} s (${number(Math.min(...took))} to ${number(Math.max(...took))}), ` : ''}${good} of ${rows.length}`;
 };
 
-console.log('# What a person waits for\n\nMedian (lowest to highest) of the times that got there, and how many of how many did.');
+console.log('# What a person waits for\n\nMedian (lowest to highest) of the times that got there, and how many of how many did.\n');
+for (const [name, commit] of Object.entries(refs)) console.log(`- ${name}: ${commit.slice(0, 7)}`);
 for (const platform of new Set(jobs.map(job => job.platform))) for (const mode of ['tor', 'direct']) {
   const here = jobs.filter(job => job.platform === platform && job.mode === mode), versions = [...new Set([...listed, ...here.map(job => job.version)])].filter(version => here.some(job => job.version === version));
   if (!here.length) continue;

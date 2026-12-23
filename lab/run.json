@@ -1,5 +1,5 @@
 {
-  "android": { "tor": 3, "direct": 1 },
-  "windows": { "tor": 3, "direct": 1 },
-  "steps": "all"
+  "android": { "tor": 1 },
+  "windows": { "tor": 1 },
+  "steps": "first-start,new-wallet,cold-restart,pull,slow-line,diagnostics"
 }

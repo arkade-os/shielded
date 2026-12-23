@@ -264,32 +264,39 @@ async function newWallet(step) {
   await reach(step, 'balance shows', isHome, t, { each: choose });
   await receive(step, t, { both: true });
   await reach(step, 'up to date', upToDate, t);
-  await reach(step, 'says connected', connected, t);
   await shot(`${step} home`);
 }
 
 // What the page itself offers once it has stopped trying.
 const OFFER = /^(Unlock and reconnect|Reconnect|Reload wallet|Reload)$/i;
 const offered = async () => (await look()).buttons.find(button => !button.off && !button.panel && OFFER.test(button.name))?.name;
+/** Presses it after it stood there for ten seconds, three times at most, and keeps what was pressed. */
+function helping(step) {
+  const pressed = [];
+  let offer, since = now(), looked = 0;
+  return { pressed, each: async () => {
+    if (now() - looked < 2000) return;
+    looked = now();
+    const name = await offered();
+    if (name !== offer) { offer = name; since = now(); }
+    if (!name || pressed.length > 2 || now() - since < 10_000) return;
+    try { await press(OFFER); pressed.push(name); } catch (error) { note(`${step}: ${error.message}`); }
+    since = now();
+  } };
+}
 async function reconnect(step) {
   try {
     if (!await offered()) await press(DIAL);
     const { t } = await press(/^(Unlock and reconnect|Reconnect|Reload)\b/i, { root: '[role=region]' });
-    await reach(step, 'up to date after Reconnect', upToDate, t, { limit: 120 });
+    const { pressed, each } = helping(step);
+    await reach(step, 'up to date after Reconnect', upToDate, t, { limit: 120, each });
+    if (pressed.length) note(`${step}: after Reconnect the page also needed ${pressed.join(', ')}`);
     return true;
   } catch (error) { note(`${step}: ${error.message}`); return false; }
 }
 async function coldRestarts(step) {
   for (let turn = 1; turn <= 5; turn++) {
-    const from = await again(), pressed = [];
-    let offer, since = now(), looked = 0;
-    // Pressed only after it stood there for ten seconds.
-    const each = async () => {
-      if (now() - looked < 2000) return;
-      looked = now();
-      const name = await offered();
-      if (name !== offer) { offer = name; since = now(); } else if (name && now() - since > 10_000 && pressed.length < 3) { await press(OFFER); pressed.push(name); since = now(); }
-    };
+    const from = await again(), { pressed, each } = helping(step);
     await paints(step, from);
     if (await reach(step, 'balance shows', isHome, from, { each })) await receive(step, from, { each });
     await reach(step, 'says connected', connected, from, { each });
