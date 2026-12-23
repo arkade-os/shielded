@@ -4,11 +4,12 @@ import { resolve4 } from 'node:dns/promises';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
-import { pc, phone } from './devices.mjs';
+import { ASKED, pc, phone } from './devices.mjs';
 import { inPage } from './page.mjs';
 
 const [platform, mode, repeat, version, kept, out, only = 'all'] = process.argv.slice(2);
-const LIMIT = 180, SLOW_LIMIT = 300;
+// A state counts as reached when it then lasts HOLD seconds: a notice about the state of the line can follow a good moment by up to twelve.
+const LIMIT = 180, SLOW_LIMIT = 300, HOLD = 15;
 const now = () => Date.now(), sleep = ms => new Promise(done => setTimeout(done, ms)), seconds = ms => Math.round(ms / 100) / 10;
 const started = now(), rows = [], notes = [], events = [], stalls = [];
 mkdirSync(out, { recursive: true });
@@ -18,7 +19,7 @@ const device = (platform === 'android' ? phone : pc)(kept, note);
 
 // The page, over its debugging port.
 const source = `(${inPage})()`, waiting = new Map();
-let socket, calls = 0, skew = 0, doc = 0, seen = 0, first = 0, paint, trouble = '', sensitive = false, pictures = 0;
+let socket, calls = 0, skew = 0, doc = 0, seen = 0, first = 0, paint, heard = 0, trouble = '', sensitive = false, pictures = 0, helped, wrote = false;
 const page = {
   call(method, params = {}, limit = 10_000) {
     if (socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('the page is not there'));
@@ -63,9 +64,12 @@ async function pump() {
     paint = got.paint && got.paint - skew;
     for (const { n, t, ...facts } of got.events) {
       seen = n;
-      events.push({ t: t - skew, ...facts });
+      const last = events.length > first ? state() : {};
+      events.push({ t: t - skew, ...facts, since: !connected(facts) ? 0 : connected(last) ? last.since : t - skew });
       appendFileSync(join(out, 'timeline.jsonl'), `${JSON.stringify({ at: seconds(t - skew - started), ...facts })}\n`);
+      if (!wrote && UP_TO_DATE.test(facts.live)) { wrote = true; note(`the page writes "Up to date" for the first time, beside "${facts.balance}" and "${facts.activity}"`); }
     }
+    heard = asked;
   } catch (error) {
     trouble = error.message;
     if (/adb|not found|offline/.test(trouble) && !await device.there()) { note('the phone itself is gone, which is a fault of the lab and not of the app'); save('the phone ended'); process.exit(1); }
@@ -74,14 +78,21 @@ async function pump() {
 }
 const state = () => events[events.length - 1] ?? {};
 
-/** The first moment from `from` on at which the page passes `test`; undefined after `limit` seconds. */
-async function waitFor(test, from, limit = LIMIT, each) {
+/** The first moment from `from` on, and within `limit` seconds, at which the page passes `test` and then goes on passing `still` for `hold` seconds. */
+async function waitFor(test, from, limit = LIMIT, { each, hold = 0, still = test } = {}) {
+  const until = from + limit * 1000;
+  let hit;
   for (let next = first; ;) {
     await pump();
-    for (; next < events.length; next++) {
-      if ((events[next + 1]?.t ?? Infinity) > from && test(events[next])) return { ...events[next], t: Math.max(from, events[next].t) };
+    // What the page said before `from` tells nothing until it has been heard again.
+    for (; heard >= from && next < events.length; next++) {
+      const event = events[next];
+      if (hit && event.t >= hit.t + hold * 1000) return hit;
+      if (hit && !still(event)) hit = undefined;
+      if (!hit && event.t <= until && (events[next + 1]?.t ?? Infinity) > from && test(event)) hit = { ...event, t: Math.max(from, event.t) };
     }
-    if (now() > from + limit * 1000) return undefined;
+    if (hit && (!hold || heard >= hit.t + hold * 1000)) return hit;
+    if (!hit && now() > until) return undefined;
     await each?.();
     await sleep(200);
   }
@@ -103,17 +114,18 @@ async function shot(name) {
 
 function record(step, item, { from, to, limit = LIMIT, outcome, ...more }) {
   const end = to ?? now(), during = events.slice(first).filter(event => event.t >= from && event.t <= end);
-  const said = during.map(event => [seconds(event.t - from), [event.connection, event.title, event.balance, event.live, event.sheet && `in the sheet: ${event.sheet}`].filter(Boolean).join(' · ')]).filter(([, text], index, list) => text !== list[index - 1]?.[1]);
+  const said = during.map(event => [seconds(event.t - from), [event.connection, event.title, event.balance, event.live, event.sheet && `in the sheet: ${event.sheet}`, event.visible === 'hidden' && 'out of sight'].filter(Boolean).join(' · ')]).filter(([, text], index, list) => text !== list[index - 1]?.[1]);
   const stall = Math.max(0, ...stalls.filter(item => item.t >= from && item.t <= end).map(item => item.ms));
   const errors = [...new Set(during.flatMap(event => [event.connection, ...event.live.split(' | ')]).filter(text => PROBLEM.test(text)).map(text => text.slice(0, 160)))];
-  const row = { step, item, start: new Date(from).toISOString(), end: new Date(end).toISOString(), seconds: to === undefined ? null : seconds(to - from), outcome: outcome ?? (to === undefined ? `not within ${limit} s` : 'ok'), ...more, ...(errors.length && { errors }), ...(stall && { silent: seconds(stall) }), said: said.slice(-25) };
+  const row = { step, item, start: new Date(from).toISOString(), end: new Date(end).toISOString(), seconds: to === undefined ? null : seconds(to - from), outcome: outcome ?? (to === undefined ? `not within ${limit} s` : 'ok'), ...(helped && { after: helped }), ...more, ...(errors.length && { errors }), ...(stall && { silent: seconds(stall) }), said: said.slice(-25) };
   rows.push(row); save();
   console.log(`${step} | ${item} | ${row.seconds ?? '-'} | ${row.outcome}${more.words ? ` | ${more.words.slice(0, 300)}` : ''}`);
   return row;
 }
-async function reach(step, item, test, from, { limit = LIMIT, each } = {}) {
-  const hit = await waitFor(test, from, limit, each);
-  record(step, item, { from, to: hit?.t, limit, ...(!hit && { words: (await look()).text, picture: await shot(`${step} ${item}`) }) });
+/** Waits `late` seconds beyond the limit, so that what comes just after it can be told from what never comes. It counts as missed all the same. */
+async function reach(step, item, test, from, { limit = LIMIT, late = 0, ...how } = {}) {
+  const hit = await waitFor(test, from, limit + late, how), over = hit && hit.t > from + limit * 1000;
+  record(step, item, { from, to: over ? undefined : hit?.t, limit, ...(over && { outcome: `not within ${limit} s, but after ${seconds(hit.t - from)} s` }), ...((over || !hit) && { words: (await look()).text, picture: await shot(`${step} ${item}`) }) });
   return hit;
 }
 
@@ -148,10 +160,16 @@ async function press(pattern, { limit = 20, root } = {}) {
 const DIAL = /^(wallet connection|connection):/i;
 const connected = event => (mode === 'tor' ? /^Tor connected( · wallet data delayed)?$/ : /^((Tor off · )?Direct connect(ion|ed)|Tor off · wallet data delayed)$/).test(event.connection);
 const BUSY = /syncing|refreshing|reconnecting|checking|opening|connecting|closing|preparing|catching up|starting/i;
+const UP_TO_DATE = /\bup to date\b/i;
 const PROBLEM = /can.t reach|out of date|saved balance|couldn.t|unavailable|failed|timed out|too long|hit a problem|is delayed|aren.t confirmed/i;
 const atHome = event => Boolean(event.balance) && !/last known/.test(event.balance);
 const isHome = event => atHome(event) && /\d/.test(event.balance);
-const upToDate = event => isHome(event) && !PROBLEM.test(event.live) && (/up to date/i.test(event.live) || !BUSY.test(event.live) && /^No (payments|activity) yet/.test(event.activity));
+// An empty wallet has read everything when its list says so. The words "Up to date" alone are not believed.
+const upToDate = event => isHome(event) && !PROBLEM.test(event.live) && !BUSY.test(event.live) && /^No (payments|activity) yet/.test(event.activity);
+const linked = event => connected(event) && !/delayed/.test(event.connection);
+const well = event => !event.pull && upToDate(event) && linked(event);
+// While all is well the next check may be under way.
+const staysWell = event => !event.pull && upToDate(event) && (linked(event) || /^Verifying private route$/.test(event.connection));
 
 async function launch() {
   page.drop();
@@ -170,44 +188,56 @@ async function paints(step, from) {
   }
   record(step, 'the page paints', { from, to: paint && Math.max(paint, from), ...(!paint && { picture: await shot(`${step} paints`) }) });
 }
-/** Before a step that starts from a working app: give it a minute, then start it again. */
+/** Before a step that starts from a working app: a check of the connection passes, and then nothing moves for HOLD seconds. A version whose checks do not show is believed after a quiet minute. */
 async function settle(step) {
-  if (await waitFor(event => upToDate(event) && connected(event), now(), 60)) return;
-  note(`${step}: started again first, because after 60 s the app said "${[state().connection, state().live].filter(Boolean).join(' · ')}"`);
-  if (!await waitFor(event => upToDate(event) && connected(event), await again(), LIMIT)) note(`${step}: still not up to date after ${LIMIT} s`);
+  const calm = async (from, limit) => await waitFor(event => well(event) && (mode === 'direct' || event.since > from), from, limit, { hold: HOLD, still: () => false })
+    ?? (well(state()) && heard - state().t > 60_000);
+  helped = undefined;
+  await device.both();
+  if (await calm(now(), 90)) return;
+  note(`${step}: started again first, because after 90 s the app said "${[state().connection, state().activity, state().live].filter(Boolean).join(' · ')}"`);
+  helped = 'a restart by the lab';
+  if (!await calm(await again(), LIMIT)) note(`${step}: still not up to date after ${LIMIT} s`);
 }
 
-/** Pulls the page down until a refresh ends without a complaint, as a person would. A pull the page does not take is repeated and counted. */
-async function refresh(step, item, from, { limit = LIMIT, fromRelease = false } = {}) {
-  let pulls = 0, taken = 0, done;
-  for (const until = from + limit * 1000; now() < until && !done;) {
-    if (!await waitFor(isHome, now(), (until - now()) / 1000)) break;
-    await device.ready(page);
-    const spot = await page.run('window.__lab.spot()').catch(() => undefined), mark = now(), dragged = state().dragged;
-    if (!spot) {
-      if (await find(/^Close$/i, SHEET)) { note(`${step}: a sheet was open and is closed first`); await press(/^Close$/i, { root: SHEET }).catch(() => {}); }
-      await sleep(1000);
-      continue;
-    }
-    // With a mouse a pull selects the words under it, and the next one would drag them. One click takes the selection away. Step 4 shows what happens without it.
-    if (platform === 'windows' && !fromRelease) await device.tap(page, spot);
-    await device.pull(page, spot);
-    pulls++;
-    const began = await waitFor(event => event.pull, mark, (now() - mark) / 1000 + 2);
-    if (!began) {
-      if (state().dragged > dragged) note(`${step}: pull ${pulls} dragged the selected words and did not refresh`);
-      if (platform === 'windows') await device.tap(page, spot);
-      await sleep(1000);
-      continue;
-    }
-    if (!taken) { taken = pulls; if (fromRelease) from = began.t; }
-    const ended = await waitFor(event => !event.pull, began.t, (until - began.t) / 1000);
-    if (!ended) break;
-    done = await waitFor(event => !event.pull && isHome(event) && !PROBLEM.test(event.live), ended.t, 8);
-    if (!done) await sleep(1000);
+async function pull(step, count, { empty = false, click = platform === 'windows' } = {}) {
+  await device.ready(page);
+  const spot = await page.run(`window.__lab.spot(${empty})`).catch(() => undefined), mark = now(), dragged = state().dragged;
+  if (!spot) {
+    if (await find(/^Close$/i, SHEET)) { note(`${step}: a sheet was open and is closed first`); await press(/^Close$/i, { root: SHEET }).catch(() => {}); }
+    return void await sleep(1000);
   }
-  record(step, item, { from, to: done?.t, limit, pulls, taken, ...(!done && { words: (await look()).text }), picture: await shot(`${step} ${item}`) });
-  return taken;
+  // With a mouse a pull selects the words under it, and the next one would drag them. A click takes the selection away. Step 4 shows what happens without it.
+  if (click) await device.tap(page, spot);
+  await device.pull(page, spot);
+  const began = await waitFor(event => event.pull, mark, (now() - mark) / 1000 + 2);
+  if (!began && state().dragged > dragged) note(`${step}: pull ${count} dragged the selected words and did not refresh`);
+  if (!began) await sleep(1000);
+  return began;
+}
+
+/** Pulls the page down until it takes it, and waits until all is well again. Without `from` the time starts with the strip. A notice that stands for ten seconds gets one more pull, as from a person. */
+async function refresh(step, { name, from, empty } = {}) {
+  await pump();
+  const start = from ?? now(), until = start + LIMIT * 1000, item = text => name ? `${name}: ${text}` : text;
+  const missed = async text => ({ words: (await look()).text, picture: await shot(`${step} ${item(text)}`) });
+  let pulls = 0, began = from && state().pull ? { t: from } : undefined, since;
+  const once = () => pull(step, ++pulls, { empty, click: platform === 'windows' && (Boolean(from) || pulls > 1) });
+  if (began) note(`${step} ${name}: the strip of the earlier pull still shows`);
+  else {
+    while (!began && now() < until && await waitFor(isHome, now(), (until - now()) / 1000)) began = await once();
+    if (from) record(step, item('the strip shows'), { from, to: began?.t, pulls, ...(!began && await missed('the strip shows')) });
+  }
+  const taken = pulls, cause = from ?? began?.t ?? start;
+  const ended = began && await waitFor(event => !event.pull, began.t, (until - began.t) / 1000);
+  record(step, item('the strip is gone'), { from: cause, to: ended?.t, pulls, ...(!ended && await missed('the strip is gone')) });
+  since = now();
+  const hit = ended && await waitFor(well, ended.t, (until - ended.t) / 1000, { hold: HOLD, still: staysWell, each: async () => {
+    if (state().pull || !isHome(state()) || !PROBLEM.test(state().live)) since = now();
+    else if (now() - since > 10_000) { await once(); since = now(); }
+  } });
+  record(step, item('up to date again'), { from: cause, to: hit?.t, pulls, ...(!hit && { words: (await look()).text }), picture: await shot(`${step} ${item('up to date again')}`) });
+  return began && taken;
 }
 
 async function choose() {
@@ -243,12 +273,12 @@ async function receive(step, from, { both, each } = {}) {
   if (await find(/^Close$/i, SHEET)) await press(/^Close$/i, { root: SHEET });
 }
 /** The balance, and the addresses under Receive. Who waits in vain for the balance looks at them after half a minute all the same. */
-async function opens(step, from, { both, each } = {}) {
-  const early = await waitFor(isHome, from, 30, each);
+async function opens(step, from, { both, each, late } = {}) {
+  const early = await waitFor(isHome, from, 30, { each });
   if (early) record(step, 'balance shows', { from, to: early.t });
-  if (early || await waitFor(atHome, from, LIMIT, each)) await receive(step, from, { both, each });
+  if (early || await waitFor(atHome, from, LIMIT, { each })) await receive(step, from, { both, each });
   else for (const name of [...(both ? ['shielded'] : []), 'Lightning']) record(step, `${name} address shows`, { from });
-  if (!early) await reach(step, 'balance shows', isHome, from, { each });
+  if (!early) await reach(step, 'balance shows', isHome, from, { late, each });
 }
 
 async function firstStart(step) {
@@ -269,8 +299,9 @@ async function firstStart(step) {
 
 async function newWallet(step) {
   const { t } = await press(/^Create (a )?(new )?wallet$/i, { limit: 60 });
-  await opens(step, t, { both: true, each: choose });
-  if (!await reach(step, 'up to date', upToDate, t)) await reconnect(step);
+  // The page itself reports a read of the pool that failed for good after about five minutes.
+  await opens(step, t, { both: true, each: choose, late: 140 });
+  if (!await reach(step, 'up to date', upToDate, t, { hold: HOLD })) await reconnect(step);
   await shot(`${step} home`);
 }
 
@@ -302,7 +333,7 @@ async function reconnect(step) {
     }
     const { t } = await press(RECONNECT, { root: '[role=region]' });
     const { pressed, each } = helping(step);
-    await reach(step, 'up to date after Reconnect', upToDate, t, { limit: 120, each });
+    await reach(step, 'up to date after Reconnect', upToDate, t, { limit: 120, hold: HOLD, each });
     if (pressed.length) note(`${step}: after Reconnect the page also needed ${pressed.join(', ')}`);
     return true;
   } catch (error) { note(`${step}: ${error.message}`); return false; }
@@ -312,8 +343,9 @@ async function coldRestarts(step) {
     const from = await again(), { pressed, each } = helping(step);
     await paints(step, from);
     await opens(step, from, { each });
+    await reach(step, 'a balance shows, saved or read', event => /\d/.test(event.balance), from, { each });
     await reach(step, 'says connected', connected, from, { each });
-    const fresh = await reach(step, 'up to date', upToDate, from, { each });
+    const fresh = await reach(step, 'up to date', upToDate, from, { hold: HOLD, each });
     if (!fresh && await reconnect(step)) pressed.push('Reconnect in the connection panel');
     record(step, 'came up without a press', { from, outcome: fresh && !pressed.length ? 'ok' : pressed.length ? `pressed ${pressed.join(', ')}` : 'never', picture: await shot(`${step} ${turn} end`) });
   }
@@ -321,27 +353,36 @@ async function coldRestarts(step) {
 
 async function pulls(step) {
   await settle(step);
-  for (let turn = 1; turn <= 3; turn++) {
-    const from = now(), taken = await refresh(step, 'done', from, { fromRelease: true });
-    record(step, 'the first pull is taken', { from, outcome: taken === 1 ? 'ok' : taken ? `pull ${taken} was` : 'none was' });
-    if (turn < 3) await watch(from + 30_000);
+  for (const empty of platform === 'windows' ? [false, true] : [false]) {
+    const where = empty ? ', from an empty place' : '';
+    if (empty) {
+      const spot = await page.run('window.__lab.spot(true)');
+      if (!spot) return note(`${step}: the page has no empty place to pull from`);
+      await device.tap(page, spot);
+    }
+    for (let turn = 1; turn <= 3; turn++) {
+      const from = now(), taken = await refresh(step, { empty });
+      record(step, `the first pull is taken${where}`, { from, outcome: taken === 1 ? 'ok' : taken ? `pull ${taken} was` : 'none was' });
+      await watch(from + 30_000);
+    }
   }
 }
 
 async function away(step) {
   for (const [name, time, others] of [['60 s', 60], ['5 min', 300], ...(platform === 'android' ? [['60 s in other apps', 60, true]] : [])]) {
     await settle(step);
-    const before = await device.alive();
+    const before = await device.alive(), left = now();
     await device.away();
     // Android freezes an app soon after two others were in front of it, and not while only the home screen is.
     if (others) await device.others();
+    const early = await device.placed(before);
     await sleep(time * 1000);
-    if (before !== await device.alive()) note(`${step} ${name}: the system ended the app meanwhile`);
-    else note(`${step} ${name}: at the end the system had ${await device.frozen(before)}`);
-    const from = now();
-    if (before !== await device.alive()) { page.drop(); first = events.length; doc = seen = 0; }
-    await device.back();
-    await refresh(step, `${name}: a refresh completes`, from);
+    const end = await device.placed(before);
+    if (before !== await device.alive()) { note(`${step} ${name}: the system ended the app meanwhile`); page.drop(); first = events.length; doc = seen = 0; }
+    const from = await device.back();
+    await refresh(step, { name, from });
+    const during = events.filter(event => event.t >= left && event.t < from);
+    record(step, `${name}: while it is away`, { from: left, to: from, outcome: 'says', words: `At the start ${early}, at the end ${end}. The page ${during.some(event => event.visible === 'hidden') ? 'was told' : 'was not told'} that nobody sees it, and began ${during.filter(event => /^Verifying/.test(event.connection)).length} checks of its connection` });
   }
 }
 
@@ -350,33 +391,39 @@ async function networkGone(step) {
     await settle(step);
     const gone = now();
     await device.network(false);
+    const early = device.reaches();
     if (time > 10) {
       await watch(gone + time * 400);
-      const spot = await page.run('window.__lab.spot()').catch(() => undefined);
-      if (spot) await device.pull(page, spot);
+      if (!await pull(step, 1)) note(`${step} ${name}: the page did not take the pull made without a network`);
     }
     await watch(gone + time * 1000 - 5000);
+    const end = device.reaches();
     record(step, `${name}: while it is gone`, { from: gone, outcome: 'says', words: `${state().connection} · ${state().live || 'nothing else about it'}`, picture: await shot(`${step} ${name} gone`) });
     await watch(gone + time * 1000);
     const from = now();
     await device.network(true);
-    const online = (async () => { while (now() < from + 60_000) { if (await device.online().catch(() => false)) return seconds(now() - from); await sleep(500); } })();
-    await refresh(step, `${name}: a refresh completes`, from);
-    note(`${step} ${name}: the network was away ${seconds(from - gone)} s, the system had it again ${await online} s after it was switched on`);
+    const online = (async () => { while (now() < from + 60_000) { const asked = now(); if (await device.reaches()) return asked; await sleep(500); } })();
+    await refresh(step, { name, from });
+    const passed = [await early, await end].filter(Boolean).length;
+    record(step, `${name}: no program reached the network meanwhile`, { from: gone, outcome: passed ? `${passed} of 2 tries got through` : 'ok' });
+    record(step, `${name}: another program reaches the network again`, { from, to: await online, limit: 60 });
   }
 }
 
 async function networkChange(step) {
-  const help = await device.mobile();
-  note(`${step}: ${help ? `for mobile data it took ${help}` : 'no mobile data'}; the phone has ${(await device.networks()).join(', ')}`);
-  if (!help) return void record(step, 'a refresh completes', { from: now(), outcome: 'not started, this phone has no mobile data' });
-  await settle(step);
+  let had = [];
+  const two = () => ['WIFI', 'CELLULAR'].every(kind => had.some(line => line.startsWith(kind) && / reaches /.test(line)));
+  for (let i = 0; i < 3 && !two(); i++) {
+    await settle(step);
+    had = await device.networks();
+    note(`${step}: before the clock starts the phone has ${had.join(', ')}`);
+  }
+  if (!two()) return void record(step, 'the step', { from: now(), outcome: 'not started, the phone has only one network' });
   const from = now();
   await device.wifi(false);
-  await refresh(step, 'a refresh completes', from);
+  await refresh(step, { from });
   note(`${step}: ${await device.shell('dumpsys connectivity | grep -m1 "Active default network"')}; ${await device.shell('ip route get 1.1.1.1 | head -1').catch(error => error.output)}`);
   await device.wifi(true);
-  await sleep(15_000);
 }
 
 /** What was copied, read by pasting it into a field of the lab's own. */
@@ -403,7 +450,6 @@ async function diagnostics(step) {
   await copied(step);
 }
 
-const ASKED = 'connectivitycheck.gstatic.com';
 /** What the phone's line costs: a new connection with its first answer, then each further answer on the same connection. */
 async function answerTime(name) {
   const [address] = await resolve4(ASKED), took = [];
@@ -425,15 +471,17 @@ async function torTime(name) {
 /** The start on a line on which every round trip takes 600 ms longer. */
 async function slowLine(step) {
   await settle(step);
-  await torTime(`${step}, before`);
   await answerTime(`${step}, before`);
+  // Read once the app has ended: this is what the next start finds.
+  await device.end();
+  await torTime(`${step}, before`);
   await device.delay(600);
   await answerTime(`${step}, with the delay`);
-  const from = await again();
+  const from = await launch(), patience = { limit: SLOW_LIMIT, late: 60 };
   await paints(step, from);
-  await reach(step, 'says connected', connected, from, { limit: SLOW_LIMIT });
-  await reach(step, 'balance shows', isHome, from, { limit: SLOW_LIMIT });
-  const fresh = await reach(step, 'up to date', upToDate, from, { limit: SLOW_LIMIT });
+  await reach(step, 'says connected', connected, from, patience);
+  await reach(step, 'balance shows', isHome, from, patience);
+  const fresh = await reach(step, 'up to date', upToDate, from, { ...patience, hold: HOLD });
   await torTime(`${step}, after`);
   await shot(`${step} end`);
   if (!fresh) await reconnect(step);
@@ -445,7 +493,6 @@ async function lineCheck(step) {
   if (platform !== 'android') return;
   note(`the phone has ${(await device.networks()).join(', ')}`);
   await answerTime('Wi-Fi');
-  note(`for mobile data it took ${await device.mobile() ?? 'more than the lab can do'}; the phone has ${(await device.networks()).join(', ')}`);
   await device.wifi(false); await sleep(8000);
   await answerTime('mobile data');
   await device.wifi(true); await sleep(12_000);

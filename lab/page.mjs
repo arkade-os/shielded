@@ -21,13 +21,22 @@ export function inPage() {
     return box.width && box.height && shown(el) && !el.closest('[inert]') && getComputedStyle(el).visibility !== 'hidden' ? box : undefined;
   };
   const balance = () => {
-    const name = all('small,span,p,h1,h2,h3,dt,div,b,strong').find(el => !el.childElementCount && /^(your |last known )?private balance$/i.test(clean(el.textContent)) && shown(el));
+    // A later version can write the time of a saved balance behind the name of it.
+    const name = all('small,span,p,h1,h2,h3,dt,div,b,strong').find(el => !el.childElementCount && /^(your |last known )?private balance(, .*)?$/i.test(clean(el.textContent)) && shown(el)), title = clean(name?.textContent);
     for (let box = name?.parentElement, up = 0; box && up < 4; box = box.parentElement, up++) {
-      const amount = clean(box.textContent).replace(/^.*?private balance/i, '').match(/^\D{0,40}?(\d[\d,.\u202f\u00a0 ]*)\s*sats?/i);
-      if (amount) return `${/last known/i.test(name.textContent) ? 'last known ' : ''}${clean(amount[1])} sats`;
+      const words = clean(box.textContent), amount = words.slice(words.indexOf(title) + title.length).match(/^\D{0,40}?(\d[\d,.\u202f\u00a0 ]*)\s*sats?/i);
+      if (amount) return `${/last known/i.test(title) ? 'last known ' : ''}${clean(amount[1])} sats`;
       if (/···|•••/.test(box.textContent)) return '···';
     }
     return '';
+  };
+  const written = (el, { x, y }) => {
+    const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange();
+    while (words.nextNode()) {
+      range.selectNodeContents(words.currentNode);
+      if (clean(words.currentNode.data) && [...range.getClientRects()].some(box => x > box.left - 8 && x < box.right + 8 && y > box.top - 8 && y < box.bottom + 8)) return true;
+    }
+    return false;
   };
   const sheet = el => el.closest('dialog,[role=dialog]:not(.stock-page)');
   const said = list => mask([...new Set(list.map(el => clean(el.textContent)).filter(Boolean))].join(' | ')).slice(0, 600);
@@ -51,6 +60,7 @@ export function inPage() {
       live: said(live.filter(el => !sheet(el))),
       sheet: said(live.filter(sheet)),
       dragged,
+      visible: document.visibilityState,
     };
   };
 
@@ -66,12 +76,13 @@ export function inPage() {
   const changed = () => { if (performance.now() - ran > 50) { clearTimeout(timer); read(); } else timer ||= setTimeout(read, 50); };
   new MutationObserver(changed).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'inert', 'open', 'aria-hidden', 'aria-label', 'aria-disabled', 'disabled', 'class', 'role'] });
   addEventListener('dragstart', () => { dragged++; changed(); }, true);
+  document.addEventListener('visibilitychange', read);
   if (document.documentElement) read();
 
   window.__lab = {
     take(doc, n) {
       const mine = performance.timeOrigin, paint = performance.getEntriesByName('first-contentful-paint')[0];
-      return { doc: mine, visible: document.visibilityState, paint: paint && mine + paint.startTime, events: log.filter(event => event.n > (doc === mine ? n : 0)) };
+      return { doc: mine, paint: paint && mine + paint.startTime, events: log.filter(event => event.n > (doc === mine ? n : 0)) };
     },
     look: () => ({
       text: mask(clean(document.body?.innerText)).slice(0, 2500), visible: document.visibilityState, size: [innerWidth, innerHeight, devicePixelRatio], engine: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0],
@@ -100,13 +111,13 @@ export function inPage() {
       setTimeout(() => { for (const type of names) removeEventListener(type, swallow, { capture: true }); }, 4000);
     },
     heard: () => probe,
-    // A place on the page itself where a pull can begin.
-    spot() {
+    // A place on the page itself where a pull can begin, on request one without words under it.
+    spot(empty) {
       scrollTo(0, 0);
       const taken = 'input,textarea,select,a,button,summary,nav,[role=button],[role=tab],[role=textbox],[role=slider],[role=dialog]:not(.stock-page),.stock-panel-head,.stock-backdrop,[data-pull-refresh-ignore]';
       for (let y = .16; y < .62; y += .03) for (const x of [.5, .2, .8]) {
-        const el = document.elementFromPoint(innerWidth * x, innerHeight * y);
-        if (el && el !== document.documentElement && !el.closest(taken)) return { x: innerWidth * x, y: innerHeight * y };
+        const at = { x: innerWidth * x, y: innerHeight * y }, el = document.elementFromPoint(at.x, at.y);
+        if (el && el !== document.documentElement && !el.closest(taken) && !(empty && written(el, at))) return at;
       }
       return undefined;
     },
