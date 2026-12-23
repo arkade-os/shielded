@@ -10,9 +10,9 @@ export interface RollupPoolStatus {phase:'starting'|'keys'|'funding'|'genesis'|'
  epoch?:number;epochLen?:number;batchesInEpoch?:number;prevNoteRoot?:string;erCount?:number;rsCount?:number;nullifiers?:number;heapBytes?:number;depositFee?:DepositFee;instance?:string}}
 export interface SpendStatus {status:'pending'|'signing'|'included'|'dropped';batch?:number;txid?:string;reason?:string;arkTx?:string;checkpoint?:string;checkpoints?:string[];vin?:number}
 export interface Groth16Proof {pi_a:unknown;pi_b:unknown;pi_c:unknown}
-export type PoolApi=<T>(path:string,body?:unknown,beforeRequest?:()=>void)=>Promise<T>;
+export type PoolApi=<T>(path:string,body?:unknown,beforeRequest?:()=>void,waitSecs?:number)=>Promise<T>;
 export const poolApiOf=(origin:string,fetcher:typeof fetch=fetch,page?:number,onSyncProgress?:SyncProgressObserver):PoolApi=>{
- const api:PoolApi=<T,>(path:string,body?:unknown,beforeRequest?:()=>void)=>rollupApi<T>(path,body,fetcher,1000,origin,beforeRequest,onSyncProgress);
+ const api:PoolApi=<T,>(path:string,body?:unknown,beforeRequest?:()=>void,waitSecs?:number)=>rollupApi<T>(path,body,fetcher,1000,origin,beforeRequest,onSyncProgress,waitSecs);
  return isPrivateFetch(fetcher)?markPrivatePoolPage(markPrivatePoolApi(api),page??privatePoolPage(fetcher)):api;
 };
 export const DUST=330;
@@ -60,11 +60,14 @@ export const rejected=(error:unknown,code:string):boolean=>typeof error==='objec
 /** The pool's own 503s, each sent before admission (src/rollup/http.ts), so a copy answered with one is not in. */
 export const POOL_NOT_ADMITTING=new Set(['The rollup pool is starting.','The rollup pool is not open yet; read /api/rollup/status.','The pool is busy checking other spends; try again in a moment.']);
 /** Retries outages and rate limits; definitive refusals surface at once. */
-export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetch=fetch,pauseMs=1000,origin='',beforeRequest?:()=>void,onSyncProgress?:SyncProgressObserver):Promise<T>{
+export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetch=fetch,pauseMs=1000,origin='',beforeRequest?:()=>void,onSyncProgress?:SyncProgressObserver,waitSecs?:number):Promise<T>{
  const key=new URL(origin||globalThis.location?.origin||'http://localhost').origin;
+ // Only a direct or native caller asks the pool to hold a read: every answer on the sealed lane takes the same path.
+ const query=body===undefined&&waitSecs&&!isSealedFetch(fetcher)?`${path.includes('?')?'&':'?'}wait=${waitSecs}`:'';
  const progressRequest:SyncRequest|undefined=body!==undefined?undefined:path==='/status'?'status':/^\/(?:batches|scan)(?:\?|$)/.test(path)?'history':undefined;
  // A batch page runs to ~0.5 MB per 50 batches, so the bound grows with the page: on a line that carries 100 in rather more than a minute, one minute would abort every attempt half-read.
- const readMs=READ_TIMEOUT_MS*Math.max(1,Math.ceil((/^\/batches\?/.test(path)?Number(/[?&]limit=(\d+)/.exec(path)?.[1])||0:0)/READ_TIMEOUT_BATCHES));
+ // A read the pool holds is bound by that hold instead, so a link that dies silently costs its caller the hold and not a whole minute of a signing round.
+ const readMs=query?waitSecs!*1000+HELD_SLACK_MS:READ_TIMEOUT_MS*Math.max(1,Math.ceil((/^\/batches\?/.test(path)?Number(/[?&]limit=(\d+)/.exec(path)?.[1])||0:0)/READ_TIMEOUT_BATCHES));
  const privateMutation=body!==undefined&&isPrivateFetch(fetcher);
  const admission=body!==undefined&&!/^\/spends\/[^/]+\/sign(?:\?|$)/.test(path);
  const request:RequestInit={method:body===undefined?'GET':'POST',cache:'no-store',headers:body===undefined?{}:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})};
@@ -82,7 +85,7 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   // A POST gets no bound, since aborting it could resend a spend the pool is still admitting.
   const read=body===undefined?new AbortController():undefined,timer=read&&setTimeout(()=>read.abort(new Error(`The pool did not answer within ${readMs/1000} s.`)),readMs);
   try{
-   response=await fetcher(origin+'/api/rollup'+path,read?{...request,signal:read.signal}:request);
+   response=await fetcher(origin+'/api/rollup'+path+query,read?{...request,signal:read.signal}:request);
    // An unreadable GET is read again; an admitted POST is not resent (the pool refuses a duplicate id), its caller polls it by id.
    if(response.status<500)json=await (read?response.json():writeBody(response)).catch((error:unknown)=>{if(response!.ok&&read)throw error;return {};});
    else if(body!==undefined&&!privateMutation&&response.status===503)json=await writeBody(response).catch(()=>undefined);
@@ -158,23 +161,31 @@ export async function signDeposit(identity:Identity,request:SpendStatus){
  return {arkTx:base64.encode(ark.toPSBT()),checkpoint:base64.encode(checkpoint.toPSBT())};
 }
 
-/** Polls a spend until it is settled or the deadline passes; a rebuilt batch asks the depositor to sign again. */
-export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Promise<void|boolean>,api:PoolApi=poolApiOf(''),pollMs=1000,deadlineMs=Infinity,landed?:()=>Promise<SpendStatus|undefined>,paced=!!landed):Promise<SpendStatus>{
- let signed='',interval=pollMs;
+/** The seconds a read of a pending spend may be held, and the slack that tells a held answer from an older server's prompt one. */
+export const SPEND_WAIT_SECS=20,WAIT_EARLY_MS=1000;
+const HELD_SLACK_MS=5_000;
+/** Polls a spend until it is settled or the deadline passes; a rebuilt batch asks the depositor to sign again. `waitSecs` asks the pool to hold each read until the status changes, and asks again at once after a full one, so a hidden tab's minute-apart timers never hold the verdict. */
+export async function waitForSpend(id:string,onSigning:(request:SpendStatus)=>Promise<void|boolean>,api:PoolApi=poolApiOf(''),pollMs=1000,deadlineMs=Infinity,landed?:()=>Promise<SpendStatus|undefined>,paced=!!landed,waitSecs=0):Promise<SpendStatus>{
+ let signed='',interval=pollMs;const wait=landed?0:waitSecs;
  for(let round=0,end=Date.now()+deadlineMs;;round++){
   if(Date.now()>end)throw Object.assign(new Error('The pool has not confirmed this yet. It may still go through: check Activity before you try again.'),{code:'outcome-unknown'});
   // A watched spend asks nothing just after the POST it would link to; a drop never shows in the batches, so its id is still read.
   if(landed&&round>0){const found=await landed();if(found)return found;}
+  let held=false;
   if(!landed||round>0&&round%PRIVATE_VERDICT_EVERY===0){
    let status:SpendStatus|undefined;
-   try{status=await api<SpendStatus>('/spends/'+id);}
+   const asked=Date.now();
+   try{status=await api<SpendStatus>('/spends/'+id,undefined,undefined,wait||undefined);}
    catch(error){if(!(error instanceof PoolRequestError)||!error.transient)throw error;}
    if(status?.status==='included'||status?.status==='dropped')return status;
+   // Only a read the pool held in full is repeated at once; an older server, and the pool's own caps, answer a pending read sooner and keep the timer.
+   if(wait&&status?.status==='pending'&&Date.now()-asked>=wait*1000-WAIT_EARLY_MS)held=true;
    if(status?.status==='signing'){
     if(status.arkTx!==signed&&await onSigning(status)!==false)signed=status.arkTx!;
     interval=pollMs;
    }
   }
+  if(held)continue;
   await sleep(paced?privateInterval(pollMs):interval);
   if(!paced)interval=Math.min(5*pollMs,2*interval);
  }

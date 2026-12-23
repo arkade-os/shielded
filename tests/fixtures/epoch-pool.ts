@@ -78,10 +78,9 @@ export function epochPool(hash: Hash, epochLen: number, leaves = true) {
   version: 1, phase: 'ready', message: 'The rollup pool is open.', minimumFundingSats: 2000,
   pool: {
    token: 'epoch-pool', operator: '', address: '', script: '', batches: records.length, root: String(state.latestRoot()), head: { txid: '00'.repeat(32), vout: 0, value: 0 }, pending: 0, padding: 0,
-   ...(records.length ? { lastBatch: { batch: records.length - 1, at: records.at(-1)!.at!, waitedMs: 0, proveMs: 0, publishMs: 0, rotated: rotations.at(-1)! } } : {}),
    reserves: {}, maxReserves: 0,
    epoch: state.epoch, epochLen: state.epochLen, batchesInEpoch: records.length - state.epoch * state.epochLen, prevNoteRoot: String(state.prevNoteRoot),
-   erCount: state.archive.count(), rsCount: state.recovered.count(), nullifiers: state.nullifiers.count(), heapBytes: 0,
+   erCount: state.archive.count(), rsCount: state.recovered.count(), nullifiers: state.nullifiers.count(),
   },
  });
 

@@ -1354,6 +1354,29 @@ test('a legacy lock that fails for another reason is reported, and legacy recove
  finally{await service[Symbol.asyncDispose]();}
 });
 
+test('a verdict the POST already gave is kept, even where a read may ask the pool to hold it',async()=>{
+ const store=new InMemoryLightningRepository(),record=spend('held-stale'),waits:(number|undefined)[]=[];
+ await store.create(record);
+ const final=await submitLightningSpend(record,store,{identity:SingleKey.fromPrivateKey(new Uint8Array(32).fill(5)),poolScript:'',wait:true,api:(async(_path:string,body?:unknown,_before?:()=>void,waitSecs?:number)=>{
+  if(body!==undefined)throw Object.assign(new Error('stale anchor'),{code:'stale-anchor'});
+  waits.push(waitSecs);throw Object.assign(new Error('not found'),{status:404});
+ }) as never});
+ assert.deepEqual([final.status,final.reason,waits],['dropped','stale anchor',[undefined]]);
+ assert.equal((await store.get(owner,pool,'held-stale'))!.state,'dropped');
+});
+
+test('a pending verdict is spent on the read that carries it past, so the next read reaches the pool',async t=>{
+ const store=new InMemoryLightningRepository(),record=spend('held-pending'),delays:number[]=[];let reads=0;
+ await store.create(record);
+ t.mock.method(globalThis,'setTimeout',((run:()=>void,ms:number)=>{if(delays.push(ms)>8)throw new Error('The poll never ended.');run();}) as never);
+ const final=await submitLightningSpend(record,store,{identity:SingleKey.fromPrivateKey(new Uint8Array(32).fill(5)),poolScript:'',wait:true,api:(async(_path:string,body?:unknown)=>{
+  if(body!==undefined)throw Object.assign(new Error('Failed to fetch'),{lost:true});
+  if(++reads===1)throw Object.assign(new Error('not found'),{status:404});
+  return reads<=3?{status:'pending'}:{status:'included',txid:'cd'.repeat(32)};
+ }) as never});
+ assert.deepEqual([final.status,delays],['included',[1000]]);
+});
+
 test('expired recovery reconciles the saved spend without creating another funding POST',async t=>{
  const f=await interruptedFunding(),errors:Error[]=[];let gets=0,posts=0;
  t.mock.timers.enable({apis:['Date'],now:(f.record.expiresAt!+1)*1000});

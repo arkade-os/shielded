@@ -34,7 +34,7 @@ export const badProof:SnarkProof={...proof,pi_a:['0','2','1']};
 // What a genesis-3 wallet reads from /status; never edited to fit a new field, which belongs on an epoch pool only.
 export const STATUS_KEYS=['fundingAddress','fundingSats','message','minimumFundingSats','network','phase','pool','proving','version'];
 export const POOL_KEYS=['address','batches','head','instance','maxReserves','operator','padding','pending','reserves','root','script','token'];
-export const EPOCH_POOL_KEYS=['batchesInEpoch','epoch','epochLen','erCount','heapBytes','nullifiers','prevNoteRoot','rsCount'];
+export const EPOCH_POOL_KEYS=['batchesInEpoch','epoch','epochLen','erCount','nullifiers','prevNoteRoot','rsCount'];
 export const blockRoot=(n:number)=>hash([77n,BigInt(n)]);
 export const slotOf=(n:number,s:number)=>({nullifiers:[String(hash([78n,BigInt(n),BigInt(s)]))],commitments:['0','0'] as [string,string],ctDigest:'0',groupId:'0',groupSize:0,publics:[] as string[]});
 export const stamp=(n:number)=>({txid:sha(`batch ${n}`),at:1_700_000_000_000+n*1000});

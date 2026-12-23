@@ -48,6 +48,8 @@ const SETUP_MEMORY_BYTES=6*1024**3,SETUP_ATTEMPTS=3,SETUP_RETRY_MS=10*60_000;
 // arkd sweeps a pool coin at its batch expiry, so the pool moves to a fresh round well before. A batch inherits its
 // earliest input expiry, so a deposit coin may shorten the head's life, but never below the renewal threshold's reach.
 const RENEW_BEFORE_MS=48*3600_000,RENEW_CHECK_MS=10*60_000,DEPOSIT_FLOOR_MS=24*3600_000,LIST_CHECK_MS=60_000,NOTICE_AFTER_MS=30_000;
+// A held read costs one open socket, so a wallet's own two tabs fit and the pool holds no more at once than the batch rate needs.
+const WAITS_PER_SPEND=2,WAITS_AT_ONCE=500;
 // Batching retries every second but renewal only every RENEW_CHECK_MS, so one blip would read as a stall for most of that gap.
 export const RENEW_NOTICE_AFTER_MS=RENEW_CHECK_MS+NOTICE_AFTER_MS;
 export const rollupNotice=(reasons:readonly (readonly [{message:string;since:number}|undefined,number])[],now:number):string|undefined=>
@@ -229,6 +231,9 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  // A record stuck on a failing volume is retried every tick, so each warning is logged once per spend.
  // When an id entered this opening's table or last changed, on the monotonic clock: a stepped wall clock must not make the table forget early.
  const entered=new Map<string,number>(),admitting=new Map<string,symbol>(),warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
+ // Reads of a pending spend that are held until it is something else. Capped per id and in all, so holding one costs the pool no more than answering it.
+ const waiters=new Map<string,Set<()=>void>>();let waitingReads=0;
+ const wake=(id:string)=>{const held=waiters.get(id);if(held)for(const stop of [...held])stop();};
  const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){warn(record.id,'save-'+record.status,`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
  const removeRecord=(id:string)=>{try{store.remove(id);return true;}catch(error){warn(id,'remove',`warning: the record of spend ${id} could not be removed (${(error as Error).message}).`);return false;}};
  /** Moves a tracked spend to a new status, on disk too, so a restart neither forgets nor re-runs it. The slot and the batch count it was admitted at ride along: a settled record keeps no spend body to read them back from. */
@@ -236,7 +241,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   const t=tracked.get(id);if(!t)return;const n={...t,...patch};
   // A drop a restart could revive from the stale pending record is served only once that record is gone.
   if(!saveRecord({id,status:n.status==='signing'?'pending':n.status,nullifier:n.nullifier,...(n.statement?{statement:n.statement}:{}),...(n.from!==undefined?{from:n.from}:{}),at:n.at,changed:Date.now(),...(n.batch!==undefined?{batch:n.batch}:{}),...(n.txid?{txid:n.txid}:{}),...(n.reason?{reason:n.reason}:{})})&&n.status==='dropped'&&!removeRecord(id)){warn(id,'pending',`warning: spend ${id} stays pending: neither its drop nor the removal of its record was written, so a restart could re-admit it.`);return;}
-  Object.assign(t,patch);entered.set(id,performance.now());
+  Object.assign(t,patch);entered.set(id,performance.now());wake(id);
  };
  /** The accepted batch whose record carries this very slot, newest first down to the batch count the spend was admitted at, since no batch below that can hold it. */
  const carriedBy=(statement:string,from:number):{batch:number;txid?:string}|undefined=>{
@@ -331,7 +336,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
 
  const signDeposits=async(request:StockWireRequest,deposits:Pick<RollupSpend,'id'>[])=>{
   const first=Transaction.fromPSBT(base64.decode(request.arkTx)).inputsLength-deposits.length;
-  deposits.forEach((d,i)=>sessions.set(d.id,{arkTx:request.arkTx,checkpoints:request.checkpoints,vin:first+i}));
+  deposits.forEach((d,i)=>{sessions.set(d.id,{arkTx:request.arkTx,checkpoints:request.checkpoints,vin:first+i});wake(d.id);});
   for(const deadline=Date.now()+SIGN_TIMEOUT_MS;Date.now()<deadline&&deposits.some(d=>!sessions.get(d.id)?.signed);)await sleep(250);
   const ark=Transaction.fromPSBT(base64.decode(request.arkTx)),checkpoints=[...request.checkpoints];
   for(const d of deposits){
@@ -414,7 +419,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const undecided=()=>(sent??={set:operator.undecided()}).set;
    for(const [id,t] of tracked){
     if(t.status==='pending'&&!waiting.has(id)&&!sessions.has(id)&&!conclude(id,t,undecided,'The operator dropped this spend before it reached a batch; build it again.'))continue;
-    const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
+    const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);wake(id);}
    }
   };
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
@@ -596,11 +601,20 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    if(tracked.has(spend.id))throw new Error('Duplicate rollup spend id.');
    const from=live.operator.status().archive.batches,mark=Symbol();if(!admitting.has(spend.id))admitting.set(spend.id,mark);
    // The operator queues an id before it checks the proof, so until it is tracked the id must read pending, not unknown; only the copy that set the mark clears it.
-   try{await live.operator.submit(spend);}catch(error){if(admitting.get(spend.id)===mark)admitting.delete(spend.id);throw error;}
+   try{await live.operator.submit(spend);}catch(error){if(admitting.get(spend.id)===mark){admitting.delete(spend.id);wake(spend.id);}throw error;}
    kick();
    const record={status:'pending' as const,nullifier:String(spend.slot.nullifiers[0]),statement:String(spend.publics[0]),from,at:Date.now()};
    tracked.set(spend.id,record);if(admitting.get(spend.id)===mark)admitting.delete(spend.id);entered.set(spend.id,performance.now());saveRecord({id:spend.id,...record,spend:encodeEpochSpend(spend,coin)});
   },
+  /** Holds a read of a pending spend until its status is something else, `ms` passes, or the caller leaves, so a wallet hears the verdict without asking again. Its own timer: close() clears the pool's and this read would never be answered. */
+  settled:(id:string,ms:number,gone?:AbortSignal):Promise<void>=>new Promise<void>(resolve=>{
+   const held=waiters.get(id)??new Set<()=>void>();
+   if(stopped||!(tracked.has(id)||admitting.has(id)||sessions.has(id))||gone?.aborted||held.size>=WAITS_PER_SPEND||waitingReads>=WAITS_AT_ONCE)return resolve();
+   waiters.set(id,held);waitingReads++;
+   const stop=()=>{if(held.delete(stop)){waitingReads--;if(!held.size)waiters.delete(id);}clearTimeout(timer);gone?.removeEventListener('abort',stop);resolve();};
+   const timer=setTimeout(stop,ms);
+   held.add(stop);gone?.addEventListener('abort',stop,{once:true});
+  }),
   spend:(id:string):RollupSpendStatus|undefined=>{
    const s=sessions.get(id),t=tracked.get(id);
    if(s&&!s.signed)return {status:'signing',arkTx:s.arkTx,checkpoint:s.checkpoints[s.vin]!,checkpoints:s.checkpoints,vin:s.vin};
@@ -615,7 +629,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    s.signed=signed;
   },
   // The proving children go before the operator, whose close may throw while a batch is published, so none is left behind.
-  close:()=>{stopped=true;instance=undefined;for(const t of timers)clearTimeout(t);setup?.kill();ending.abort();for(const program of programs)program.close();live?.operator.close();},
+  close:()=>{stopped=true;instance=undefined;for(const t of timers)clearTimeout(t);for(const id of [...waiters.keys()])wake(id);setup?.kill();ending.abort();for(const program of programs)program.close();live?.operator.close();},
  };
 }
 export type RollupService=Awaited<ReturnType<typeof openRollupService>>;

@@ -275,9 +275,9 @@ export class ShieldedWallet extends Wallet {
    wallet.pool=config.pool;wallet.api=poolApiOf(config.pool.origin,config.fetcher,config.poolPage,wallet.onSyncProgress);wallet.claimApi=config.claimFetch?poolApiOf(config.pool.origin,config.claimFetch,config.poolPage):undefined;wallet.hash=config.hash;wallet.prover=config.prover;
    wallet.opening=config.signal;wallet.networkPrivacy=config.networkPrivacy??isPrivatePoolApi(wallet.api);wallet.sealedTransport=isSealedFetch(config.fetcher);wallet.batchSwaps=config.batchSwaps;wallet.maxShieldCoins=config.maxShieldCoins;
    if(wallet.networkPrivacy){
-    const live=(api:PoolApi):PoolApi=>markPrivatePoolPage(markPrivatePoolApi(async<T,>(path:string,body?:unknown,beforeRequest?:()=>void)=>{
+    const live=(api:PoolApi):PoolApi=>markPrivatePoolPage(markPrivatePoolApi(async<T,>(path:string,body?:unknown,beforeRequest?:()=>void,waitSecs?:number)=>{
      wallet.assertOpen();
-     const result=await api<T>(path,body,()=>{wallet.assertOpen();beforeRequest?.();});
+     const result=await api<T>(path,body,()=>{wallet.assertOpen();beforeRequest?.();},waitSecs);
      wallet.assertOpen();return result;
     }),privatePoolPage(api));
     wallet.api=live(wallet.api);if(wallet.claimApi)wallet.claimApi=live(wallet.claimApi);
@@ -732,8 +732,8 @@ export class ShieldedWallet extends Wallet {
  private async runLightning(record:LightningSpendRecord,identity:Identity,store:LightningSpendStore,step?:(n:number)=>void,signal?:AbortSignal){
   const existing=this.lightningSubmissions.get(record.id);if(existing)return existing;
   const run=(async()=>{
-   const api:PoolApi=async<T,>(path:string,body?:unknown,beforeRequest?:()=>void)=>{const guard=()=>{this.assertOpen();signal?.throwIfAborted();beforeRequest?.();};guard();return this.api<T>(path,body,guard);};
-   const final=await submitLightningSpend(record,store,{api,identity,poolScript:this.poolScript,step}).catch(error=>this.settleUnsubmittable(record,store,error));
+   const api:PoolApi=async<T,>(path:string,body?:unknown,beforeRequest?:()=>void,waitSecs?:number)=>{const guard=()=>{this.assertOpen();signal?.throwIfAborted();beforeRequest?.();};guard();return this.api<T>(path,body,guard,waitSecs);};
+   const final=await submitLightningSpend(record,store,{api,identity,poolScript:this.poolScript,step,wait:!this.sealedTransport}).catch(error=>this.settleUnsubmittable(record,store,error));
    if(final.status==='dropped'){
     this.notes.release(record.nullifiers.map(BigInt));if(record.coin)this.used.delete(`${record.coin.txid}:${record.coin.vout}`);
     await this.restoreLightningSpends();this.changed();throw released(new Error(final.reason??'The pool dropped this Lightning spend.'));
@@ -810,13 +810,13 @@ export class ShieldedWallet extends Wallet {
   const unresolved=new Set<string>(),sentAt=new Map<string,number[]>(),endedAt=new Map<string,number[]>(),statementOf=new Map<string,bigint>(),direct=!isPrivatePoolApi(this.api);let offered=false;
   // Read once, before the first POST: a status read later in this submit may come from an opening that never saw it.
   const opening=this.pool.status.phase==='ready'?this.pool.status.pool?.instance:undefined;
-  const api:PoolApi=async<T,>(path:string,body?:unknown)=>{
+  const api:PoolApi=async<T,>(path:string,body?:unknown,beforeRequest?:()=>void,waitSecs?:number)=>{
    const id=path==='/spends'?(body as {id:string}).id:undefined,read=body===undefined&&path.startsWith('/spends/')?path.slice('/spends/'.length):undefined;
    // The wall clock can be stepped and a monotonic one stand still while the device sleeps, so the 404 rule needs both to agree.
    const now=()=>[Date.now(),performance.now()],asked=now();if(id!==undefined){this.assertOpen();unresolved.add(id);sentAt.set(id,asked);const statement=(body as {publics?:string[]}).publics?.[0];if(statement!==undefined)statementOf.set(id,BigInt(statement));}
    const signing=body!==undefined&&/^\/spends\/[^/]+\/sign$/.test(path);if(signing)offered=true;
    // The pool refuses a stale anchor before admitting the spend, so it holds nothing; a fee refusal comes on a unit's last member and drops the whole unit.
-   const result=await this.api<T>(path,body).finally(()=>{if(id!==undefined)endedAt.set(id,now());}).catch(async(error:unknown)=>{
+   const result=await this.api<T>(path,body,beforeRequest,waitSecs).finally(()=>{if(id!==undefined)endedAt.set(id,now());}).catch(async(error:unknown)=>{
     if(id!==undefined){
      const lost=(error as {lost?:unknown})?.lost===true,settled=!lost&&(rejected(error,'unavailable')||rejected(error,'too-large')||refusedBeforeAdmission(error)||direct&&(error as {status?:unknown})?.status===503&&POOL_NOT_ADMITTING.has((error as Error).message));
      if(settled||!lost&&rejected(error,'stale-anchor'))unresolved.delete(id);if(!lost&&rejected(error,'fee-missing'))unresolved.clear();

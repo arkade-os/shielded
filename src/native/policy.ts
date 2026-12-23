@@ -25,6 +25,8 @@ export function nativeUrl(input:string,origin?:string):URL {
  return url;
 }
 const route=(purpose:NativePurpose,identity:string):NativeRoute=>({purpose,key:purpose+':'+digest(identity)});
+/** A read of a spend may ask the pool to hold it; no other query reaches a spend's routes. */
+const holdOnly=(params:URLSearchParams,read:boolean)=>{const all=[...params];return !all.length||read&&all.length===1&&all[0]![0]==='wait'&&/^[0-9]{1,2}$/.test(all[0]![1]!);};
 export class NativePolicy {
  readonly poolOrigin:string;
  private arks=new Set<string>();
@@ -59,7 +61,7 @@ export class NativePolicy {
    if(m==='GET'&&/^\/proving\/epoch-(spend|join)\.(wasm|zkey)$/.test(suffix))return route('assets',origin);
    if(m==='POST'&&suffix==='/spends'){const id=object(body).id;if(typeof id!=='string'||!id)throw new Error('A native spend needs its durable id');return route('pool-operation',origin+'|'+id);}
    const spend=/^\/spends\/([^/]+)(\/sign)?$/.exec(suffix);
-   if(spend&&((m==='GET'&&!spend[2])||(m==='POST'&&spend[2])))return route('pool-operation',origin+'|'+spend[1]);
+   if(spend&&((m==='GET'&&!spend[2])||(m==='POST'&&spend[2]))&&holdOnly(url.searchParams,!spend[2]))return route('pool-operation',origin+'|'+spend[1]);
    if(m==='POST'&&suffix==='/assets')return route('pool-operation',origin+'|asset|'+digest(body??''));
    if(m==='GET'&&suffix==='/solver-registry')return route('discovery',origin+suffix);
    if(m==='POST'&&suffix==='/rendezvous')return route('swap',origin+suffix+'|'+digest(body??''));

@@ -49,14 +49,15 @@ test('the epoch /status carries these paths and these values',async()=>{
  assert.deepEqual(pathsOf(status).sort(),[
   'fundingAddress','message','minimumFundingSats','network.arkUrl','network.dust','network.emulatorKey','network.emulatorUrl','network.emulatorVersion','network.exitDelay.type','network.exitDelay.value',
   'network.nativeAdmission','network.network','network.operatorMaxWeight','network.serverKey','network.weightLimit','phase','pool.address','pool.batches','pool.batchesInEpoch','pool.epoch','pool.epochLen',
-  'pool.erCount','pool.head.txid','pool.head.value','pool.head.vout','pool.heapBytes','pool.instance','pool.maxReserves','pool.nullifiers','pool.operator','pool.padding','pool.pending','pool.prevNoteRoot','pool.reserves',
+  'pool.erCount','pool.head.txid','pool.head.value','pool.head.vout','pool.instance','pool.maxReserves','pool.nullifiers','pool.operator','pool.padding','pool.pending','pool.prevNoteRoot','pool.reserves',
   'pool.root','pool.rsCount','pool.script','pool.token','proving.batch.wasm','proving.batch.zkey','proving.batchJoin.wasm','proving.batchJoin.zkey','proving.batchRecover.wasm','proving.batchRecover.zkey',
   'proving.join.wasm','proving.join.zkey','proving.spend.wasm','proving.spend.zkey','version',
  ],'pool.instance is new on purpose: the opening a wallet compares a 404 against');
  const instance=(status as {pool:{instance:unknown}}).pool.instance;assert.equal(typeof instance,'string');assert.match(instance as string,/^[0-9a-f]{16}$/);
  const {proving,pool,...top}=without(status,'network') as Record<string,any>,pair=(c:string)=>({wasm:sha(`${c}.wasm`),zkey:sha(`${c}.zkey`)});
  assert.deepEqual(top,{version:1,phase:'ready',message:'The rollup pool is open.',minimumFundingSats:2000,fundingAddress:'tark1operator'});
- assert.deepEqual(without(pool,'heapBytes','instance','lastBatch','pending','padding'),{
+ assert.deepEqual([pool.pending,pool.padding],[0,0],'the public answer keeps both keys and answers 0');
+ assert.deepEqual(without(pool,'instance','pending','padding'),{
   token,operator:'462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b',
   address:'tark1qqdcf32k0vfxgsyet5ldt246q4jaw8scx3sysx0lnstlt6w4m5rc7yrkfkntpvyg80edjkwexza06ca6cl5g3nmusp00k8cvqc75fta7ym2rzt',
   script:'512010764da6b0b0883bf2d959d930bafd63bac7e888cf7c805efb1f0c063d44afbe',batches:202,root:'5867867729133052292667243496802579568941844556107288965176322207124614318495',
@@ -167,8 +168,9 @@ test('the scan of a batch the operator wrote carries its ciphertext hints',async
   [453,'29d4be07aa39a125d6d43c0054d9135d8bfb8da380e63a68ed0e1ccdf2626aa7',0,'f9da7106d91570108cea6f1be4bc9734665dc02be4955bbb9cd406d97aa69416','1c8604ccbc631342a87af93bd01fffb740476b97a4c0cf8ecd7648f409808b37']);
 });
 
-test('the status of a pool that wrote a batch carries lastBatch with these paths',async()=>{
- const {request}=await freshWorld();await landedBatch();
- const {lastBatch}=(await json(request,'/status')).pool;
+test('a pool that wrote a batch keeps lastBatch with these paths for its own log, and the public answer leaves it out',async()=>{
+ const {request,service}=await freshWorld();await landedBatch();
+ const lastBatch=service.status().pool!.lastBatch!;
  assert.deepEqual([Object.keys(lastBatch).sort(),lastBatch.batch,lastBatch.rotated],[['at','batch','proveMs','publishMs','rotated','waitedMs'],0,false]);
+ assert.equal('lastBatch' in (await json(request,'/status')).pool,false);
 });

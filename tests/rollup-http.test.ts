@@ -33,10 +33,10 @@ test('the rollup API is closed until the service exists, and refuses cross-origi
  const closed=await serve(undefined);t.after(closed.close);
  assert.equal((await fetch(closed.base+'/status')).status,503);
  const lastBatch={batch:3,at:1,waitedMs:2,proveMs:4,publishMs:5};
- const open=await serve({ready:()=>true,status:()=>({version:1,phase:'ready',message:'',minimumFundingSats:2000,pool:{lastBatch}} as never)});t.after(open.close);
+ const open=await serve({ready:()=>true,status:()=>({version:1,phase:'ready',message:'',minimumFundingSats:2000,pool:{token:'t',pending:4,padding:9,lastBatch,heapBytes:7}} as never)});t.after(open.close);
  const answered=await fetch(open.base+'/status');
  assert.equal(answered.status,200);
- assert.deepEqual((await answered.json()).pool.lastBatch,lastBatch,'the last batch\'s timings reach the status endpoint');
+ assert.deepEqual((await answered.json()).pool,{token:'t',pending:0,padding:0},'the public status answers 0 for the two keys older apps hold in their type and leaves the other two out');
  assert.equal((await post(open.base+'/spends',spend,'https://evil.example')).status,403);
 });
 
@@ -58,6 +58,37 @@ test('a listed origin may read and write cross-origin; every other origin is sti
  assert.match(refused.headers.get('vary')??'',/origin/i);assert.match((await fetch(api.base+'/status')).headers.get('vary')??'',/origin/i);
  assert.throws(()=>createRollupRouter(()=>undefined,{allowedOrigins:['not an origin']}),/Invalid URL/);
  assert.throws(()=>createRollupRouter(()=>undefined,{allowedOrigins:['file:///x']}),/not an http\(s\) origin/);
+});
+
+test('a read may ask the pool to hold it, for at most twenty seconds, and never from behind the gateway',async(t)=>{
+ const held:number[]=[],id='ab'.repeat(16),status=()=>({version:1,phase:'ready',message:''} as never);
+ const stub={ready:()=>true,status,spend:()=>({status:'pending'}),settled:async(_id:string,ms:number)=>{held.push(ms);}};
+ const api=await serve(stub as never);t.after(api.close);
+ const read=async(base:string,query='')=>(await fetch(`${base}/spends/${id}${query}`)).json();
+ assert.deepEqual(await read(api.base,'?wait=20'),{status:'pending'});
+ await read(api.base,'?wait=5');await read(api.base,'?wait=99');
+ for(const query of ['','?wait=','?wait=abc','?wait=100','?wait=1x','?wait=-1','?wait=1&wait=2','?wait[0]=1'])await read(api.base,query);
+ assert.deepEqual(held,[20_000,5_000,20_000],'one or two digits ask for a wait, twenty seconds is the most, and anything else asks for none');
+ const older=await serve({ready:()=>true,status,spend:()=>({status:'pending'})} as never);t.after(older.close);
+ assert.deepEqual(await read(older.base,'?wait=20'),{status:'pending'},'a pool that cannot hold a read still answers it');
+ const sealed=await serve(stub as never,{gatewayToken:'tok'},'127.0.0.1');t.after(sealed.close);
+ assert.deepEqual(await (await fetch(`${sealed.base}/spends/${id}?wait=20`,{headers:{'x-shielded-gateway':'tok'}})).json(),{status:'pending'});
+ assert.deepEqual(held,[20_000,5_000,20_000],'a caller behind the gateway is answered at once');
+});
+
+test('a read the pool is holding is let go as soon as its caller leaves',async(t)=>{
+ let gone:AbortSignal|undefined;
+ const status=()=>({version:1,phase:'ready',message:''} as never);
+ const api=await serve({ready:()=>true,status,spend:()=>({status:'pending'}),
+  settled:(_id:string,_ms:number,signal?:AbortSignal)=>{gone=signal;return new Promise<void>(resolve=>signal?.addEventListener('abort',()=>resolve(),{once:true}));}} as never);
+ t.after(api.close);
+ const leave=new AbortController(),read=fetch(`${api.base}/spends/${'ab'.repeat(16)}?wait=20`,{signal:leave.signal});
+ for(let n=0;n<100&&!gone;n++)await settled();
+ assert.ok(gone,'the read reached the hold');
+ leave.abort();await assert.rejects(read);
+ const letGo=await new Promise<boolean>(resolve=>{const timer=setTimeout(()=>resolve(false),5_000);
+  if(gone!.aborted)return resolve(true);gone!.addEventListener('abort',()=>{clearTimeout(timer);resolve(true);},{once:true});});
+ assert.equal(letGo,true,'the hold is let go well inside the twenty seconds it asked for');
 });
 
 test('proving keys are served from any key directory, including one under a dot-directory',async(t)=>{

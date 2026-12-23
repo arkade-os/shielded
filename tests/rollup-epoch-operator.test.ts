@@ -161,6 +161,23 @@ test('a quiet pool batches the first spend at once, and the next one batchWaitMs
  assert.ok(tick&&'txid' in tick,JSON.stringify(tick));
 });
 
+test('a batch takes its kind\'s turn when its slots are picked, and gives it back when it is undone',async t=>{
+ let clock=1_000_000,down=false;
+ const slow={prove:async()=>{if(down)throw new Error('prover down');clock+=8_000;return proof;}};
+ const w=await world(64),op=await w.open(t,{batchWaitMs:10_000,now:()=>clock,prover:{spend:slow,join:slow,recover:slow}});
+ await land(op,'spend',[fastSpend(op.state)]);
+ // Picked at 1_000_000 and landed eight seconds later, so three more seconds make the next batch's turn.
+ clock+=3_000;await op.submit(fastSpend(op.state));op.addPadding(padsFor(op.state,'spend',BATCH_SLOTS-1));
+ const second=await op.tick();
+ assert.ok(second&&'txid' in second,JSON.stringify(second));
+ clock+=3_000;down=true;
+ await op.submit(fastSpend(op.state));op.addPadding(padsFor(op.state,'spend',BATCH_SLOTS-1));
+ await assert.rejects(op.tick(),/prover down/);
+ down=false;
+ const third=await op.tick();
+ assert.ok(third&&'txid' in third,'the undone batch gave the turn back, so its slots go on the turn it took');
+});
+
 test('each kind keeps its own clock, so a spend batch never delays a join',async t=>{
  let clock=1_000_000;
  const w=await world(64),op=await w.open(t,{batchWaitMs:10_000,joinWaitMs:60_000,now:()=>clock});

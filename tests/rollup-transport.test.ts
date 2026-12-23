@@ -36,6 +36,13 @@ test('a batch settles as soon as it is seen landed, without waiting on an emulat
  assert.equal(looks,after,'looking stops once the answer is in');
 });
 
+test('the first seconds after a batch is sent are looked at closely, not once every two seconds',async()=>{
+ let looks=0;
+ const t0=Date.now();
+ assert.equal(await landedOrAnswered(new Promise<string>(()=>{}),async()=>++looks>=3?'landed':undefined),'landed');
+ assert.ok(Date.now()-t0<1500,`three looks took ${Date.now()-t0} ms`);
+});
+
 test('only the emulator answering with its own error body is a refusal; a dead link or a proxy page is not',()=>{
  assert.equal(emulatorRefused(new Error('Failed to submit tx to emulator: {"code":13, "message":"internal error", "details":[]}')),true);
  assert.equal(emulatorRefused(new Error('Failed to submit tx to emulator: <html><body><h1>502 Bad Gateway</h1></body></html>')),false);

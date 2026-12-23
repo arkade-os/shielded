@@ -35,7 +35,7 @@ function walletPool(epochLen=4){
  const fake=epochPool(hash,epochLen),bodies:Body[]=[],refused:string[]=[],queued:{id:string;spend:PoolSpend}[]=[],landed=new Map<string,{batch:number;txid:string}>();
  let gate=Promise.resolve();
  const fetcher=(async(url:string,init?:RequestInit)=>{
-  const path=String(url).replace('/api/rollup',''),polled=/^\/spends\/([0-9a-f]+)$/.exec(path)?.[1];
+  const path=String(url).replace('/api/rollup',''),polled=/^\/spends\/([0-9a-f]+)(?:\?[^/]*)?$/.exec(path)?.[1];
   if(init?.method==='POST'&&path==='/spends'){
    const body=JSON.parse(String(init.body));bodies.push(body);
    if('root' in body.slot)return answer(400,{error:'An epoch slot names its anchor, not a root.'});
