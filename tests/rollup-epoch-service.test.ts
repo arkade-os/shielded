@@ -530,7 +530,7 @@ test('an old spend whose landing the journal cannot store at first stays pending
  await new Promise(resolve=>setTimeout(resolve,2500));
  assert.deepEqual(again.spend(spend.id),{status:'pending'});
  full=false;await until('it is settled',()=>again.spend(spend.id)?.status!=='pending',net);
- assert.deepEqual([again.spend(spend.id)?.status,again.spend(spend.id)?.batch],['included',0]);
+ assert.deepEqual([again.spend(spend.id)?.status,again.spend(spend.id)?.batch],['included',0]);again.close();
 });
 
 /** Another operator's batch takes the head of the pool in `directory`, which is closed or has yet to notice. */
@@ -680,6 +680,12 @@ test('a dropped deposit whose correction to included cannot be written still rea
  await until('the kept plan is adopted',()=>service.status().pool!.batches===1,net);
  assert.deepEqual(service.spend(id),{status:'included',batch:0,txid:receipt.txid});
  service.close();assert.equal(JSON.parse(readFileSync(join(directory,'spends',`${id}.json`),'utf8')).status,'dropped','the correction was not written');
+ const read=fs.readFileSync;let busy=true,opened=false;
+ t.mock.method(fs,'readFileSync',(...args:Parameters<typeof fs.readFileSync>)=>{const path=String(args[0]);opened||=path.includes('spends');if(busy&&opened&&path.endsWith(join('batches','0.json')))throw Object.assign(new Error('EMFILE: too many open files'),{code:'EMFILE'});return read(...args);});
+ syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+ const blind=await reopen(net,directory);
+ assert.equal(blind.spend(id)?.status,'dropped','while the batch that tells cannot be read, the answer stays what it was');
+ blind.close();busy=false;
  assert.deepEqual((await reopen(net,directory)).spend(id),{status:'included',batch:0,txid:receipt.txid},'a restart must not take back a landing the pool already served');
 });
 

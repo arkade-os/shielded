@@ -445,19 +445,18 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   const paid=kind==='recover'?[]:clients.filter(s=>s.slot.rCur).map(s=>s.slot.rCur!).filter((r,i,all)=>all.findIndex(other=>sameRef(other,r))===i);
   // Every root this batch's payments name gets a slot of its own while places last: the kept one that names it, or one built below.
   const cover=paid.flatMap(r=>padding[kind].find(s=>sameRef(s.slot.rCur!,r))??[]),named=paid.filter(r=>!cover.some(s=>sameRef(s.slot.rCur!,r)));
-  const spares=[...cover,...padding[kind].filter(s=>!cover.includes(s))].slice(0,o.makePad?Math.max(0,places-named.length):places);
+  const spares=[...cover,...padding[kind].filter(s=>!cover.includes(s))].slice(0,o.makePad?Math.min(places,Math.max(cover.length,places-named.length)):places);
   if(spares.length<places&&!o.makePad)throw new Error('padding');
-  padding[kind]=padding[kind].filter(s=>!spares.includes(s));
   const ages=kind==='recover'?[]:clients.filter(s=>s.slot.rCur).map(s=>ageOf(s.slot.rCur!));
   let made:MadePadding[]=[];
   if(places>spares.length){
    const padded=kind as 'spend'|'join';
-   try{made=await buildPadding(padded,places-spares.length,named,[...padAges[padded],...ages]);}
-   catch(error){padding[kind].unshift(...spares);throw error;}
+   made=await buildPadding(padded,places-spares.length,named,[...padAges[padded],...ages]);
   }
   const spends=(o.order??shuffleRollupUnits)([...chosen.units,...[...spares,...made.map(m=>m.spend)].map(s=>[s])]).flat();
   const selection={spends,...(chosen.asset?{asset:chosen.asset}:{}),legs:rollupBatchLegs(spends as unknown as RollupSpend[])};
   const deposits=spends.filter(s=>s.coin);
+  padding[kind]=padding[kind].filter(s=>!spares.includes(s));
   pending[kind]=pending[kind].filter(s=>!clients.includes(s));inflight=clients;inflightPadding=[...spares];inflightAges=ages;inflightKind=kind;
   const archive=journal.status().archive,reserveCoin=selection.asset?archive.reserves[selection.asset]:undefined;
   let submitted=false,applied=false,evict=false;
@@ -517,7 +516,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  const readKept=(name:string)=>{
   try{
    const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;
-   if(!plan.record.slots.every(s=>typeof s.publics[0]==='string'))throw new Error('its record names no statements');
+   if(plan.record.slots.length!==(plan.record.kind==='recover'?1:BATCH_SLOTS)||!plan.record.slots.every(s=>typeof s.publics[0]==='string'))throw new Error('its record does not name every statement');
    return {plan,head:headOf(plan)};
   }catch(error){
    if(!unread.has(name)){console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);unread.set(name,journal.status().archive.head.txid);}

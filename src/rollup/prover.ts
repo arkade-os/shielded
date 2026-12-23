@@ -69,8 +69,8 @@ export function createWitnessProgram(wasm:string,worker=WORKER,fallback=runChild
    await ended(c);
    if(closed)throw failed;
    console.warn(`[rollup] The witness program of ${basename(wasm)} was lost (${failed.message}); the command line does this request.`);
-   // The same step the program is given `limitMs` for, so losing the program costs at most that much again.
-   await fallback(process.execPath,[cli,'wtns','calculate',wasm,input,output],limitMs,ending.signal);
+   // The command line loads the circuit first, so it has the limit of any proving process and not the program's.
+   await fallback(process.execPath,[cli,'wtns','calculate',wasm,input,output],undefined,ending.signal);
   },
   restart:stop,
   close(){closed=true;ending.abort();stop();},

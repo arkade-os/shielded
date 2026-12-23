@@ -499,6 +499,18 @@ test('a kept slot that names a payment\'s root is taken before the others, and a
  const named=recordAt(w,2).slots.map(s=>s.rCur!.root);
  assert.deepEqual(roots.map(r=>named.filter(n=>n===String(r.root)).length),[2,2]);
  assert.equal(maker.made.length-built,1,'only the root without a kept slot had one built');
+ const before=maker.made.length;op.addPadding([{...naming(roots[0]!),receivedAt:Infinity}]);
+ for(let n=0;n<BATCH_SLOTS-1;n++)await op.submit(naming(roots[n%2]!));
+ assert.ok('txid' in (await op.tick())!);
+ assert.equal(maker.made.length-before,0,'the kept slot fills the one place left, though the other root has none');
+});
+
+test('kept slots stay kept when a batch cannot be put together',async t=>{
+ const w=await world(64),maker=w.padMaker();let fault='';
+ const op=await w.open(t,{makePad:(...args)=>{if(fault==='pad')throw new Error(fault);return maker.make(...args);},order:units=>{if(fault==='order')throw new Error(fault);return units;}});
+ op.addPadding(padsFor(op.state,'spend',3));await op.submit(fastSpend(op.state));
+ for(fault of ['pad','order']){await assert.rejects(op.tick(),new RegExp(fault));assert.equal(op.padding('spend'),3,fault);}
+ fault='';assert.ok('txid' in (await op.tick())!,'and the next try lands');
 });
 
 test('a padding proof that comes long after the batch proof still lands the batch, and one that fails twice is proved again',async t=>{
@@ -1109,7 +1121,7 @@ test('a kept plan that failed to read once is read again, so a later follow stil
 test('while a kept plan cannot be read, what may still land is unknown, until the head it could spend is gone',async t=>{
  const {w,op,mine}=await abandonedLate(t),path=join(w.dir,'abandoned',`${landedTx(w,0).tx.id}.json`),text=readFileSync(path,'utf8'),plan=JSON.parse(text);
  t.mock.method(console,'warn',()=>{});
- for(const broken of ['{"version":1,"req',JSON.stringify({...plan,record:{}}),JSON.stringify({...plan,record:{slots:[null]}})]){
+ for(const broken of ['{"version":1,"req',JSON.stringify({...plan,record:{}}),JSON.stringify({...plan,record:{slots:[null]}}),JSON.stringify({...plan,record:{...plan.record,slots:[]}}),JSON.stringify({...plan,record:{...plan.record,slots:plan.record.slots.slice(1)}})]){
   writeFileSync(path,broken);assert.equal(op.undecided(),undefined,broken.slice(0,20));
  }
  writeFileSync(path,text);assert.ok(op.undecided()!.has(String(mine.publics[0])),'readable again');

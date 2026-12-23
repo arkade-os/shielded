@@ -66,13 +66,14 @@ test('a program that dies or answers an error still answers through the command 
 });
 
 test('a request a running program never answers is answered by the command line within the time limit, and the next one by a fresh program',async t=>{
- const {file,log,lines}=bench(t),calls:string[][]=[];
- const program=createWitnessProgram(`once|${log}`,stub,async(_f,args)=>{calls.push(args);writeFileSync(args[5]!,'command line');},8000);
+ const {file,log,lines}=bench(t),calls:string[][]=[],limits:unknown[]=[];
+ const program=createWitnessProgram(`once|${log}`,stub,async(_f,args,limit)=>{calls.push(args);limits.push(limit);writeFileSync(args[5]!,'command line');},8000);
  t.after(()=>program.close());
  await program.calculate(file('input.json'),file('one.wtns'));
  assert.deepEqual([calls.length,lines().length],[0,1],'the running program answered the first request itself');
  await program.calculate(file('input.json'),file('two.wtns'));
  assert.deepEqual([calls.length,readFileSync(file('two.wtns'),'utf8')],[1,'command line'],'the request it owed was done once by the command line');
+ assert.deepEqual(limits,[undefined],'which has the time of any proving process, not the program\'s');
  assert.deepEqual(lines().map(gone),[true],'and the program that owed it is gone');
  await program.calculate(file('input.json'),file('three.wtns'));
  assert.deepEqual([calls.length,lines().length],[1,2],'the next request is answered by a fresh program');

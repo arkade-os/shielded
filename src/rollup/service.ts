@@ -281,7 +281,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const entry={status:record.status,nullifier:record.nullifier,...(statement?{statement}:{}),...(record.from!==undefined?{from:record.from}:{}),at:record.at,...(record.batch!==undefined?{batch:record.batch}:{}),...(record.txid?{txid:record.txid}:{}),...(record.reason?{reason:record.reason}:{})};
    tracked.set(record.id,entry);entered.set(record.id,performance.now());
    // A landing whose correction to included could not be written is read back from the batches, as included() does.
-   if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){const carried=carriedBy(entry.statement,entry.from);if(carried){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
+   if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){let carried:ReturnType<typeof carriedBy>;try{carried=carriedBy(entry.statement,entry.from);}catch{continue;}if(carried){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
    if(record.status!=='pending'||!record.spend)continue;
    if(old){conclude(record.id,entry,()=>undecided,'It waited over an hour and then the pool restarted; build it again.');continue;}
    if(conclude(record.id,entry,()=>undecided))continue;
