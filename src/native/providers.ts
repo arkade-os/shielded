@@ -116,17 +116,17 @@ export class IsolatedIndexerProvider extends RestIndexerProvider {
   if(!record||record.closed)throw new Error('Native subscription not found');this.subscriptions.set(id,record);
   const update=record.tail.catch(()=>{}).then(async()=>{
    const added:string[]=[];let failure:unknown;
-   const cancelled=()=>record.closed||signal?.aborted?signal?.reason??new DOMException('Subscription cancelled','AbortError'):undefined;
+   const cancelled=()=>record.closed||signal?.aborted?{reason:signal?.reason??new DOMException('Subscription cancelled','AbortError') as unknown}:undefined;
    try{
-    const stop=cancelled();if(stop)throw stop;
+    const stop=cancelled();if(stop)throw stop.reason;
     // Four at a time: a registration that fails stops the others starting, and one that lands after the failure gives its reservation back here rather than in the rollback.
     await mapItems([...new Set(scripts)].filter(script=>!record.entries.has(script)),async script=>{
      if(failure!==undefined)return;
-     const early=cancelled();if(early){failure??=early;return;}
+     const early=cancelled();if(early){failure??=early.reason;return;}
      let remote:string|null=null;
      if(streamReservations<this.streams){streamReservations++;try{remote=await this.base.subscribeForScripts([script],undefined,signal);}catch(error){streamReservations--;failure??=error;return;}}
      const late=cancelled();
-     if(late||failure!==undefined){if(remote){streamReservations--;await this.base.unsubscribeForScripts(remote).catch(()=>{});}if(late)failure??=late;return;}
+     if(late||failure!==undefined){if(remote){streamReservations--;await this.base.unsubscribeForScripts(remote).catch(()=>{});}if(late)failure??=late.reason;return;}
      record.entries.set(script,remote);added.push(script);for(const stream of record.streams)stream.attach(script,remote);
     });
     if(failure!==undefined)throw failure;

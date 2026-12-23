@@ -514,7 +514,7 @@ export class ShieldedWallet extends Wallet {
  private upkeep(nullifiers:bigint[],built:EpochBuiltSpend){const run=this.submit([{built}],()=>{},MERGE_WAIT_MS);this.hold(nullifiers,{settled:()=>run});this.changed();return run;}
  /** Only a sync begun after a hold was left can have seen its spend land; each held note is this one sync's, so an overlapping one cannot free a note reserved again since. */
  private takeHeld(){const due=new Map(this.heldUntilSync??[]);this.heldUntilSync?.clear();return due;}
- private putBackHeld(due:ReadonlyMap<bigint,number>){for(const [nullifier,at] of due)(this.heldUntilSync??=new Map()).set(nullifier,at);}
+ private putBackHeld(due:ReadonlyMap<bigint,number>){const held=this.heldUntilSync??=new Map<bigint,number>();for(const [nullifier,at] of due)held.set(nullifier,Math.max(at,held.get(nullifier)??0));}
  /** The one read every note choice waits for after an open that trusted an earlier session's status; it is the first auto-shield's read in all but a stalled start-up, and it fails the choice rather than offering a note the pool may already have spent. */
  private async checkHere(){
   if(this.checked)return;

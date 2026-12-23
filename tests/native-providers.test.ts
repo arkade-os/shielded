@@ -155,11 +155,13 @@ test('a live logical subscription receives scripts added later on separate serve
  await p.unsubscribeForScripts(id,['a']);assert.deepEqual(removed,['remote-a']);
  await iterator.return?.();assert.equal(abort.signal.aborted,false);await p.unsubscribeForScripts(id);assert.deepEqual(removed,['remote-a','remote-b']);
 });
-test('an aborted subscription creation cleans up its late server id',async()=>{
- let release!:(id:string)=>void;const removed:string[]=[],base=new RestIndexerProvider('https://ark.example');
- base.subscribeForScripts=()=>new Promise(r=>{release=r;});base.unsubscribeForScripts=async id=>{removed.push(id);};
- const p=new IsolatedIndexerProvider('https://ark.example',undefined,base),abort=new AbortController(),pending=p.subscribeForScripts(['a'],undefined,abort.signal);
- await new Promise(r=>setTimeout(r,0));abort.abort();release('late');await assert.rejects(pending,/abort|cancel/i);assert.deepEqual(removed,['late']);
+test('an aborted subscription creation cleans up its late server id, whatever the reason was',async()=>{
+ for(const reason of [undefined,false]){
+  let release!:(id:string)=>void;const removed:string[]=[],base=new RestIndexerProvider('https://ark.example');
+  base.subscribeForScripts=()=>new Promise(r=>{release=r;});base.unsubscribeForScripts=async id=>{removed.push(id);};
+  const p=new IsolatedIndexerProvider('https://ark.example',undefined,base),abort=new AbortController(),pending=p.subscribeForScripts(['a'],undefined,abort.signal);
+  await new Promise(r=>setTimeout(r,0));abort.abort(reason);release('late');await assert.rejects(pending,error=>error===abort.signal.reason);assert.deepEqual(removed,['late']);
+ }
 });
 test('retiring a logical stream rejects an already waiting next call',async()=>{
  const base=new RestIndexerProvider('https://ark.example');base.getVtxos=async()=>({vtxos:[]});base.subscribeForScripts=async()=> 'remote';base.getSubscription=(_id,signal)=>{const queue=new AsyncQueue<SubscriptionResponse>();signal.addEventListener('abort',()=>queue.end(),{once:true});return queue;};

@@ -393,6 +393,18 @@ test('a private catch-up whose status read fails keeps its notes held',async()=>
  assert.deepEqual([...wallet.heldUntilSync.keys()],[7n],'a note released on a read that never answered could be spent twice');
 });
 
+test('a hold left while a catch-up runs keeps its own place when that catch-up fails',async()=>{
+ const {wallet,slowStatus}=tickRig(141,141,nativeStub());
+ Object.assign(wallet,{changed(){},statusAt:Date.now(),notes:{release(){}}});
+ wallet.heldUntilSync=new Map([[7n,++wallet.ordinal]]);
+ let fail=()=>{};slowStatus(new Promise<void>((_resolve,reject)=>{fail=()=>reject(new Error('the pool did not answer'));}));
+ const moved=wallet.syncIfMoved();await flush();
+ const later=++wallet.ordinal;wallet.heldUntilSync.set(7n,later);
+ fail();
+ await assert.rejects(moved,/the pool did not answer/);
+ assert.deepEqual([...wallet.heldUntilSync],[[7n,later]]);
+});
+
 test('a private sync whose history read fails keeps its notes held',async()=>{
  const {wallet}=tickRig(140,141,nativeStub()),released:bigint[][]=[];
  Object.assign(wallet,{changed(){},statusAt:Date.now(),notes:{release:(free:readonly bigint[])=>released.push([...free])},
