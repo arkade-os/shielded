@@ -20,7 +20,7 @@ import type {RollupEpochRecord,RollupEpochRecordSlot} from '../packages/protocol
 import {assetFieldOfId,destinationFieldOf,groupIdOf,noteOf,statementOf} from '../packages/protocol/src/rollup/notes.ts';
 import {ctDigestOf,openRollupNotes,ROLLUP_RECORD_BYTES,rollupRecipientOf,sealRollupNotes,type RollupNote,type RollupRecipient} from '../packages/protocol/src/rollup/wallet.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupPublicItems,rollupWitness,ROLLUP_STATE_PACKET,type RollupCoin,type SnarkProof} from '../src/rollup/covenant.ts';
-import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS,ROLLUP_PAD_TRIES,ROLLUP_QUICK_REFUSAL_MS,ROLLUP_RESEND_GRACE_MS,slotOf,type RollupEpochSpend,type RollupTransport} from '../src/rollup/epoch-operator.ts';
+import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS,ROLLUP_PAD_LIMIT_MS,ROLLUP_PAD_TRIES,ROLLUP_QUICK_REFUSAL_MS,ROLLUP_RESEND_GRACE_MS,slotOf,type RollupEpochSpend,type RollupTransport} from '../src/rollup/epoch-operator.ts';
 import {headCommitment} from '../src/rollup/epoch-snapshot.ts';
 import {readEpochBatchTx} from '../src/rollup/external.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
@@ -458,7 +458,8 @@ test('a batch keeps no padding across a landing, and builds its own instead',asy
 test('the pads of an undone batch are proved once and carry its retry',async t=>{
  const w=await world(64),maker=w.padMaker();
  let fail=true;
- const stub={prove:async()=>{if(fail){fail=false;throw new Error('prover down');}return proof;}};
+ // The stand-in pads are proved within one turn of the event loop, so this batch proof fails after the last of them.
+ const stub={prove:async()=>{if(fail){fail=false;await new Promise(r=>setTimeout(r,50));throw new Error('prover down');}return proof;}};
  const op=await w.open(t,{makePad:maker.make,prover:{spend:stub,join:stub,recover:stub}});
  await op.submit(fastSpend(op.state));
  await assert.rejects(op.tick(),/prover down/);
@@ -492,6 +493,51 @@ test('a padding proof that comes long after the batch proof still lands the batc
   assert.ok(tick&&'txid' in tick,`${label}: ${JSON.stringify(tick)}`);
   assert.equal(recordAt(w,0).slots.length,BATCH_SLOTS,label);
  }
+});
+
+test('a batch whose own proof failed starts no further padding proof, and its retry proves only what is missing',async t=>{
+ const w=await world(64),maker=w.padMaker();
+ let fail=true,started=0;
+ const stub={prove:async()=>{if(fail){fail=false;throw new Error('prover down');}return proof;}};
+ const makePad=async(...args:Parameters<typeof maker.make>)=>{const pad=await maker.make(...args);return {...pad,prove:async()=>{started++;await new Promise(r=>setTimeout(r,20));return pad.prove();}};};
+ const op=await w.open(t,{makePad,prover:{spend:stub,join:stub,recover:stub}});
+ await op.submit(fastSpend(op.state));
+ await assert.rejects(op.tick(),/prover down/);
+ assert.deepEqual([started,op.padding('spend')],[1,1],'the one that was running ends and is kept');
+ assert.ok('txid' in (await op.tick())!,'the retry lands');
+ assert.equal(started,BATCH_SLOTS-1);
+});
+
+test('padding that takes too long ends the turn of its batch, and what was proved shortens the next one',async t=>{
+ let clock=1_000_000;
+ const w=await world(64),maker=w.padMaker(),step=ROLLUP_PAD_LIMIT_MS/4;
+ const makePad=async(...args:Parameters<typeof maker.make>)=>{const pad=await maker.make(...args);return {...pad,prove:async()=>{clock+=step;return pad.prove();}};};
+ const op=await w.open(t,{makePad,now:()=>clock}),mine=fastSpend(op.state);
+ await op.submit(mine);
+ await assert.rejects(op.tick(),/padding was not proved within 15 minutes/);
+ assert.deepEqual([op.pendingIds(),op.padding('spend'),op.state.batchCount],[[mine.id],4,0],'the payment waits, and four slots are ready');
+ await assert.rejects(op.tick(),/padding was not proved/);
+ assert.equal(op.padding('spend'),8);
+ assert.ok('txid' in (await op.tick())!);
+});
+
+test('a batch that only a later tick finds landed counts its payments\' ages too',async t=>{
+ const w=await world(64),found=new Map<string,StockNativeReceipt>();let lose=false;
+ const transport:RollupTransport={...w.transport,lookup:async request=>found.get(request.arkTx),
+  submit:async(request,first)=>{const receipt=await w.transport.submit(request,first);if(!lose)return receipt;found.set(request.arkTx,receipt);throw new Error('proxy timeout');}};
+ const op=await w.open(t,{transport,makePad:w.padMaker().make}),first={epoch:0,root:op.state.latestRoot()};
+ await op.submit(fastSpend(op.state));
+ assert.ok('txid' in (await op.tick())!,'batch 0 moves the root');
+ lose=true;
+ for(let n=0;n<BATCH_SLOTS-1;n++)await op.submit(spendOf(deposit(op.state,0n,{},first)));
+ assert.match(await blocked(op),/proxy timeout/);
+ lose=false;
+ assert.equal(await landsAs(op),1,'the next tick finds it landed');
+ const newest=String(op.state.latestRoot());
+ await op.submit(fastSpend(op.state));
+ assert.equal(await landsAs(op),2);
+ // Nine of the eleven ages to draw from are those of batch 1: eight draws that all miss them have a chance near 10^-6.
+ assert.ok(recordAt(w,2).slots.some(s=>s.rCur!.root!==newest));
 });
 
 test('a padding proof that keeps failing undoes the batch, leaves its payments queued in order, and the next batch lands',async t=>{

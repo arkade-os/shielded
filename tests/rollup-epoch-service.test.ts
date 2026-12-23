@@ -20,7 +20,7 @@ import {statementOf} from '../packages/protocol/src/rollup/notes.ts';
 import {nullifierHint} from '../packages/protocol/src/rollup/scan.ts';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupWitness,type SnarkProof} from '../src/rollup/covenant.ts';
-import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS} from '../src/rollup/epoch-operator.ts';
+import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS,ROLLUP_RESEND_GRACE_MS} from '../src/rollup/epoch-operator.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
 import {EPOCH_KEY_FILES,openRollupService,rollupDepositFeeFromEnv,rollupEpochLenOf,rollupEpochPin,rollupGenesisOf,rollupProvingOf,rollupSpecOf,type RollupService} from '../src/rollup/service.ts';
 import {encodeEpochSpend,openSpendStore} from '../src/rollup/spend-store.ts';
@@ -475,6 +475,21 @@ test('an id leaves the table after an hour of elapsed time in this opening',asyn
  assert.equal(service.spend(spend.id)?.status,'included','not before the hour');
  ageMonotonic(t,3_700_000);t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,500));
  assert.equal(service.spend(spend.id),undefined);
+});
+
+test('a spend the operator still holds stays known past the hour, and its result for an hour after it lands',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-held-'),service=await ready(net,directory,keySet('epoch'),'64'),sent=net.transport.submit;
+ t.after(()=>{net.transport.submit=sent;});
+ net.transport.submit=async()=>{throw new Error('proxy timeout');};
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored;
+ await service.submit(spend as never);await until('its batch waits for an answer',()=>net.logs.some(line=>line.includes('proxy timeout')),net);
+ const wait=setTimeout,turn=async()=>{t.mock.timers.tick(1000);await new Promise(resolve=>wait(resolve,500));};
+ await freezeTicks(t,['setTimeout','Date']);ageMonotonic(t,3_700_000);await turn();
+ assert.deepEqual(service.spend(spend.id),{status:'pending'},'an hour is no reason to forget a spend that can still land');
+ net.transport.submit=sent;t.mock.timers.setTime(Date.now()+ROLLUP_RESEND_GRACE_MS);
+ for(let n=0;n<20&&service.spend(spend.id)?.status!=='included';n++)await turn();
+ await turn();
+ assert.equal(service.spend(spend.id)?.status,'included','and its result can still be read');
 });
 
 test('a pool closed while restore() runs settles no later record either',async t=>{

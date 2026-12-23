@@ -229,7 +229,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  const sessions=new Map<string,Session>(),tracked=new Map<string,RollupSpendStatus&{nullifier:string;statement?:string;from?:number;at:number}>(),store=openSpendStore(join(o.directory,'spends'));
  // The spend is tracked in memory by now, so a failed write must neither refuse it nor stop a landing, a drop or a restart that settles it.
  // A record stuck on a failing volume is retried every tick, so each warning is logged once per spend.
- // When an id entered this opening's table, on the monotonic clock: a stepped wall clock must not make the table forget early.
+ // When an id entered this opening's table or last changed, on the monotonic clock: a stepped wall clock must not make the table forget early.
  const entered=new Map<string,number>(),admitting=new Map<string,symbol>(),warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
  const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){warn(record.id,'save-'+record.status,`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
  const removeRecord=(id:string)=>{try{store.remove(id);return true;}catch(error){warn(id,'remove',`warning: the record of spend ${id} could not be removed (${(error as Error).message}).`);return false;}};
@@ -238,7 +238,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   const t=tracked.get(id);if(!t)return;const n={...t,...patch};
   // A drop a restart could revive from the stale pending record is served only once that record is gone.
   if(!saveRecord({id,status:n.status==='signing'?'pending':n.status,nullifier:n.nullifier,...(n.statement?{statement:n.statement}:{}),...(n.from!==undefined?{from:n.from}:{}),at:n.at,...(n.batch!==undefined?{batch:n.batch}:{}),...(n.txid?{txid:n.txid}:{}),...(n.reason?{reason:n.reason}:{})})&&n.status==='dropped'&&!removeRecord(id)){warn(id,'pending',`warning: spend ${id} stays pending: neither its drop nor the removal of its record was written, so a restart could re-admit it.`);return;}
-  Object.assign(t,patch);
+  Object.assign(t,patch);entered.set(id,performance.now());
  };
  /** The accepted batch whose record carries this very slot, newest first down to the batch count the spend was admitted at, since no batch below that can hold it. A walk the cap cuts short proves nothing either way. */
  const carriedBy=(statement:string,from:number):{batch:number;txid?:string}|'unproven'|undefined=>{
@@ -408,7 +408,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
      if(landed(operator.state,BigInt(t.nullifier)))settleLanded(id,t);
      else settle(id,{status:'dropped',reason:'The operator dropped this spend before it reached a batch; build it again.'});
     }
-    const since=entered.get(id);if(since!==undefined&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
+    const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;

@@ -2,7 +2,7 @@ import {execFile,fork,type ChildProcess} from 'node:child_process';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
+import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import * as snarkjs from 'snarkjs';
@@ -20,8 +20,8 @@ const same=(signals:readonly string[],expected:readonly bigint[])=>signals.lengt
 const cli=join(dirname(createRequire(import.meta.url).resolve('snarkjs')),'cli.cjs');
 /** Far above the slowest proof measured (a 40.7 s join batch through the snarkjs CLI), and still a bound: a renewal, a listing and a follow all wait for the tick a proof runs in. */
 export const CHILD_LIMIT_MS=15*60_000;
-export const runChild=async(file:string,args:string[],limitMs=CHILD_LIMIT_MS)=>{
- try{await promisify(execFile)(file,args,{maxBuffer:16*1024*1024,windowsHide:true,timeout:limitMs,killSignal:'SIGKILL'});}
+export const runChild=async(file:string,args:string[],limitMs=CHILD_LIMIT_MS,signal?:AbortSignal)=>{
+ try{await promisify(execFile)(file,args,{maxBuffer:16*1024*1024,windowsHide:true,timeout:limitMs,killSignal:'SIGKILL',...(signal?{signal}:{})});}
  catch(error){if((error as {killed?:boolean}).killed)throw new Error(`${file} was stopped after ${Math.round(limitMs/1000)} s without finishing.`);throw error;}
 };
 export const WITNESS_LIMIT_MS=60_000;
@@ -35,7 +35,7 @@ const scratch=async<T>(prefix:string,work:(file:(name:string)=>string)=>Promise<
 
 /** Keeps one circuit compiled in a forked program. A request that answers late, errors or loses its program ends that program and is then done once by the command line, whose error is the one the caller sees; the next request forks again. */
 export function createWitnessProgram(wasm:string,worker=WORKER,fallback=runChild,limitMs=WITNESS_LIMIT_MS):WitnessProgram {
- let child:ChildProcess|undefined,closed=false,requests=0;
+ let child:ChildProcess|undefined,closed=false,requests=0;const ending=new AbortController();
  // A child that never started, or one the system will not signal, still answers every request through the command line.
  const ended=(c:ChildProcess)=>new Promise<void>(resolve=>{
   if(c.exitCode!==null||c.signalCode!==null||!c.pid)return resolve();
@@ -44,7 +44,7 @@ export function createWitnessProgram(wasm:string,worker=WORKER,fallback=runChild
   c.on('exit',done);c.on('close',done);c.ref();c.kill('SIGKILL');
  });
  // The program's own errors are the program's, however many it has and whoever is waiting: a request only ever hears the first.
- const start=()=>{const c=fork(worker,[wasm,cli],{execArgv:[],stdio:['ignore','ignore','ignore','ipc']});c.on('error',()=>{});return c;};
+ const start=()=>{const c=fork(worker,[wasm,cli],{execArgv:[],stdio:['ignore','ignore','inherit','ipc']});c.on('error',()=>{});return c;};
  const stop=()=>{const c=child;child=undefined;if(c)void ended(c);};
  const ask=(c:ChildProcess,input:string,output:string)=>new Promise<void>((resolve,reject)=>{
   const id=++requests;
@@ -68,11 +68,12 @@ export function createWitnessProgram(wasm:string,worker=WORKER,fallback=runChild
    // The command line writes the same witness file, so the program must be gone before it starts.
    await ended(c);
    if(closed)throw failed;
+   console.warn(`[rollup] The witness program of ${basename(wasm)} was lost (${failed.message}); the command line does this request.`);
    // The same step the program is given `limitMs` for, so losing the program costs at most that much again.
-   await fallback(process.execPath,[cli,'wtns','calculate',wasm,input,output],limitMs);
+   await fallback(process.execPath,[cli,'wtns','calculate',wasm,input,output],limitMs,ending.signal);
   },
   restart:stop,
-  close(){closed=true;stop();},
+  close(){closed=true;ending.abort();stop();},
  };
 }
 

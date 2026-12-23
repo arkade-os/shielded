@@ -32,12 +32,15 @@ test('the prover proves in a child process and refuses a proof of other public s
  await assert.rejects(prover.prove(input,[9n,1n,0n,0n,0n,0n,0n]),/public signals differ/);
 });
 
-test('a proving child that does not finish is stopped at its time limit',async()=>{
+test('a proving child that does not finish is stopped at its time limit, or when its caller gives up',async()=>{
  await assert.rejects(runChild(process.execPath,['-e','setInterval(()=>{},1000)'],400),/stopped after/);
+ const giveUp=new AbortController(),left=runChild(process.execPath,['-e','setInterval(()=>{},1000)'],30_000,giveUp.signal);
+ setTimeout(()=>giveUp.abort(),200);
+ await assert.rejects(left,{name:'AbortError'});
 });
 
 test('a witness program that stays running writes the bytes the command line writes, request after request',async t=>{
- const {file}=bench(t),program=createWitnessProgram(toy('covenant-client.wasm'));
+ const {file}=bench(t),program=createWitnessProgram(toy('covenant-client.wasm'),undefined,async()=>{throw new Error('the command line ran');});
  t.after(()=>program.close());
  await runChild(process.execPath,[cli,'wtns','calculate',toy('covenant-client.wasm'),file('input.json'),file('cli.wtns')]);
  const want=readFileSync(file('cli.wtns'));
@@ -47,7 +50,8 @@ test('a witness program that stays running writes the bytes the command line wri
  }
 });
 
-test('a program that dies or answers an error still answers through the command line, and leaves no process',async t=>{
+test('a program that dies or answers an error still answers through the command line, says so, and leaves no process',async t=>{
+ const warn=t.mock.method(console,'warn',()=>{});
  for(const mode of ['dead','error']){
   const {file,log,lines}=bench(t),calls:string[][]=[];
   const program=createWitnessProgram(`${mode}|${log}`,stub,async(_f,args)=>{calls.push(args);writeFileSync(args[5]!,mode);},WITNESS_LIMIT_MS);
@@ -58,6 +62,7 @@ test('a program that dies or answers an error still answers through the command 
   assert.deepEqual(lines().map(gone),[true,true],`${mode}: each request started a program, and none is left`);
   program.close();
  }
+ assert.deepEqual(warn.mock.calls.map(c=>/witness program/.test(String(c.arguments[0]))),[true,true,true,true],'every loss is in the log');
 });
 
 test('a request a running program never answers is answered by the command line within the time limit, and the next one by a fresh program',async t=>{
@@ -125,9 +130,8 @@ test('a program that cannot be started is answered by the command line, and the 
  const program=createWitnessProgram(`fine|${log}`,stub,async(_f,args)=>{calls.push(args);writeFileSync(args[5]!,'command line');},3000);
  t.after(()=>program.close());
  const real=process.execPath;
- process.execPath=join(dirname(real),'no-such-node.exe');
- const first=program.calculate(file('input.json'),file('one.wtns'));
- process.execPath=real;
+ let first:Promise<void>;
+ try{process.execPath=join(dirname(real),'no-such-node.exe');first=program.calculate(file('input.json'),file('one.wtns'));}finally{process.execPath=real;}
  await first;
  assert.deepEqual([readFileSync(file('one.wtns'),'utf8'),calls.length,lines().length],['command line',1,0],'the command line answered, and no program ever ran');
  await program.calculate(file('input.json'),file('two.wtns'));
@@ -157,6 +161,15 @@ test('a warm-up computes one witness and proves nothing',async t=>{
  await prover.warm!(toyInput);
  assert.deepEqual([lines().length,calls.length],[1,0],'one program answered one witness, and nothing was proved');
  await createRollupProver({wasm:file('circuit.wasm'),zkey:file('circuit.zkey')},'rapidsnark',async()=>{throw new Error('nothing runs');}).warm!(toyInput);
+});
+
+test('closing a program also ends the command line that stands in for it',async t=>{
+ const {file,log}=bench(t);t.mock.method(console,'warn',()=>{});
+ let begin!:(signal:AbortSignal)=>void;const running=new Promise<AbortSignal>(resolve=>{begin=resolve;});
+ const program=createWitnessProgram(`dead|${log}`,stub,async(_f,_a,_l,signal)=>{begin(signal!);await new Promise((_,reject)=>signal!.addEventListener('abort',()=>reject(signal!.reason)));},WITNESS_LIMIT_MS);
+ const lost=assert.rejects(program.calculate(file('input.json'),file('one.wtns')),{name:'AbortError'}),signal=await running;
+ program.close();await lost;
+ assert.equal(signal.aborted,true);
 });
 
 test('a closed program starts nothing and falls back to nothing',async t=>{

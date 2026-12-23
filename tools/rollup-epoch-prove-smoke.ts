@@ -74,8 +74,9 @@ const makePad=async(kind:'spend'|'join',anchor:{rPrev:bigint;rCur:{epoch:number;
 // Batch 0 has no earlier proof, and its deposit signatures would refuse any forged copy first.
 /** A copy carrying the previous batch's proof, or why it cannot even be built: a signed deposit input commits to the output it rewrites. */
 const forgedRun=async(request:StockWireRequest,proof:SnarkProof)=>{
- try{return await executeVmBinary(DEFAULT_VM_BINARY,forged(request,proof));}
- catch(error){return {ok:false,error:'the copy cannot be built: '+(error as Error).message};}
+ let copy:StockWireRequest;
+ try{copy=forged(request,proof);}catch(error){return {ok:false,error:'the copy cannot be built: '+(error as Error).message};}
+ return executeVmBinary(DEFAULT_VM_BINARY,copy);
 };
 const transport:RollupTransport={
  submit:async request=>{
