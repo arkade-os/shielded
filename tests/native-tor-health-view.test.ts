@@ -119,7 +119,7 @@ test('a ready Tor transport distinguishes a failed service probe from a bootstra
  assert.doesNotMatch(overdue,/in about/i);
 });
 
-test('a wallet-data problem reaches the connection panel, which owns the one Reconnect',()=>{
+test('a wallet-data problem reaches the connection panel, which owns the one Reconnect of a live wallet',()=>{
  const url='https://mempool.mutinynet.arkade.sh/.shielded-native-session/1/api/address/private-address/utxo';
  const problem=readErrorText(new FetchError('Network request failed: GET '+url,{url,method:'GET'}));
  const html=renderToStaticMarkup(createElement(NativeTorHealth,{health:{status:{phase:'ready',generation:1},check:'ok'},problem,onReconnect:()=>{},onToggleTor:()=>{}}));
@@ -129,7 +129,7 @@ test('a wallet-data problem reaches the connection panel, which owns the one Rec
  assert.match(html,/<button class="native-tor-switch native-tor-reconnect" type="button"><span>Reconnect<\/span><span class="native-tor-reconnect-hint">New Tor circuits, wallet reopens<\/span><\/button>/);
  assert.doesNotMatch(render({status:{phase:'ready',generation:1},check:'ok'}),/native-tor-reconnect|wallet data delayed/);
  const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),wallet=walletSource();
- assert.match(native,/<NativeTorHealth health=\{torHealth\}[^>]*onReconnect=\{walletConnection\?\.reconnect\} reconnectBusy=\{walletConnection\?\.busy\} problem=\{walletConnection\?\.problem\}/);
+ assert.match(native,/<NativeTorHealth health=\{torHealth\}[^>]*onReconnect=\{walletConnection\?\.reconnect\?\?reconnect\} reconnectBusy=\{walletConnection\?\.busy\} problem=\{walletConnection\?\.problem\}/,'with no wallet view behind it the panel still opens one');
  assert.match(native,/onConnection=\{setWalletConnection\}/);
  assert.match(wallet,/<WalletSyncStatus [^>]*retrying=\{retrying\}\/>/);assert.doesNotMatch(wallet,/<WalletSyncStatus [^>]*onRetry/,'the balance card holds no button');
  assert.match(wallet,/const readRetry=startupError\|\|refreshFailed\.current\?\(nativeHost\|\|walletBusy\?undefined:\(\)=>\{if\(busyRef\.current\|\|handleBusy\.current\|\|actions\.current\?\.busy\)return;reload\(\);\}\):/,'where the browser would reload, native shows the notice without a button: the panel holds the one Reconnect');

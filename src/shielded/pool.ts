@@ -17,6 +17,8 @@ export const poolApiOf=(origin:string,fetcher:typeof fetch=fetch,page?:number,on
 };
 export const DUST=330;
 const statusReads=new WeakMap<RollupPoolStatus,{origin:string;private:boolean;at:number}>();
+/** When this device got `status` from the pool, by its own clock. */
+export const statusAnsweredAt=(status:RollupPoolStatus)=>statusReads.get(status)?.at;
 export function recentPoolStatus(status:RollupPoolStatus,origin:string,networkPrivacy:boolean){
  const read=statusReads.get(status);
  if(!read||read.origin!==origin||read.private!==networkPrivacy)return false;
@@ -28,6 +30,13 @@ export const UNCHECKED_NOTES='Payments from the pool wait until it has checked t
 export const noteCapped=(max:bigint,balance:bigint,notes:number)=>max>0n&&max<balance&&notes>3;
 export const privateLimitLine=(limit:string,capped:boolean)=>capped?`You can send up to ${limit} privately in one payment.`:`Up to ${limit} available privately.`;
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+const SESSION_STEP_MS=250;
+/** A read asks its caller every quarter-second whether its session is still open, so a wallet that closes is not held
+ *  behind a cooldown or a pause. A write does too until a copy of it is out: from then only its own answer says whether it was admitted. */
+async function sleepOpen(ms:number,open:()=>void){
+ // By the clock too: a window in the background gets its timers late, and every step would add to the wait.
+ for(let end=Date.now()+ms,left=ms;left>0;left=Math.min(left-SESSION_STEP_MS,end-Date.now())){open();await sleep(Math.min(left,SESSION_STEP_MS));}
+}
 const READ_TIMEOUT_MS=60_000,READ_TIMEOUT_BATCHES=50,WRITE_BODY_TIMEOUT_MS=15_000;
 /** A write's answer body, read within 15 s of its headers. A body still arriving then is cancelled through its own reader (json() would lock the stream against cancel) and throws, as an unreadable body does. */
 async function writeBody(response:Response):Promise<any>{
@@ -39,9 +48,12 @@ async function writeBody(response:Response):Promise<any>{
 const rateLimitedUntil=new Map<string,number>();
 const admissionLimitedUntil=new Map<string,number>();
 class PoolRequestError extends Error {
- constructor(message:string,readonly status?:number,options?:ErrorOptions){super(message,options);}
- get transient(){return this.status===undefined||this.status===429||this.status>=500;}
+ readonly edge:boolean;
+ constructor(message:string,readonly status?:number,options?:ErrorOptions&{edge?:boolean}){super(message,options);this.edge=options?.edge===true;}
+ get transient(){return this.edge||this.status===undefined||this.status===429||this.status>=500;}
 }
+/** A 400-499 a read got with none of the pool's own JSON `error` (every refusal its router sends carries one), so something between the page and the pool answered and the read may be repeated. */
+export const poolEdgePage=(error:unknown)=>error instanceof PoolRequestError&&error.edge;
 /** A failed unit wraps the error it failed on, so a code counts anywhere down the cause chain. */
 export const rejected=(error:unknown,code:string):boolean=>typeof error==='object'&&error!==null&&((error as {code?:unknown}).code===code||rejected((error as {cause?:unknown}).cause,code));
 
@@ -58,10 +70,11 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
  const request:RequestInit={method:body===undefined?'GET':'POST',cache:'no-store',headers:body===undefined?{}:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})};
  // lost: an earlier copy of this write got no readable answer and may have been admitted, so a refusal of a later copy proves nothing.
  let lost=false;
+ const waiting=beforeRequest?(ms:number)=>body===undefined||!lost?sleepOpen(ms,beforeRequest):sleep(ms):sleep;
  try{for(let attempt=0;;attempt++){
   for(let remaining;(remaining=Math.max(rateLimitedUntil.get(key)??0,admission?admissionLimitedUntil.get(key)??0:0)-Date.now())>0;){
    if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'waiting',request:progressRequest,attempt:attempt+1,retryInMs:remaining,status:429});
-   await sleep(Math.min(remaining,2_147_483_647));
+   await waiting(Math.min(remaining,2_147_483_647));
   }
   if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'request',request:progressRequest,attempt:attempt+1});
   beforeRequest?.();
@@ -83,7 +96,7 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
     cooldown.set(key,Math.max(cooldown.get(key)??0,Date.now()+(delay===undefined?RATE_LIMIT_FALLBACK_MS:Math.max(RATE_LIMIT_MIN_MS,delay))));
     if(!privateMutation&&attempt<4)continue;
    }
-   if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status),typeof metadata.code==='string'?{code:metadata.code}:{},typeof metadata.instance==='string'?{instance:metadata.instance}:{});
+   if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status,{edge:body===undefined&&response.status>=400&&typeof metadata.error!=='string'}),typeof metadata.code==='string'?{code:metadata.code}:{},typeof metadata.instance==='string'?{instance:metadata.instance}:{});
    // From the answer, not the request: on a slow line a status would otherwise be old the moment it arrives.
    if(progressRequest==='status'&&json?.phase==='ready')statusReads.set(json,{origin,private:isPrivateFetch(fetcher),at:Date.now()});
    return json as T;
@@ -94,7 +107,7 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   if(privateMutation||attempt>=4||response?.status===502&&isSealedFetch(fetcher))throw notAdmitted?new PoolRequestError(json.error,503):new PoolRequestError(`The pool did not answer (${response?.status??'network error'}).`,response?.status);
   if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'waiting',request:progressRequest,attempt:attempt+2,retryInMs:pauseMs,...(response?{status:response.status}:{})});
   if(body!==undefined&&!notAdmitted)lost=true;
-  await sleep(pauseMs);
+  await waiting(pauseMs);
  }}catch(error){if(lost&&error instanceof PoolRequestError)Object.assign(error,{lost:true});throw error;}
 }
 

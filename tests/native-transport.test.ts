@@ -416,6 +416,22 @@ test('a liveness probe is not held behind a rate-limit cooldown that still paces
  assert.equal((await paced).status,200);assert.equal(answered,3);
 });
 
+test('a session that ends does not keep its reads waiting out a cooling-off period',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:7_000_000});t.mock.method(Math,'random',()=>0);
+ let answered=0;
+ const b=httpBackend(async()=>{answered++;return {generation:1,status:429,headers:[['Retry-After','60']]};});
+ const policy=new NativePolicy('https://retire.example'),url='https://retire.example/api/rollup/status';
+ const bridge=new NativeBridge(b.api,policy);await bridge.status();
+ assert.equal((await bridge.fetch(url)).status,429);
+ let done=false;const held=bridge.fetch(url).then(()=>undefined,(error:unknown)=>error).finally(()=>{done=true;});
+ await flush();assert.equal(answered,1,'the read is waiting for the cooldown');
+ t.mock.timers.tick(1_000);await flush();assert.equal(answered,1);assert.equal(done,false);
+ void bridge.pause();await flush();
+ assert.equal(done,true,'the wait ends with the session, not with the cooldown');
+ assert.match(((await held) as Error).message,/retired or paused/);
+ assert.equal(answered,1,'nothing is sent for the session that ended');
+});
+
 test('a refused native response carries its reason phrase to the page',async()=>{
  const b=httpBackend(async()=>({generation:1,status:429,statusText:'Too Many Requests',headers:[]}));
  const bridge=new NativeBridge(b.api,new NativePolicy('https://reason.example'));await bridge.status();
@@ -527,6 +543,29 @@ test('requests that give up before the hold ends do not make it start again',asy
  const held=bridge.fetch(url);await flush();
  assert.equal(sent(),1,'a new report is believed again');
  network.emit('online');assert.equal((await held).status,200);
+});
+
+test('a session that ends releases a request the system reported no network for',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:11_000_000});
+ const network=offline(t);
+ const b=httpBackend(),bridge=new NativeBridge(b.api,new NativePolicy('https://held.example'));await bridge.status();
+ let done=false;const held=bridge.fetch('https://held.example/api/rollup/status').then(()=>undefined,(error:unknown)=>error).finally(()=>{done=true;});
+ await flush();assert.equal(done,false);
+ void bridge.pause();await flush();
+ assert.equal(done,true,'the hold ends with the session, not twenty seconds later');
+ assert.match(((await held) as Error).message,/retired or paused/);
+ assert.equal(b.calls.filter(call=>call.command==='native_http').length,0);
+ assert.equal(network.count('online'),1,'the one wait for this report goes on for the next session');
+});
+
+test('a web view without AbortSignal.any still sends every request',async t=>{
+ const any=AbortSignal.any;
+ t.after(()=>{Object.defineProperty(AbortSignal,'any',{value:any,writable:true,configurable:true});});
+ Object.defineProperty(AbortSignal,'any',{value:undefined,writable:true,configurable:true});
+ const b=httpBackend(),bridge=new NativeBridge(b.api,new NativePolicy('https://old.example'));await bridge.status();
+ const controller=new AbortController();
+ assert.equal((await bridge.fetch('https://old.example/api/rollup/status',{signal:controller.signal})).status,200);
+ assert.equal(b.calls.filter(call=>call.command==='native_http').length,1);
 });
 
 test('a request aborted during a cooldown does not then wait for the network',async t=>{

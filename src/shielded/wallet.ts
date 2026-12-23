@@ -24,7 +24,7 @@ import type {ExitPayout,PrivateLightningService} from './lightning-wallet.ts';
 import type {LightningRepository} from './lightning-repository.ts';
 import {lightningRails} from './lightning.ts';
 import {feeRefused,sameLightningSpendRequest,submitLightningSpend,validateLightningSpend,type LightningSpendRecord,type LightningSpendStore} from './lightning-spend.ts';
-import {DUST,HELD_NOTES,POOL_NOT_ADMITTING,UNCHECKED_NOTES,depositFeeFor,noteCapped,pickNote,planFeeOf,poolApiOf,privateLimitLine,recentPoolStatus,rejected,shieldPlan,shieldableWithFee,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type ShieldPlanSkipReason,type SpendStatus} from './pool.ts';
+import {DUST,HELD_NOTES,POOL_NOT_ADMITTING,UNCHECKED_NOTES,depositFeeFor,noteCapped,pickNote,planFeeOf,poolApiOf,privateLimitLine,recentPoolStatus,rejected,shieldPlan,shieldableWithFee,statusAnsweredAt,type ArkCoin,type Groth16Proof,type PoolApi,type RollupPoolStatus,type ShieldPlan,type ShieldPlanSkipReason,type SpendStatus} from './pool.ts';
 import {SHIELDED_PRIORITY,noteRefusal,poolFundedExit,shieldedRail,shieldedWithdrawRail,unshieldedAssetRail} from './rails.ts';
 import type {SentRecord,ShieldedNoteRepository,ShieldedSnapshot} from './repository.ts';
 import {randomSubmissionId,submitAll,type SubmitDeps,type SubmitMember} from './submit.ts';
@@ -42,7 +42,9 @@ export type ShieldSkipReason=ShieldSelectionSkipReason|'busy';
 export type RenewSkipReason='busy'|'nothing-due';
 export type ShieldedWalletConfig=WalletConfig&{pool:ShieldedPoolConfig;secret:string;hash:Hash;prover:ShieldedProver;shieldedRepository?:ShieldedNoteRepository;lightningSpendStore?:LightningSpendStore;bornAt?:number;maxDepositFee?:DepositFeeSchedule;fetcher?:typeof fetch;networkPrivacy?:boolean;poolPage?:number;batchSwaps?:boolean;maxShieldCoins?:number;pendingNullifiers?:()=>ReadonlySet<bigint>;pendingOutpoints?:()=>ReadonlySet<string>;lnurlFetch?:typeof fetch;claimFetch?:typeof fetch;onSyncProgress?:SyncProgressObserver;
  /** Called once with the Arkade address, synchronously and before the pool sync; a throw aborts create. */
- onArkAddress?:(address:string)=>void};
+ onArkAddress?:(address:string)=>void;
+ /** Ends an opening nobody waits for any more; an open wallet ends with dispose(). */
+ signal?:AbortSignal};
 
 export function shieldedKeysOf(hash:Hash,secret:string){
  const keys=deriveRollupKeys2(secret,MUTINYNET_KEY_NETWORK),self=rollupRecipientOf(hash,keys.ask,keys.nk,keys.viewSecret);
@@ -236,6 +238,7 @@ export class ShieldedWallet extends Wallet {
  private nativeOperations=0;
  private statusAt=Date.now();
  private statusReadAt=0;
+ private opening?:AbortSignal;
  /** Orders holds against the status reads that may free them, with no clock: both draw from it, so "the hold was left before that read began" is exact. */
  private ordinal=0;
  /** The ordinal at which the read behind the current `pool.status` began. */
@@ -270,7 +273,7 @@ export class ShieldedWallet extends Wallet {
    config.onArkAddress?.(await wallet.getAddress());
    const observer=config.onSyncProgress;wallet.onSyncProgress=observer?(progress=>{if(!wallet.stopped)return observer(progress);}):undefined;
    wallet.pool=config.pool;wallet.api=poolApiOf(config.pool.origin,config.fetcher,config.poolPage,wallet.onSyncProgress);wallet.claimApi=config.claimFetch?poolApiOf(config.pool.origin,config.claimFetch,config.poolPage):undefined;wallet.hash=config.hash;wallet.prover=config.prover;
-   wallet.networkPrivacy=config.networkPrivacy??isPrivatePoolApi(wallet.api);wallet.sealedTransport=isSealedFetch(config.fetcher);wallet.batchSwaps=config.batchSwaps;wallet.maxShieldCoins=config.maxShieldCoins;
+   wallet.opening=config.signal;wallet.networkPrivacy=config.networkPrivacy??isPrivatePoolApi(wallet.api);wallet.sealedTransport=isSealedFetch(config.fetcher);wallet.batchSwaps=config.batchSwaps;wallet.maxShieldCoins=config.maxShieldCoins;
    if(wallet.networkPrivacy){
     const live=(api:PoolApi):PoolApi=>markPrivatePoolPage(markPrivatePoolApi(async<T,>(path:string,body?:unknown,beforeRequest?:()=>void)=>{
      wallet.assertOpen();
@@ -291,12 +294,15 @@ export class ShieldedWallet extends Wallet {
    wallet.activity.use(shieldedActivityResolver({index:wallet.rows,entries:()=>wallet.account.history,isPoolBatch:txid=>wallet.account.txids.has(txid),isListing:txid=>wallet.listings.has(txid),isLink:e=>wallet.linkRecords.has(String(e.spent[0])),lightningOf:e=>recordOf(e)?.lightning,sentTo:e=>{const s=recordOf(e);return s&&s.onchainSats===undefined?s.lightning??s.to:undefined;},
     exitOf:e=>{const sent=wallet.sentOf(e.spent[0]!);return sent?.onchainTxid?{to:sent.to,txid:sent.onchainTxid,...(sent.onchainSats===undefined?{}:{sats:sent.onchainSats})}:undefined;}}));
    await wallet.start();
+   wallet.opening=undefined;
    return wallet;
   }catch(error){await wallet.dispose().catch(()=>{});throw error;}
  }
 
  get inFlight():ReadonlySet<bigint>{return this.pendingNullifiers?new Set([...this.notes.inFlight,...this.pendingNullifiers()]):this.notes.inFlight;}
  get unchecked():boolean{return this.offline;}
+ /** When the pool last answered with no batch this account lacks, so what the wallet shows was right then. Undefined while its notes are unchecked or behind. */
+ get checkedAt():number|undefined{const {status}=this.pool;return this.offline||!status.pool||status.pool.batches>this.account.batchCount?undefined:statusAnsweredAt(status);}
  get poolAddress():string{return this.ownPoolAddress;}
  get depositFee():DepositFee|undefined{return depositFeeFor(this.pool.status);}
  get acceptedDepositFee():DepositFeeSchedule|undefined{return maxDepositFeeOf(this.maxDepositFee,this.feeAccepted);}
@@ -877,7 +883,7 @@ export class ShieldedWallet extends Wallet {
    void this.syncIfMoved(false).catch(()=>{});
   },error=>{if(canRelease(error))release();try{onFail?.();}catch{}});
  }
- private assertOpen(){if(this.stopped)throw new Error('The wallet was closed.');}
+ private assertOpen(){if(this.stopped||this.opening?.aborted)throw new Error('The wallet was closed.');}
  assertBatchSwaps(){if(this.batchSwaps===false)throw new Error('Renewal and on-chain exits need Arkade\'s live batch stream, which this private transport cannot carry.');}
  assertChecked(){if(this.offline)throw new ReservationFailure(UNCHECKED_NOTES,true);}
  /** pay()'s three-note bound, at quote time, in the Send form's own words. */

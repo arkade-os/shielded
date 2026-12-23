@@ -87,9 +87,48 @@ test('a host that still reports the background explains the wait and keeps recon
  assert.doesNotMatch(html,/wallet-onboarding-spinner/,'a wait with a remedy is not a loading state');
 });
 
+test('the first screen offers its steps and phrase box before the connection is ready',()=>{
+ const starting:Partial<WalletOnboardingProps>={transport:'tor',phase:'Connecting to Tor',torHealth:{status:{phase:'bootstrapping',generation:1},check:'idle'},passkey:{onCreate:()=>{},onRestore:()=>{}}};
+ const html=render(starting);
+ assert.match(html,/<button[^>]*disabled=""[^>]*>Create wallet<\/button>/,'creating a wallet still waits for the connection');
+ assert.match(html,/<button class="wallet-onboarding-secondary" type="button" data-opens="restore">I already have a wallet<\/button>/);
+ assert.match(html,/<button class="wallet-onboarding-text" type="button" data-opens="passkey">Use a passkey instead<\/button>/);
+ assert.match(html,/wallet-onboarding-phase" role="status"><span class="wallet-onboarding-spinner"[^>]*><\/span>Connecting to Tor<\/p>/);
+ assert.doesNotMatch(html,/>Reconnect<\/button>/,'nothing has failed yet');
+ const restoring=flow(starting,['I already have a wallet']);
+ assert.match(restoring,/<textarea[^>]+placeholder="Enter your recovery phrase"/);
+ assert.doesNotMatch(restoring,/<textarea[^>]*disabled/);
+ assert.match(render({...starting,error:'Tor bootstrap failed; retry to reconnect'}),/>Reconnect<\/button>/,'a failed start offers the retry');
+});
+
+test('a device lock that was refused can be answered while the connection is still starting',()=>{
+ const starting:Partial<WalletOnboardingProps>={transport:'tor',phase:'Connecting to Tor',error:'The device lock was refused.',unlock:{label:'your device lock',onUnlock:()=>{},onUsePhrase:()=>{}},torHealth:{status:{phase:'bootstrapping',generation:1},check:'idle'}};
+ const html=render(starting);
+ assert.match(html,/<button class="wallet-onboarding-primary" type="button">Unlock<\/button>/,'the prompt now comes before the connection, so answering it cannot wait for one');
+ assert.match(html,/<button class="wallet-onboarding-secondary" type="button">Use recovery phrase instead<\/button>/);
+ assert.match(render({...starting,busy:true}),/<button[^>]*disabled=""[^>]*>Unlocking…<\/button>/,'a wallet operation still holds it');
+ assert.doesNotMatch(html,/>Reconnect<\/button>/,'the connection has not failed, and a new one would throw this start away');
+ assert.match(render({...starting,torHealth:{status:{phase:'error',generation:1},check:'idle'}}),/>Reconnect<\/button>/);
+});
+
+test('a recovery phrase being typed survives an automatic opening',()=>{
+ const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
+ assert.match(native,/noWallet\.current=value===null&&lost===undefined;/,'the last vault answer is remembered, and a lost key is not "no wallet"');
+ assert.match(native,/setSetup\(!resume&&noWallet\.current\);/,'so the phrase box is not taken out of the page and put back at every try');
+ assert.match(native,/setBusy\(!resume&&!noWallet\.current\);/,'nor disabled while the vault is read again, which loses the keys pressed then');
+ const typing=flow({transport:'tor',phase:'Starting your private connection',busy:false,torHealth:{status:{phase:'bootstrapping',generation:1},check:'idle'}},['I already have a wallet']);
+ assert.doesNotMatch(typing,/<textarea[^>]*disabled/,'an opening that is not busy leaves the box usable');
+});
+
+test('a wallet that was just made is not opened as if the vault were still empty',()=>{
+ const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
+ assert.equal(native.match(/noWallet\.current=false;setupOperation\.current=undefined;setSaving\(false\);setPhrase\(''\);await open\(\);/g)?.length,2,'both ways the setup flow ends forget the empty vault, so the new wallet opens busy and without the form');
+ assert.match(native,/else if\(!resume&&value!==null\)\{setSetup\(false\);setBusy\(true\);/,'and a vault that answers with a wallet puts the opening back to work, whatever the memory said when it started');
+});
+
 test('native setup waits for a ready connection even when vault work is idle',()=>{
  const html=render({transport:'tor',phase:'Connecting to Tor',torHealth:{status:{phase:'bootstrapping',generation:1},check:'idle'}});
- assert.equal([...html.matchAll(/<button[^>]*disabled=""/g)].length,2);
+ assert.equal([...html.matchAll(/<button[^>]*disabled=""/g)].length,1,'only making the wallet waits for the connection');
  assert.match(html,/class="wallet-onboarding-phase" role="status"/);
  assert.match(html,/Connecting to Tor/);
 });

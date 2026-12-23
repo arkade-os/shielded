@@ -65,7 +65,7 @@ test('uncertain deposits reserve the same coin across differently named submissi
 });
 
 test('network errors, nonterminal states, malformed terminal evidence and a 404 inside the grace retain reservations',async()=>{
- for(const response of [new Response('',{status:404}),Response.json({status:'pending'}),Response.json({status:'signing'}),Response.json({status:'included'}),Response.json({status:'dropped',reason:42})]){
+ for(const response of [new Response(UNKNOWN,{status:404}),Response.json({status:'pending'}),Response.json({status:'signing'}),Response.json({status:'included'}),Response.json({status:'dropped',reason:42})]){
   const journal=makeNativeMutationJournal(storage());journal.beforeNativeMutation(mutation());
   await journal.reconcileNativeMutations((async()=>response) as typeof fetch,origin);
   assert.deepEqual(journal.pendingPoolNullifiers(origin),[17n]);
@@ -76,16 +76,25 @@ test('network errors, nonterminal states, malformed terminal evidence and a 404 
 });
 
 const UNKNOWN=JSON.stringify({error:'Unknown spend; it may have expired or the server restarted.'});
-const lost=(journal:ReturnType<typeof makeNativeMutationJournal>,answer='')=>journal.reconcileNativeMutations((async()=>new Response(answer,{status:404})) as typeof fetch,origin);
+const lost=(journal:ReturnType<typeof makeNativeMutationJournal>,answer=UNKNOWN)=>journal.reconcileNativeMutations((async()=>new Response(answer,{status:404})) as typeof fetch,origin);
 test('a 404 inside the grace keeps a spend reserved, and past it releases',async()=>{
  const coin={txid:'c'.repeat(64),vout:1};
- for(const answer of ['',UNKNOWN]){
+ let at=1_000_000;const journal=makeNativeMutationJournal(storage(),{graceMs:180_000,now:()=>at});
+ journal.beforeNativeMutation({...mutation(),body:body(id,['17'],coin)});
+ at+=179_999;await lost(journal);
+ assert.deepEqual([journal.pendingPoolNullifiers(origin),journal.pendingPoolOutpoints(origin)],[[17n],[`${coin.txid}:1`]]);
+ at+=2;await lost(journal);
+ assert.deepEqual([journal.pendingPoolNullifiers(origin),journal.pendingPoolOutpoints(origin)],[[],[]]);
+});
+
+test('a 404 that is not the pool\'s own answer releases nothing and is no answer about the payment',async()=>{
+ for(const page of ['','404 page not found','<html>Not Found</html>','{}','null','{"error":404}']){
   let at=1_000_000;const journal=makeNativeMutationJournal(storage(),{graceMs:180_000,now:()=>at});
-  journal.beforeNativeMutation({...mutation(),body:body(id,['17'],coin)});
-  at+=179_999;await lost(journal,answer);
-  assert.deepEqual([journal.pendingPoolNullifiers(origin),journal.pendingPoolOutpoints(origin)],[[17n],[`${coin.txid}:1`]],answer);
-  at+=2;await lost(journal,answer);
-  assert.deepEqual([journal.pendingPoolNullifiers(origin),journal.pendingPoolOutpoints(origin)],[[],[]],answer);
+  journal.beforeNativeMutation(mutation());at+=180_001;
+  assert.deepEqual([...(await lost(journal,page)).gone],[],page);
+  assert.deepEqual(journal.pendingPoolNullifiers(origin),[17n],page);
+  assert.deepEqual([...(await lost(journal)).gone],[id],'and the pool\'s own still does both');
+  assert.deepEqual(journal.pendingPoolNullifiers(origin),[]);
  }
 });
 
@@ -251,8 +260,8 @@ test('a stalled pool, whose count never passes the one an entry was first judged
 });
 
 test('past the bound a payment stays reserved for as long as the pool still holds it or does not say, and goes once the pool has dropped it or no longer knows it',async()=>{
- const holds:[string,()=>Response][]=[['pending',()=>Response.json({status:'pending'})],['signing',()=>Response.json({status:'signing',arkTx:'x'})],['busy',()=>new Response('',{status:503})],['unreadable',()=>new Response('<html>')],['lost',()=>{throw new Error('lost');}]];
- for(const [answer,gone] of [['dropped',()=>Response.json({status:'dropped',reason:'x'})],['unknown',()=>new Response('',{status:404})]] as [string,()=>Response][]){
+ const holds:[string,()=>Response][]=[['pending',()=>Response.json({status:'pending'})],['signing',()=>Response.json({status:'signing',arkTx:'x'})],['busy',()=>new Response('',{status:503})],['unreadable',()=>new Response('<html>')],['a page on the way',()=>new Response('Not Found',{status:404})],['lost',()=>{throw new Error('lost');}]];
+ for(const [answer,gone] of [['dropped',()=>Response.json({status:'dropped',reason:'x'})],['unknown',()=>new Response(UNKNOWN,{status:404})]] as [string,()=>Response][]){
   let at=1_000_000,count=140;const journal=makeNativeMutationJournal(storage(),{graceMs:PRIVATE_GRACE_MS,now:()=>at}),wallet:JournalWallet={settledNullifiers:()=>false,settledDeposit:async()=>undefined,batchCount:()=>count};
   const round=(reply:()=>Response)=>reconcileJournal(journal,(async()=>reply()) as typeof fetch,origin,wallet);
   journal.beforeNativeMutation(mutation());await round(holds[0]![1]);at+=BOUND+1;count++;
