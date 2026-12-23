@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {createLockedPageWallet,revealSource} from '../app/src/locked-wallet.ts';
 import {createPasskeyRevealOwner} from '../app/src/passkey-reveal.ts';
 import {PASSKEY,SECRET} from '../app/src/shielded-page.ts';
+import {walletSource} from './fixtures/styles.ts';
 
 test('leaving recovery after a prompt reply cannot publish when foreground resumes',async()=>{
  const owner=createPasskeyRevealOwner(),request=owner.begin();let resume!:()=>void,published=0;
@@ -33,7 +34,7 @@ test('Backup asks the passkey again for a locked wallet and never calls passkeyW
  assert.equal(revealSource(storage),'secret','an interrupted restore leaves both, and its phrase wallet opens');
  rows.set(PASSKEY,JSON.stringify({version:1,credentialId:'AQ',label:'Default',words:12}));
  assert.equal(revealSource(storage),'passkey');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.match(wallet,/const words=revealSource\(storage\)==='locked'\?await unlockPageWallet\(storage,[\s\S]*?:await passkeyWords\(storage,/);
  assert.match(wallet,/setRevealError\(source==='locked'\?`\$\{errorText\(error\)\} Use the passkey “\$\{passkeyUserName\(created\)\}”\.`:errorText\(error\)\)/,'a locked wallet’s Backup names its passkey');
 });

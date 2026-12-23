@@ -21,6 +21,7 @@ import {readPrivateReceiveNotice,updateReceiveError,visibleReceiveError,type Rec
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {SHIELD_FLOOR_MS,ShieldedWallet,coinExpiry,shieldTitle} from '../src/shielded/wallet.ts';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 const note=(amount:bigint,nullifier:bigint):OwnedNote=>({amount,asset:0n,rho:1n,index:0,nullifier});
 const tx=(inputs:{txid:string;index:number;script:Uint8Array}[])=>{
@@ -247,7 +248,7 @@ test('the send limit names the route\'s own limit, blocks Review where only pool
 });
 
 test('the Send form takes its limit from the note summary and the destination\'s class, gates Review and Send as a link on it, and Merge keeps the amount',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('sendNotes=wallet?.noteSummary(sendField),maxSend=sendNotes?.free.topThree??0n;'));
  assert.ok(wallet.includes('const sendTo=sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),sendClass=sendKind(sendTo,!!assetId);'));
  assert.ok(wallet.includes('const sendLimit=sendNotes&&sendAsset?.shielded!==0n?sendLimitFor({kind:sendClass,amount:assetId?units:sendClass===\'invoice\'?invoiceSats(sendTo,sendSats):sendSats,needs:quoteNeeds===undefined?undefined:BigInt(quoteNeeds),...sendNotes,unchecked:!!wallet?.unchecked,privateBrowser:!batchStreams,lightning:lightningOn,unit,decimals}):undefined;'));
@@ -269,7 +270,7 @@ test('the Merge answer appears after its button and disappears when the limit hi
  assert.doesNotMatch(render(false),/Merge two notes|free notes to merge/);
  const wallet=walletPage();
  assert.match(wallet,/<SendLimit [^\n]*combineReason=\{combineNote\?\.asset===sendField\?combineNote\.reason:undefined\}/);
- assert.doesNotMatch(wallet,/<WalletActionAnswer action="combine"/);
+ assert.doesNotMatch(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/<WalletActionAnswer action="combine"/);
 });
 
 test('Merge clears its answer on another press or when the button disappears',()=>{
@@ -280,12 +281,12 @@ test('Merge clears its answer on another press or when the button disappears',()
 });
 
 test('every wallet change updates the page\'s quote funds, so the unchecked-to-checked flip reaches the quote fingerprint',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('unwatch.push(created.onShieldedChange(()=>{if(current()){funds.update();setTick(t=>t+1);}}));'));
 });
 
 test('the renew button hands the wallet\'s start signal to the renewal sheet, so a failure after settle began stays unknown',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.equal(wallet.match(/renewPageCoins\(/g)?.length,1,'one renewal call site');
  assert.match(wallet,/renewPageCoins\((\w+)=>wallet\.renew\(\1,[^\n]+\),sheetOwner\)/,'the callback renewPageCoins gives is the one wallet.renew receives');
 });
@@ -304,7 +305,7 @@ test('Shield again clears its answer on the next press before saving the pressed
  for(const [coins,place] of [['paidOut',"'btc'"],['a.coins','a.assetId']])assert.ok(wallet.includes(`shieldAgain(${coins},${place})`));
 });
 
-const walletPage=()=>readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+const walletPage=()=>walletSource();
 
 test('a Shield again answer matches the same outpoints in any order and leaves a changed row',async()=>{
  const {shieldCoinKey}=await import('../app/src/rollup-client.ts');
@@ -751,7 +752,7 @@ test('the bar keeps the raw text under its steps, never as the main line',()=>{
 });
 
 test('amber mirrors the failed bar\'s rules, each right after its sibling',()=>{
- const stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const stock=sheets(),glass=sheets();
  for(const [css,pair] of [[stock,['.stock-soundbar.is-failed{box-shadow:inset 0 0 0 1px rgba(240,138,162,.8),0 22px 44px -20px rgba(16,53,84,.7)}','.stock-soundbar.is-unknown{box-shadow:inset 0 0 0 1px rgba(228,196,108,.8),0 22px 44px -20px rgba(16,53,84,.7)}']],[stock,['.stock-soundbar.is-failed .stock-eq i{animation:none;background:#f08aa2;transform:scaleY(.32)}','.stock-soundbar.is-unknown .stock-eq i{animation:none;background:var(--or-light);transform:scaleY(.32)}']],[glass,['.stock-page .stock-soundbar.is-failed{--soundbar-accent:var(--gules);border-color:rgba(143,29,58,.3)}','.stock-page .stock-soundbar.is-unknown{--soundbar-accent:var(--or);border-color:rgba(184,134,43,.32)}']],[glass,[' .stock-page .stock-sheet-status-dot.is-failed+span{white-space:normal;overflow:visible}',' .stock-page .stock-sheet-status-dot.is-unknown+span{white-space:normal;overflow:visible}']],[glass,[' .stock-page .stock-sheet-status-dot.is-failed{background:var(--gules)}',' .stock-page .stock-sheet-status-dot.is-unknown{background:var(--or)}']]] as const)assert.ok(css.includes(pair[0]+'\n'+pair[1]),pair[1]);
  assert.ok(stock.includes('.stock-soundbar.is-open .stock-soundbar-text span,.stock-soundbar.is-failed .stock-soundbar-text span,.stock-soundbar.is-unknown .stock-soundbar-text span{white-space:normal}'));
 });
@@ -1152,7 +1153,7 @@ test('a History row shows its contact name and one To row',()=>{
 });
 
 test('Receive says what failed in its own words, keeps the raw text under Details, and puts each action in its own row',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('{wantsInvoice&&lnBoundsError&&<section className="stock-warning" role="alert"><span>{INVOICES_OFF}</span><p><button type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(readLnBounds);focusReceiveCode();}}>Try again</button></p><details><summary>Details</summary>{lnBoundsError}</details></section>}'));
  assert.ok(wallet.includes(".catch(error=>{if(current())setLnBoundsError(errorText(error));});"),'the limits read involves no amount, so it keeps its own text');
  assert.ok(wallet.includes("lnBoundsError?'No invoice to show.'"),'the notice below already says why');assert.equal(INVOICES_OFF,'Lightning invoices aren’t available right now.');
@@ -1165,7 +1166,7 @@ test('Receive says what failed in its own words, keeps the raw text under Detail
 });
 
 test('Home and Arkade Receive share the wallet coin expiry read and the existing Renew handler',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.equal(SHIELD_FLOOR_MS/3_600_000,25);
  assert.match(wallet,/expiry=wallet\?\.coinExpiry\(coins,expiryNow\)/);
  assert.match(wallet,/ready&&\(docked\?!sheetOpen:tab==='home'\)&&<WalletExpiryNotice expiry=\{expiry\} now=\{expiryNow\} \{\.\.\.expiryAction\} masked=\{balanceHidden\}\/>/);
@@ -1174,7 +1175,7 @@ test('Home and Arkade Receive share the wallet coin expiry read and the existing
 });
 
 test('Arkade Receive keeps its payout and deposit fee explanations',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('<p className="stock-muted">These sats are outside your private balance until you move them back.{payoutFee}</p>')&&wallet.includes('<p className="stock-muted">These units are outside your private balance until you move them back.{payoutFee}</p>'));
  assert.ok(wallet.includes('` A single payout moves back into the pool without the deposit fee, and two or more together would pay it, so Shield again moves one payout at a time.${feePaused?\' Accept the new fee above to move payouts back.\':\'\'}`'),'kept: a refused exemption makes even one payout pay the fee');
 });

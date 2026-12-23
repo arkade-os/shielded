@@ -1,0 +1,55 @@
+/* The activity list, its rows and its empty and loading states. */
+.stock-history ul{display:grid;margin:0;padding:0;list-style:none}
+.stock-history li+li{border-top:1px solid var(--rule)}
+.stock-history summary{display:grid;grid-template-columns:minmax(0,1fr) fit-content(60%);align-items:baseline;gap:2px 14px;padding:13px 2px;cursor:pointer;list-style:none}
+.stock-history summary::-webkit-details-marker{display:none}
+.stock-history summary:focus-visible{outline:2px solid var(--or);outline-offset:2px}
+.stock-history summary b{font-family:'Geist Mono',ui-monospace,monospace;font-size:14px;font-weight:600;text-align:right;overflow-wrap:anywhere}
+.stock-history summary b.in{color:var(--vert)}
+.stock-history summary b.out{color:var(--gules)}
+.stock-history summary time{grid-column:1/-1;font-size:12px;color:var(--slate)}
+.stock-kind{display:inline-flex;align-items:flex-start;gap:8px;font-size:14px;font-weight:600}
+.stock-kind::before{content:'';flex:none;width:8px;height:8px;margin-top:5px;margin-top:calc(.5lh - 4px);border-radius:50%;background:var(--teal)}
+.stock-kind.shield::before{background:var(--or)}
+.stock-kind.receive::before{background:var(--vert)}
+.stock-kind.send::before{background:var(--purpure)}
+.stock-kind.withdraw::before{background:var(--gules)}
+.stock-kind.merge::before{background:var(--slate)}
+.stock-kind.arkade::before{background:transparent;box-shadow:inset 0 0 0 1.5px var(--slate)}
+.stock-history dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:0 0 14px;padding:12px 14px;background:rgba(244,239,229,.75);border:1px dashed var(--gilt);font-size:13px}
+.stock-history dt{font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--slate)}
+.stock-history dd{margin:0;min-width:0;overflow-wrap:anywhere}
+@media(max-width:600px){.stock-history dd:has(>.stock-copy),.stock-history dd:has(>.stock-address){grid-column:1/-1}.stock-history dl dl{grid-template-columns:minmax(0,1fr);gap:2px 0}.stock-history dl dl>dd:not(:last-child){margin-bottom:8px}}
+.stock-page .stock-history h2{font-size:19px;font-weight:620}
+.stock-page .stock-history-full{display:grid;align-content:start;gap:14px;padding:10px 4px}
+.stock-page .stock-history-full .stock-primary{justify-self:start}
+.stock-page .stock-history ul{gap:2px}
+.stock-page .stock-history li+li{border-color:var(--rule)}
+.stock-page .stock-history summary{gap:3px 12px;padding:15px 0}
+.stock-page .stock-history .stock-kind{min-width:0;overflow-wrap:anywhere}
+.stock-page .stock-history summary:active{opacity:.72}
+.stock-page .stock-history summary:has(>b:is(.in,.out)){position:relative;padding-left:44px}
+.stock-page .stock-history summary:has(>b:is(.in,.out))::before{
+ content:'';position:absolute;left:0;top:50%;width:34px;height:34px;margin-top:-17px;border-radius:50%;
+ background:rgba(16,53,84,.08) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 18 18 6M7 6H18V17' fill='none' stroke='%23103554' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/17px no-repeat;
+ transition:transform .28s var(--settle)
+}
+.stock-page .stock-history summary:has(>b.in)::before{transform:rotate(180deg);background-color:rgba(31,107,82,.12)}
+.stock-page .stock-history summary:has(>b:is(.in,.out)) .stock-kind::before{display:none}
+.stock-page .stock-history details[open] summary:has(>b.out)::before{transform:scale(1.08)}
+.stock-page .stock-history details[open] summary:has(>b.in)::before{transform:rotate(180deg) scale(1.08)}
+.stock-page .stock-history summary b{font-family:'Geist',system-ui,sans-serif;font-size:14px;font-weight:620;font-variant-numeric:tabular-nums}
+.stock-page .stock-history summary b.in{color:var(--vert)}
+.stock-page .stock-history summary b.out{color:var(--gules)}
+.stock-page .stock-history summary time{font-size:12px}
+.stock-page .stock-kind{font-weight:560}
+.stock-page .stock-history dl{border:1px solid var(--rule);border-radius:14px;background:#fffaf1}
+.stock-page .stock-history dt{color:var(--slate);letter-spacing:0;text-transform:none}
+.stock-page .stock-history dd>.stock-muted{margin-top:4px}
+.stock-page .stock-history .stock-address>dl{margin:0;padding:0;border:0;border-radius:0;background:none}
+@media(prefers-reduced-motion:no-preference){
+ .stock-page .stock-history details[open]>dl{animation:wallet-detail .22s var(--settle)}
+}
+@media(max-width:760px){
+ .stock-page .stock-history{padding:0 2px}
+}

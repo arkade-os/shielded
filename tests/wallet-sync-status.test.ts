@@ -6,6 +6,7 @@ import {test} from 'node:test';
 import WalletSyncStatus from '../app/src/WalletSyncStatus.tsx';
 import {pageBusyText} from '../app/src/shielded-page.ts';
 import {WalletActionAnswer} from '../app/src/wallet-action-answer.tsx';
+import {sheets,walletSource} from './fixtures/styles.ts';
 const PAGE_BUSY_NOTICE=pageBusyText(30_000);
 
 test('the wallet does not stay in a sync state after its private account is ready',()=>{
@@ -29,11 +30,12 @@ test('a rate limit reads as the saved balance and a busy service, beside the sta
 });
 
 test('the dot is green in neither state: neutral ink that pulses while working, still amber when stale',()=>{
- const css=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.ok(css.includes('.stock-page .stock-balance-state.is-working::before{background:var(--navy);box-shadow:0 0 0 4px rgba(16,53,84,.1);animation:native-tor-pulse 1.4s ease-in-out infinite}'));
  assert.ok(css.includes('.stock-page .stock-balance-state.is-stale::before{background:var(--or);box-shadow:0 0 0 4px rgba(184,134,43,.16)}'));
  assert.ok(css.includes('@media(prefers-reduced-motion:reduce){.stock-page .stock-balance-state.is-working::before{animation:none}}'));
- assert.ok(readFileSync(new URL('../app/src/main.tsx',import.meta.url),'utf8').includes("import './native-tor-health.css';"),'the pulse it reuses is loaded on every page');
+ assert.ok(readFileSync(new URL('../app/src/base.css',import.meta.url),'utf8').includes('@keyframes native-tor-pulse{'),'the sheet both surfaces share keeps the pulse');
+ assert.ok(readFileSync(new URL('../app/src/main.tsx',import.meta.url),'utf8').includes("import './base.css';"),'and it is loaded on every page');
 });
 
 test('a failed read is one notice: the wallet\'s sentence, one action in its own row, the raw text under Details',async()=>{
@@ -45,12 +47,12 @@ test('a failed read is one notice: the wallet\'s sentence, one action in its own
  let pressed=0;const button=(node:any):any=>!node||typeof node!=='object'?undefined:node.type==='button'?node:[node.props?.children].flat(Infinity).map(button).find(Boolean);
  const press=(retrying:boolean)=>button(ReadFailure({native:false,detail:'x',retrying,onRetry:()=>{pressed++;}})).props.onClick();
  press(true);assert.equal(pressed,0,'a press while trying does nothing');press(false);assert.equal(pressed,1);
- assert.ok(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8').includes(".then(error=>{if(mounted.current){setRetrying(false);setPullSyncError(error);}});}"),'the notice stays mounted under the focused button until the retry answers');
+ assert.ok(walletSource().includes(".then(error=>{if(mounted.current){setRetrying(false);setPullSyncError(error);}});}"),'the notice stays mounted under the focused button until the retry answers');
  assert.doesNotMatch(view({native:false,retrying:false}),/<button/,'no action while a payment holds the wallet open');
 });
 
 test('Home prints one notice for a failed read, wired to the one retry, and no separate red lines for it',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.doesNotMatch(wallet,/\{ready&&(?:refreshError|startupError|pullSyncError)&&<p className="stock-blocked"/);
  assert.ok(wallet.includes('{readProblem&&<ReadFailure native={nativeHost} detail={readProblem} retrying={retrying} onRetry={readRetry}/>}'));
  assert.ok(wallet.includes("const readProblem=ready?[...new Set([startupError,refreshError,pullSyncError].filter(Boolean))].join(' '):'';"));
@@ -59,7 +61,7 @@ test('Home prints one notice for a failed read, wired to the one retry, and no s
 });
 
 test('"Trying…" cannot stick: a reload never sets it, and a re-read sets it only when there is a read to await',()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),retry=/const readRetry=([^\n]*)/.exec(wallet)?.[1]??'';
+ const wallet=walletSource(),retry=/const readRetry=([^\n]*)/.exec(wallet)?.[1]??'';
  const [reloadBranch,reread]=retry.split('):()=>');
  assert.doesNotMatch(reloadBranch??'',/setRetrying/,'a native host can reconnect without remounting this view, so nothing would clear it');
  assert.match(reread??'',/^\{const refresh=refreshRef\.current;if\(!refresh\)return;setRetrying\(true\);/,'with nothing to redo, nothing is cleared either');
@@ -76,12 +78,12 @@ test('Activity says it is reading until history arrives, says quietly when a rea
 });
 
 test('the wallet wires Activity to its first history read and gates the first-payment prompt on it',async()=>{
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('setHistoryError(errors.history??\'\');if(data.history)setHistoryRead(true);'),'the unconditional call first, so it cannot read as a missing brace');
  assert.ok(wallet.includes('setNotice(undefined);setHistoryRead(false);setHistoryError(\'\');'),'a replaced wallet reads again');
  assert.ok(wallet.includes('const historyContent=(items:typeof historyItems)=>!rows.length?<ActivityEmpty read={historyRead} error={historyError}/>:<ul>{items}</ul>;'));
  assert.ok(wallet.includes('{historyRead&&!historyError&&!rows.length&&<button type="button" className="stock-primary"'),'no first-payment prompt over a failed or waiting read');
- assert.doesNotMatch(wallet,/'No activity yet\.'|synced&&!rows\.length/);
+ assert.doesNotMatch(readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),/'No activity yet\.'|synced&&!rows\.length/);
 });
 
 test('with no rows, a later failed history read wins over the empty state, and so does a busy wait',async()=>{
@@ -107,7 +109,7 @@ test('nothing to renew is a dismissible note in the wallet\'s words, not a red l
  assert.equal(renderToStaticMarkup(answer),'<section class="stock-warning" role="status"><span>Nothing changed: none of your sats needed renewing.</span><p><button type="button" class="stock-ghost stock-mini">Dismiss</button></p></section>');
  answer.props.children[1].props.children.props.onClick();
  assert.equal(dismissed,1);
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  const notice='<WalletActionAnswer action="renew" reason={renewNote.reason} onDismiss={event=>dismissSection(event.currentTarget,()=>setRenewNote(undefined))}/>';
  assert.ok(wallet.includes(`{ready&&(docked?!sheetOpen:tab==='home')&&renewNote?.place==='home'&&${notice}}`),'Home shows and dismisses its own renewal answer');
  assert.ok(wallet.includes(`{!receiveBlocked&&receiveMode==='arkade'&&renewNote?.place==='receive'&&${notice}}`),'Arkade Receive shows and dismisses its own renewal answer');
@@ -123,11 +125,11 @@ test('a user reads "on-chain" with one spelling, hyphenated, everywhere in the a
 });
 
 test('in a notice, two buttons in a row keep apart and Details is one control; the network note keeps its More',()=>{
- const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const glass=sheets();
  const rules=['.stock-page .stock-warning p>button+button{margin-left:8px}','.stock-page .stock-warning details summary{color:var(--or-ink)}',".stock-page .stock-warning details summary::after{content:'+';margin-left:8px;font-size:inherit}",".stock-page .stock-warning details[open] summary::after{content:'−'}"];
  for(const rule of rules)assert.ok(glass.includes(rule),rule);
- const opening=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
+ const opening=sheets();
  assert.ok(opening.includes(".wallet-onboarding-options>summary::after {content:'+';margin-left:8px;")&&opening.includes(".wallet-onboarding-options[open]>summary::after {content:'−'}"),'the same marker the opening screen\'s Details uses');
  assert.ok(glass.indexOf(rules[1]!)>glass.indexOf('.stock-page .stock-warning summary::after{color:var(--or-ink);text-decoration:none}'),'after the hint rule it overrides');
- assert.ok(readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8').includes(".stock-warning summary::after{content:'More';"),'the network note, whose summary is the notice\'s own, keeps its hint');
+ assert.ok(sheets().includes(".stock-warning summary::after{content:'More';"),'the network note, whose summary is the notice\'s own, keeps its hint');
 });

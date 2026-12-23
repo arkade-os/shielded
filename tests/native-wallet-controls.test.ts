@@ -6,6 +6,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {test} from 'node:test';
 import {WalletBrand} from '../app/src/WalletHeaderActions.tsx';
 import {WalletCreatedNotice,WalletSecurityMenu} from '../app/src/WalletSecurityMenu.tsx';
+import {sheets} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {default:NativeAbout}=await import('../app/src/NativeAbout.tsx');
@@ -33,7 +34,7 @@ test('the native brand opens About in place instead of reloading the wallet rout
 test('the brand mark draws the app icon shield rather than a stand-in',()=>{
  const icon=readFileSync(new URL('../src-tauri/icon.svg',import.meta.url),'utf8'),html=renderToStaticMarkup(createElement(WalletBrand,{native:false,onAbout:()=>{}}));
  for(const d of ['M256 48 416 108v132c0 100-72 172-160 224C168 412 96 340 96 240V108Z','M15-14C6-24-16-19-16-7c0 14 31 6 31 21C15 27-7 30-19 17']){assert.ok(icon.includes(`d="${d}"`),d);assert.ok(html.includes(`d="${d}"`),d);}
- assert.doesNotMatch(readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8'),/\.stock-brand::before/);
+ assert.doesNotMatch(sheets(),/\.stock-brand::before/);
 });
 
 test('a loaded wallet offers clearing but not restoring another wallet',()=>{
@@ -72,6 +73,6 @@ test('a wallet without a creation timestamp renders no stray zero',()=>{
 });
 
 test('the About dialog scrolls inside a short viewport',()=>{
- const css=readFileSync(new URL('../app/src/native-about.css',import.meta.url),'utf8');
+ const css=sheets();
  assert.match(css,/\.native-about\{[^}]*max-height:calc\(100dvh - 48px\)[^}]*overflow-y:auto/);
 });

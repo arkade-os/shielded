@@ -6,6 +6,7 @@ import {parseAst} from 'vite';
 import {markPrivateFetch,privatePoolPage} from '../src/shielded/network-privacy.ts';
 import {poolApiOf} from '../src/shielded/pool.ts';
 import {releaseLine} from '../app/src/rollup-client.ts';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 const read=(path:string)=>readFileSync(path,'utf8');
 type Node={type:string;start:number;end:number;name?:string;[key:string]:unknown};
@@ -92,7 +93,7 @@ test('only constants and data evaluate both before the private install and in th
 
 const PREDICATES=/const lightningOn=nativeHost\|\|!PRIVATE\|\|initialPool\?\.privateLightning===true,batchStreams=nativeHost\|\|!PRIVATE;/;
 test('a private wallet has Lightning exactly when its server says it carries it, and receive opens on the local code until a unified address is ready',()=>{
- const wallet=read('app/src/RollupWallet.tsx');
+ const wallet=walletSource();
  assert.match(wallet,PREDICATES);
  assert.ok(wallet.includes(`const receiveMode=chosenReceiveMode??(lightningOn&&!localReceive?'unified':'shielded');`));
  assert.ok(wallet.includes('setLocalReceive(!unifiedAddress&&!lightningStartError&&!unifiedStalled&&!receiverError)'),'a failed, stalled or refused start opens Receive where it is named, not on the local code');
@@ -110,7 +111,7 @@ test('the native host reads a whole epoch of the pool in one page',()=>{
 });
 
 test('in private mode the Lightning address details say what this site\'s server now sees, and how to recover older payouts',()=>{
- const wallet=read('app/src/RollupWallet.tsx'),line=/\{PRIVATE&&' With private networking on, this site\\'s server makes the requests to that service for you:([^\n]*?)'\}<\/p><\/details>/.exec(wallet)?.[1]??'';
+ const wallet=walletSource(),line=/\{PRIVATE&&' With private networking on, this site\\'s server makes the requests to that service for you:([^\n]*?)'\}<\/p><\/details>/.exec(wallet)?.[1]??'';
  assert.match(line,/the server sees this Lightning address, its access token and your shielded address\./);
  assert.match(line,/to recover those, turn private networking off and open the wallet again\.$/);
 });
@@ -146,10 +147,10 @@ test('the private boot never loads the swap package, whose Nostr module captures
 });
 
 test('a private wallet offers no Bitcoin or renewal action its transport cannot carry, and Lightning only as its server carries it',()=>{
- const wallet=read('app/src/RollupWallet.tsx');
+ const wallet=walletSource();
  assert.match(wallet,PREDICATES);
  assert.ok(wallet.includes(`placeholder={lightningOn?'Address or invoice':'Address'}`),'an invoice is offered only where Lightning runs, in a placeholder short enough for 390px');
- assert.match(read('app/src/wallet-glass.css'),/\.stock-page \.stock-card input::placeholder,\.stock-page \.stock-card textarea::placeholder\{color:var\(--slate\)\}/,'5.6:1 on the field');
+ assert.match(sheets(),/\.stock-page \.stock-card input::placeholder,\.stock-page \.stock-card textarea::placeholder\{color:var\(--slate\)\}/,'5.6:1 on the field');
  assert.ok(wallet.includes(`{lightningOn?' A Taproot Bitcoin address uses a swap.`));
  assert.ok(wallet.includes(`{batchStreams?' Other Bitcoin addresses use a batch swap.`));
  assert.ok(wallet.includes(`{!lightningOn?' This server does not carry Lightning payments over private networking yet.'`));
@@ -165,7 +166,7 @@ test('a private wallet offers no Bitcoin or renewal action its transport cannot 
 
 const TICK_EFFECT=/useEffect\(\(\)=>\{\s*if\(!wallet\|\|!nativeHost&&!PRIVATE\)return;([\s\S]*?)\},\[([^\]]*)\]\);/;
 test('a private wallet reconciles its journal on every tick and caps its shields',()=>{
- const wallet=read('app/src/RollupWallet.tsx'),effect=TICK_EFFECT.exec(wallet),body=effect?.[1]??'';
+ const wallet=walletSource(),effect=TICK_EFFECT.exec(wallet),body=effect?.[1]??'';
  assert.match(body,/nativeHost\?reconcileNativeJournal\([^\n]*POOL_ORIGIN,wallet\):PRIVATE!\.reconcile\(wallet\)/);
  assert.match(body,/\.then\(\(\{pending,releasable\}\)=>\{if\(live\)\{setNativePending\(pending\);setJournalError\(''\);setReleasable\(releasable\);\}\},error=>\{if\(live\)setJournalError\(errorText\(error\)\);\}\)/,'a failed check is its own state and claims no unresolved payment; a later success clears it');
  assert.doesNotMatch(body,/setNativePending\(true\)/);
@@ -177,13 +178,13 @@ test('a private wallet reconciles its journal on every tick and caps its shields
 });
 
 test('every tick hands the journal the wallet itself, on the native path as much as the sealed one',()=>{
- const effect=TICK_EFFECT.exec(read('app/src/RollupWallet.tsx'));
+ const effect=TICK_EFFECT.exec(walletSource());
  assert.match(effect?.[1]??'',/void \(nativeHost\?reconcileNativeJournal\([^\n]*,wallet\):PRIVATE!\.reconcile\(wallet\)\)\s*\.then\(/);
  assert.match(effect?.[2]??'',/\bwallet\b/);
 });
 
 test('the pending banner offers to stop waiting only when a shielding past its grace waits, behind a confirm of its own, on either private path',()=>{
- const wallet=read('app/src/RollupWallet.tsx'),banner=/\{nativePending&&<section className="stock-warning" role="status">([\s\S]*?)<\/section>\}/.exec(wallet)?.[1]??'';
+ const wallet=walletSource(),banner=/\{nativePending&&<section className="stock-warning" role="status">([\s\S]*?)<\/section>\}/.exec(wallet)?.[1]??'';
  assert.ok(banner.startsWith('<strong>Some payments aren’t confirmed yet</strong><span>The money they used stays set aside until the wallet can tell whether they went through.{!journalError&&\' It checks about every minute.\'}</span>'),banner.slice(0,200));
  assert.match(banner,/\{releasable>0&&\(confirmRelease\s*\?/,'no button that could do nothing, and the action asks before it releases');
  assert.ok(banner.includes('<p>This stops waiting for shieldings sent more than 15 minutes ago. A coin can be shielded only once, so nothing is paid twice. Payments stay set aside.</p><p><button type="button" className="stock-ghost stock-mini" onClick={releaseReserved}>Stop waiting</button><button ref={releaseFocus} type="button" className="stock-ghost stock-mini" onClick={()=>{flushSync(()=>setConfirmRelease(false));releaseFocus.current?.focus();}}>Keep waiting</button></p>'),'the confirm is its own block, its buttons in a row of their own');
@@ -209,15 +210,15 @@ test('a release says what changed for the money, in the wallet\'s words',()=>{
 });
 
 test('a failed check says only that it failed, never the send path\'s "no payment was sent"',()=>{
- const wallet=read('app/src/RollupWallet.tsx');
+ const wallet=walletSource();
  assert.ok(wallet.includes('{journalError&&<section className="stock-warning" role="status"><span>The wallet can’t check its unconfirmed payments.</span>{!SEND_PATH_ONLY.test(journalError)&&<details><summary>Details</summary>{journalError}</details>}</section>}\n   {nativePending&&<section className="stock-warning" role="status">'),'side by side: a failed check does not hide money the last good check found set aside');
- assert.doesNotMatch(wallet,/right now/,'a damaged journal fails every time');
+ assert.doesNotMatch(read('app/src/RollupWallet.tsx'),/right now/,'a damaged journal fails every time');
  assert.ok(wallet.includes('const SEND_PATH_ONLY=/no payment was sent/;'));
  for(const thrown of [read('src/native/mutations.ts').match(/'The native payment journal is unavailable; no payment was sent\.'/)?.[0],read('src/native/mutations.ts').match(/'The native payment journal is full; no payment was sent\.'/)?.[0]])assert.ok(thrown&&/no payment was sent/.test(thrown),'the journal still throws the send path\'s sentence these Details hide');
 });
 
 test('a release that throws is not a failed check: it says so in the release note\'s place and leaves the check alone',()=>{
- const wallet=read('app/src/RollupWallet.tsx'),handler=/const releaseReserved=\(\)=>\{([\s\S]*?)\n \};/.exec(wallet)?.[1]??'';
+ const wallet=walletSource(),handler=/const releaseReserved=\(\)=>\{([\s\S]*?)\n \};/.exec(wallet)?.[1]??'';
  assert.match(handler,/\}catch\(error\)\{setReleaseError\(errorText\(error\)\);\}$/);
  assert.doesNotMatch(handler,/setJournalError/);
  assert.ok(wallet.includes('{releaseNote&&<section className="stock-warning" role="status"><span>{releaseNote}</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setReleaseNote(\'\'))}>Dismiss</button></p></section>}\n   {releaseError&&<section className="stock-warning" role="status"><span>Couldn’t stop waiting. Nothing changed.</span><p><button type="button" className="stock-ghost stock-mini" onClick={event=>dismissSection(event.currentTarget,()=>setReleaseError(\'\'))}>Dismiss</button></p>{!SEND_PATH_ONLY.test(releaseError)&&<details><summary>Details</summary>{releaseError}</details>}</section>}'));
@@ -226,7 +227,7 @@ test('a release that throws is not a failed check: it says so in the release not
 
 const PREFETCH_EFFECT=/useEffect\(\(\)=>\{\s*if\(!pool\)return;([\s\S]*?)\},\[([^\]]*)\]\);/;
 test('a private wallet prefetches both proving circuits on open, not on the send tab',()=>{
- const effect=PREFETCH_EFFECT.exec(read('app/src/RollupWallet.tsx')),body=effect?.[1]??'',branch=/if\(PRIVATE\)\{([^}]*)\}/.exec(body);
+ const effect=PREFETCH_EFFECT.exec(walletSource()),body=effect?.[1]??'',branch=/if\(PRIVATE\)\{([^}]*)\}/.exec(body);
  assert.ok(branch,'the prefetch effect has a private branch');
  for(const circuit of ['spend','join'])assert.ok(branch[1]!.includes(`prefetchProvingKeys(pool,'${circuit}','',sessionFetch);`),circuit);
  assert.ok(branch[1]!.includes("if(pool.proving?.join)prefetchProvingKeys(pool,'join','',sessionFetch);"),'a status that names no join circuit gets no join prefetch, which would throw inside the effect');
@@ -238,14 +239,14 @@ test('a private wallet prefetches both proving circuits on open, not on the send
 
 // Source-level: /watch and the wallet are read for their literals and branches, not rendered.
 test('the pool-reading pages take their page size and their links from the transport',()=>{
- const disclose=read('app/src/Disclose.tsx'),wallet=read('app/src/RollupWallet.tsx');
+ const disclose=read('app/src/Disclose.tsx'),wallet=walletSource();
  assert.ok(disclose.includes('privateTransport()?.pageSize'));
  assert.doesNotMatch(disclose,/limit=100\b/);
  const links=disclose.split(/\r?\n/).filter(line=>line.includes('${EXPLORER}'));
  assert.ok(links.length);
  for(const line of links)assert.match(line,/privateTransport\(\)\?<code>\{txid\}<\/code>:<a [^>]*\$\{EXPLORER\}/);
- const explorers=wallet.match(/explorerUrl\(/g)?.length;
+ const page=read('app/src/RollupWallet.tsx'),explorers=page.match(/explorerUrl\(/g)?.length;
  assert.ok(explorers);
- assert.equal(wallet.match(/PRIVATE\?undefined:explorerUrl\(/g)?.length,explorers,'a private wallet neither opens nor copies an explorer link');
- assert.doesNotMatch(wallet,/explorer\.mutinynet|\$\{EXPLORER\}|TxLink/,'activity links open in the app instead of navigating to an explorer');
+ assert.equal(page.match(/PRIVATE\?undefined:explorerUrl\(/g)?.length,explorers,'a private wallet neither opens nor copies an explorer link');
+ assert.doesNotMatch(page,/explorer\.mutinynet|\$\{EXPLORER\}|TxLink/,'activity links open in the app instead of navigating to an explorer');
 });

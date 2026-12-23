@@ -3,6 +3,7 @@ import {registerHooks} from 'node:module';
 import {test,type TestContext} from 'node:test';
 import {Children,createElement,isValidElement,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
+import {sheets,walletSource} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {ReceivePortal,ReceiveQrButton}=await import('../app/src/wallet-receive.tsx');
@@ -148,7 +149,7 @@ test('Tor panel dismissal handles portaled content, outside pointers, Escape and
 test('Paste uses the native clipboard adapter and Bitcoin swaps keep the phone sheet open for the funding result',async()=>{
  const {readFileSync}=await import('node:fs');
  const source=(path:string)=>readFileSync(new URL(path,import.meta.url),'utf8');
- const wallet=source('../app/src/RollupWallet.tsx');
+ const wallet=walletSource();
  assert.ok(wallet.includes("const paste=async()=>{let text='';try{text=await readWalletClipboard();}catch(error){const message=error instanceof Error?error.message:'';if(message===NO_PAYMENT_TEXT||message===TOO_LONG_TEXT)setCodeError(message===TOO_LONG_TEXT?'That text is too long to be an address or an invoice.':'Nothing to paste.');recipientNode.current?.focus();return;}if(text.trim())fill(text);else{setCodeError('Nothing to paste.');recipientNode.current?.focus();}};"),"nothing usable is said where To's other messages go; a refused permission still only focuses the field");
  assert.match(source('../src-tauri/capabilities/main.json'),/"clipboard-manager:allow-read-text"/);
  assert.match(source('../src-tauri/plugins/shielded-platform/build.rs'),/"clipboard_text"/);
@@ -162,7 +163,7 @@ test('Paste uses the native clipboard adapter and Bitcoin swaps keep the phone s
 
 test('Send ignores a confirm in the quote\'s first moment and its route always restates the amount and recipient',async()=>{
  const {readFileSync}=await import('node:fs');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.match(wallet,/const submit=\(\)=>\{if\(quote\)\{if\(!quotes\.confirmable\(quoteContext\)\)return;const from=draft\.current;let started=false,owns=false,made:PaymentHandle\|undefined;const dest=to\.trim\(\);[\s\S]*?void run\(/,'returns before run(), so no failed sheet opens');
  assert.ok(wallet.includes('review=shownQuote&&paymentReview(shownQuote,{to,raw:sendTarget(sendAsset,to,assetId?units:sendSats,maxSend),name:dest=>contactNameOf(names,dest)??contactNameOf(names,to.trim()),asset:assetId?assetText(units!,assetId,sendMeta):undefined})'));
  const review=readFileSync(new URL('../app/src/SendReview.tsx',import.meta.url),'utf8');
@@ -171,28 +172,28 @@ test('Send ignores a confirm in the quote\'s first moment and its route always r
 
 test('a wallet-announced action takes the sheet only when no user action owns it',async()=>{
  const {readFileSync}=await import('node:fs');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('created.onAction(handle=>{if(current()){actions.current!.track(handle);funds.update();quotes.clear();sheetOwner.announce(handle,handle.title,busyRef.current);}})'));
  assert.doesNotMatch(wallet,/sheetOwner\.watch\(handle,handle\.title\)/);
 });
 
 test('the wallet view has exactly one, visually hidden, h1',async()=>{
  const {readFileSync}=await import('node:fs');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),glass=sheets();
  assert.equal(wallet.match(/<h1\b/g)?.length,1);assert.ok(wallet.includes('<header className="stock-header"><h1 className="visually-hidden">Shielded wallet</h1>'));
  assert.match(glass,/^\.visually-hidden\{position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/m);
 });
 
 test('a stopped pool is a terminal state: no spinner and no aria-busy',async()=>{
  const {readFileSync}=await import('node:fs');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8');
+ const wallet=walletSource(),stock=sheets();
  assert.ok(wallet.includes(`{!ready&&<section className="stock-card stock-loading" aria-busy={pool?.phase!=='blocked'||undefined}>{pool?.phase!=='blocked'&&<span className="stock-spinner" aria-hidden="true"/>}<div><h2>{pool?pool.phase==='blocked'?'The pool is stopped'`));
  assert.match(stock,/\.stock-loading>:only-child\{grid-column:1\/-1\}/,'the text keeps the full row without the spinner');
 });
 
 test('the desktop section switcher is an honest navigation of buttons with aria-current, not a keyless tablist',async()=>{
  const {readFileSync}=await import('node:fs');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  const nav=/\{!docked&&<nav ref=\{mainTabsNode\}[\s\S]*?<\/nav>\}/.exec(wallet)?.[0]??'';
  assert.match(nav,/aria-label="Wallet sections"/);assert.match(nav,/aria-current=\{tab===name\?'page':undefined\}/);
  assert.doesNotMatch(nav,/role=|aria-selected|aria-controls/);
@@ -200,7 +201,7 @@ test('the desktop section switcher is an honest navigation of buttons with aria-
 
 test('Send To and the restore phrase field are tied to the errors about them',async()=>{
  const {readFileSync}=await import('node:fs');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8'),onboarding=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
+ const wallet=walletSource(),onboarding=readFileSync(new URL('../app/src/WalletOnboarding.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes(`spellCheck={false} aria-invalid={!!(codeError||recipientError)||undefined} aria-describedby={[codeError&&'stock-to-error',recipientError&&'stock-recipient-error'].filter(Boolean).join(' ')||undefined}/>`));
  assert.ok(wallet.includes('{codeError&&<p id="stock-to-error" className="stock-blocked" role="alert">{codeError}</p>}'));
  assert.ok(wallet.includes('{recipientError&&<p id="stock-recipient-error" className="stock-blocked" role="alert">{recipientError}</p>}'));
@@ -223,7 +224,7 @@ test('copy buttons keep a polite live region and a denied clipboard is caught, n
 
 test('every end of a user action releases the sheet, including the busy flag cleared after a created wallet opens',async()=>{
  const {readFileSync}=await import('node:fs');
- const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
+ const wallet=walletSource();
  assert.ok(wallet.includes('useEffect(()=>{if(!busy&&!busyRef.current)sheetOwner.release();},[busy]);'));
  assert.equal(wallet.match(/busyRef\.current=false;/g)?.length,wallet.match(/busyRef\.current=false;setBusy\(false\);/g)?.length,'busy mirrors busyRef wherever it clears');
 });
@@ -236,13 +237,14 @@ test('an asset quote restates the sats its route carries with the asset',async()
 
 test('on phones every mini button, both Back controls and a text link offer a 44 px target, the last three without moving their text',async()=>{
  const {readFileSync}=await import('node:fs');
- const glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8'),onboarding=readFileSync(new URL('../app/src/wallet-onboarding.css',import.meta.url),'utf8');
- assert.ok(glass.includes('@media(max-width:600px){.stock-page button.stock-mini{min-height:44px}.stock-page .stock-card button.stock-textlink:not(.stock-max){padding-block:12.5px;margin-block:-12.5px}.stock-page .stock-security-subview button.stock-security-back{min-height:44px;margin-block:-6px}}')); assert.match(onboarding,/@media\(max-width:600px\) \{\r?\n \.wallet-onboarding-back \{padding-block:12\.5px;margin-top:-8\.5px;margin-bottom:25\.5px\}\r?\n\}\r?\n@media\(max-width:600px\) and \(max-height:720px\) \{\r?\n \.wallet-onboarding-back \{margin-bottom:11\.5px\}\r?\n\}/,'4 + 8.5 px each side makes 44; the margins give the 8.5 px back, below as well, against both bottom margins');
+ const glass=sheets(),onboarding=sheets();
+ // The mini button and the text link are shared pieces; Back belongs to Settings, so it carries the same rule in its own stylesheet.
+ for(const rules of ['.stock-page button.stock-mini{min-height:44px}.stock-page .stock-card button.stock-textlink:not(.stock-max){padding-block:12.5px;margin-block:-12.5px}','.stock-page .stock-security-subview button.stock-security-back{min-height:44px;margin-block:-6px}'])assert.ok(glass.includes(`@media(max-width:600px){${rules}}`),rules); assert.match(onboarding,/@media\(max-width:600px\) \{\r?\n \.wallet-onboarding-back \{padding-block:12\.5px;margin-top:-8\.5px;margin-bottom:25\.5px\}\r?\n\}\r?\n@media\(max-width:600px\) and \(max-height:720px\) \{\r?\n \.wallet-onboarding-back \{margin-bottom:11\.5px\}\r?\n\}/,'4 + 8.5 px each side makes 44; the margins give the 8.5 px back, below as well, against both bottom margins');
 });
 
 test('an activity row gives its amount up to 60% of the row and its label the rest, and a recovery quote inside it stacks on phones',async()=>{
  const {readFileSync}=await import('node:fs');
- const stock=readFileSync(new URL('../app/src/stock-wallet.css',import.meta.url),'utf8'),glass=readFileSync(new URL('../app/src/wallet-glass.css',import.meta.url),'utf8');
+ const stock=sheets(),glass=sheets();
  assert.ok(stock.includes('.stock-history summary{display:grid;grid-template-columns:minmax(0,1fr) fit-content(60%);'));
  assert.ok(stock.includes('.stock-kind{display:inline-flex;align-items:flex-start;')&&stock.includes('margin-top:5px;margin-top:calc(.5lh - 4px);'),'the dot stays on a wrapped label\'s first line, and on the 18 px line where lh is unknown');
  assert.ok(stock.includes('@media(max-width:600px){.stock-history dd:has(>.stock-copy),.stock-history dd:has(>.stock-address){grid-column:1/-1}.stock-history dl dl{grid-template-columns:minmax(0,1fr);gap:2px 0}'));

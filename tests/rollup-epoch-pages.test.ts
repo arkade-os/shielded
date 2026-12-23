@@ -17,6 +17,7 @@ import type {EpochBatchPage} from '../src/shielded/epoch-sync.ts';
 import {markPrivateFetch,markPrivatePoolPage,markSealedFetch} from '../src/shielded/network-privacy.ts';
 import type {PoolApi} from '../src/shielded/pool.ts';
 import {epochPool,posted} from './fixtures/epoch-pool.ts';
+import {sheets} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
 const {default:ShieldedHome,statusLine,landingStatus}=await import('../app/src/ShieldedHome.tsx');
@@ -70,7 +71,7 @@ test('an unknown address shows Page not found in the landing\'s dress, with a wa
  assert.match(html,/^<div class="shielded-home sh-missing-page">/);
  assert.doesNotMatch(html,/sh-motion|Pause motion/,'nothing moves here, so there is nothing to pause');
  assert.match(renderToStaticMarkup(createElement(ShieldedHome,{downloadOnly:true})),/^<div class="shielded-home sh-download-page">[\s\S]*class="sh-motion">Pause motion</,'/download keeps it: its footer ribbon loops');
- const css=readFileSync('app/src/shielded-home.css','utf8');
+ const css=sheets();
  assert.ok(css.includes('.sh-missing-page{display:flex;flex-direction:column;min-height:100dvh}.sh-missing-page>.sh-footer{margin-top:auto}'),'the footer sits at the bottom of a short page');
  assert.ok(css.includes('.sh-missing-page .sh-ribbon svg{animation:none}'),'the footer ribbon, the one loop left on this page, holds still');
 });
