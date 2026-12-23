@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {indexedDB} from 'fake-indexeddb';
-import {ArkAddress,ConditionMultisigTapscript,ConditionWitness,ContractManager,DefaultVtxo,InMemoryContractRepository,InMemoryWalletRepository,MnemonicIdentity,P2A,ProviderUnavailableError,SingleKey,Transaction,UnilateralExit,VtxoScript,deriveDescriptorLeafPubKey,getNetwork,onchainRail,provisionClaimSecret,provisionRefundKey,resolveDescriptorSigner,sequenceToTimelock,setArkPsbtField,timelockToSequence,type Wallet} from '@arkade-os/sdk';
+import {ArkAddress,ConditionMultisigTapscript,ConditionWitness,ContractManager,DefaultVtxo,InMemoryContractRepository,InMemoryWalletRepository,MnemonicIdentity,P2A,ProviderUnavailableError,SingleKey,Transaction,UnilateralExit,VtxoScript,contractPreimage,deriveDescriptorLeafPubKey,getNetwork,onchainRail,provisionClaimSecret,provisionRefundKey,resolveDescriptorSigner,sequenceToTimelock,setArkPsbtField,timelockToSequence,type Wallet} from '@arkade-os/sdk';
 import {Script,ScriptNum} from '@scure/btc-signer';
 import {ExecutorContractHandler,OperatorKeyTweak,Wallet as RealWallet,getArkPsbtFields,type VirtualCoin} from '@arkade-os/sdk';
 import operatorInfo from './fixtures/ark-info.json' with {type:'json'};
@@ -10,6 +10,7 @@ import {bitcoinMinimum,forwardBitcoin} from '../src/shielded/bitcoin-receive.ts'
 import {sha256} from '@noble/hashes/sha2.js';
 import {ripemd160} from '@noble/hashes/legacy.js';
 import {InMemoryAssetSwapRepository,UnsupportedRoute,btcOn,type Quote,type SwapClient,type SwapClientConfig,type SwapRecord,type SwapUpdate} from '@arkade-os/swap';
+import {ONCHAIN_CLAIM_MARGIN_SECONDS,nextOnchainAction,preimageForSwapRecord} from '@arkade-os/swap/protocol';
 import {resolveRoute} from '@arkade-os/swap/advanced';
 import {schnorr} from '@noble/curves/secp256k1.js';
 import {base64,hex} from '@scure/base';
@@ -17,7 +18,7 @@ import {recoveryPhraseOf} from '../packages/protocol/src/wallet-keys.ts';
 import {destinationFieldOf} from '../packages/protocol/src/rollup/notes.ts';
 import {rollupAddressOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {IndexedDbLightningRepository,InMemoryLightningRepository,type LightningRepository} from '../src/shielded/lightning-repository.ts';
-import {LightningSessionBusy,artifactWallet,createPrivateLightning,lightningOwner,lightningSigner,materializeLightningArtifact,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
+import {LightningSessionBusy,artifactWallet,createPrivateLightning,exitReservation,lightningOwner,lightningSigner,materializeLightningArtifact,type PrivateLightningService} from '../src/shielded/lightning-wallet.ts';
 import {PAYOUT_FLOOR_MS,ShieldedWallet} from '../src/shielded/wallet.ts';
 import {checkRecoveryWitnessRepair,completeRecoveryWitnesses} from '../src/shielded/lightning-exit-witness.ts';
 import {recoveryLock} from '../src/shielded/lightning-recovery.ts';
@@ -98,10 +99,10 @@ test('create-if-absent returns the original durable body when the same logical a
 });
 
 function serviceFixture(){
- const contracts:any[]=[],receivers=new Set<(event:any)=>void>(),funded:any[]=[],shielded:any[]=[],provisioned:string[]=[],starts:string[]=[],closed:string[]=[],live=new Set<string>(),configs:SwapClientConfig[]=[],historyReads:any[][]=[],changes:number[]=[],refreshed:unknown[]=[];
+ const contracts:any[]=[],receivers=new Set<(event:any)=>void>(),funded:any[]=[],shielded:any[]=[],provisioned:string[]=[],starts:string[]=[],closed:string[]=[],live=new Set<string>(),configs:SwapClientConfig[]=[],historyReads:any[][]=[],changes:number[]=[],refreshed:unknown[]=[],watched:[string,string][]=[];
  const manager={createContract:async(params:any)=>{const old=contracts.find(c=>c.script===params.script);if(old)return old;const contract={...params,createdAt:Date.now()};contracts.push(contract);return contract;},getContracts:async()=>contracts,
   getContractsWithVtxos:async(...args:any[])=>{historyReads.push(args);return contracts.map(contract=>({contract,vtxos:contract.vtxos??[]}));},
-  refreshOutpoints:async(points:unknown)=>{refreshed.push(points);return [];},setContractWatchState:async()=>{},onContractEvent:(fn:any)=>{receivers.add(fn);return()=>receivers.delete(fn);}};
+  refreshOutpoints:async(points:unknown)=>{refreshed.push(points);return [];},setContractWatchState:async(script:string,watch:string)=>{watched.push([script,watch]);},onContractEvent:(fn:any)=>{receivers.add(fn);return()=>receivers.delete(fn);}};
  const base=Object.assign(companion(),{getContractManager:async()=>manager,getVtxos:async()=>[]});
  const ordinaryAddress=script.address('tark',server).encode();
  const wallet={pool:{status:{pool:{token:pool}}},token:pool,used:new Set(),notes:{release:()=>{}},self:{owner:owner},inFlight:new Set(),shieldedNotes:()=>[{amount:5000n,nullifier:1n}],canWithdraw:(n:bigint)=>n<=5000n,restoreLightningSpends:async()=>{},assertOpen:()=>{},reconcileLightningPayout:ShieldedWallet.prototype.reconcileLightningPayout,noteSummary:ShieldedWallet.prototype.noteSummary,assertChecked:ShieldedWallet.prototype.assertChecked,
@@ -135,7 +136,7 @@ function serviceFixture(){
   } as unknown as SwapClient;
   return client;
  };
- return {base,wallet,repositoryFor,acquireSession,clientFactory,funded,shielded,provisioned,starts,closed,live,repositories,contracts,receivers,configs,historyReads,changes,refreshed,
+ return {base,wallet,repositoryFor,acquireSession,clientFactory,funded,shielded,provisioned,starts,closed,live,repositories,contracts,receivers,configs,historyReads,changes,refreshed,watched,
   failAccept(){throwAfterPersist=true;},overrideSend(params:Record<string,unknown>){sendOverride=params;},terminalOnAccept(){terminalOnAccept=true;}};
 }
 
@@ -923,6 +924,84 @@ test('a saved payout with a conflicting artifact script still fails restart vali
  assert.equal(f.live.size,0);
 });
 
+test('a payout whose shielding keeps failing is reported once for each cause',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],ownerKey=await lightningOwner(f.base);
+ let failure=new Error('The pool refused the proof.');
+ Object.assign(f.wallet,{shieldLightning:async()=>{throw failure;}});
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});
+  const payout=(await journal.payouts(ownerKey,pool))[0]!;
+  f.base.getVtxos=async()=>[{txid:'ab'.repeat(32),vout:0,value:1000,script:payout.script}] as never;
+  for(let pass=0;pass<3;pass++){await service.registerPayouts([payout]);await flushTasks();}
+  assert.deepEqual(errors.map(error=>error.message),['The pool refused the proof.'],'the same payout and cause is news once, however many passes');
+  failure=new Error('The pool is unreachable.');
+  await service.registerPayouts([payout]);await flushTasks();
+  assert.deepEqual(errors.map(error=>error.message),['The pool refused the proof.','The pool is unreachable.'],'a new cause for the same payout is news');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a pass that keeps throwing is reported once for each cause',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await service.receive({via:'lightning',amount:1000n});
+  let failure=new Error('The indexer is unreachable.');
+  f.base.getVtxos=async()=>{throw failure;};
+  const pass=async()=>{for(const listener of f.receivers)listener({type:'connection_reset'});await flushTasks();};
+  for(let turn=0;turn<3;turn++)await pass();
+  assert.deepEqual(errors.map(error=>error.message),['The indexer is unreachable.'],'one notice, not one for every pass');
+  failure=new Error('The contract store is unreadable.');
+  await pass();
+  assert.deepEqual(errors.map(error=>error.message),['The indexer is unreachable.','The contract store is unreadable.'],'a new cause is news');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a saved payout whose contract cannot be rebuilt is reported once and left out, and a later pass takes it',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),key=await lightningOwner(f.base),errors:Error[]=[];
+ const make=async()=>{const artifact=await materializeLightningArtifact(f.base,await journal.allocateArtifact(key,pool,'receive'));await journal.updateArtifact(key,pool,artifact);return artifact;};
+ const good=await make(),broken=await make();
+ await journal.savePayouts(key,pool,[good,broken].map(a=>({id:a.id,descriptor:a.descriptor!,script:a.script!,address:a.address!})));
+ const manager=await f.base.getContractManager(),create=manager.createContract;
+ let failures=1;
+ manager.createContract=async(params:any)=>{if(params.script===broken.script&&failures-->0)throw new Error('The contract store could not be written.');return create(params);};
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await flushTasks();
+  assert.deepEqual(errors.map(error=>error.message),['The contract store could not be written.'],'the one address is reported once and the start still finishes');
+  assert.ok(f.contracts.some(contract=>contract.script===good.script),'the other address is watched');
+  assert.ok(f.contracts.some(contract=>contract.script===broken.script),'and a later pass of the same start rebuilds the skipped one');
+  f.base.getVtxos=async()=>[{txid:'ab'.repeat(32),vout:0,value:1000,script:broken.script}] as never;
+  for(const listener of f.receivers)listener({type:'connection_reset'});await flushTasks();
+  assert.equal(f.shielded.length,1,'so its money is shielded in this session');
+  assert.equal(errors.length,1);
+ }finally{manager.createContract=create;await service[Symbol.asyncDispose]();}
+});
+
+test('a saved on-chain exit whose contract cannot be rebuilt is taken by a later pass, under its reservation',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),key=await lightningOwner(f.base),errors:Error[]=[];
+ const exit=await materializeLightningArtifact(f.base,await journal.allocateArtifact(key,pool,'exit'));
+ await journal.updateArtifact(key,pool,exit);
+ await journal.savePayouts(key,pool,[{id:exit.id,descriptor:exit.descriptor!,script:exit.script!,address:exit.address!}]);
+ const manager=await f.base.getContractManager(),create=manager.createContract;
+ let failures=1;
+ manager.createContract=async(params:any)=>{if(params.script===exit.script&&failures-->0)throw new Error('The contract store could not be written.');return create(params);};
+ const held=await f.acquireSession(exitReservation(key,exit.script!));
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await flushTasks();
+  assert.deepEqual(errors.map(error=>error.message),['The contract store could not be written.'],'the exit is reported once and the start still finishes');
+  assert.ok(f.contracts.some(contract=>contract.script===exit.script),'and a later pass of the same start rebuilds it');
+  f.base.getVtxos=async()=>[{txid:'ab'.repeat(32),vout:0,value:1000,script:exit.script}] as never;
+  for(const listener of f.receivers)listener({type:'connection_reset'});await flushTasks();
+  assert.equal(f.shielded.length,0,'the rebuilt payout is still the reservation of whoever drives the exit');
+  await held();
+  for(const listener of f.receivers)listener({type:'connection_reset'});await flushTasks();
+  assert.equal(f.shielded.length,1,'and once that is over it is shielded');
+  assert.equal(errors.length,1);
+ }finally{manager.createContract=create;await service[Symbol.asyncDispose]();}
+});
+
 test('startup refuses an artifact with a descriptor but incomplete payout settings',async()=>{
  const f=serviceFixture(),journal=new InMemoryLightningRepository(),artifactOwner=hex.encode(await root.xOnlyPublicKey()),artifact=await journal.allocateArtifact(artifactOwner,pool,'receive');
  await journal.updateArtifact(artifactOwner,pool,{...artifact,descriptor:root.descriptor.replace('*','0')});
@@ -988,12 +1067,14 @@ test('Bitcoin intent quotes and accepts with the installed swap SDK, paying one 
   assert.notEqual(req.profile.client_refund_pubkey,req.profile.payout_pubkey);assert.deepEqual(f.reads,[]);
   const [artifact]=await f.journal.artifacts(await lightningOwner(f.base),pool);
   const view=await artifactWallet(f.base,artifact!,async()=>{throw new Error('test');},()=>0);
-  assert.equal(hex.encode((await provisionClaimSecret(view)).paymentHash),req.profile.payment_hash);
   assert.equal((await provisionRefundKey(view)).address,req.profile.refund_address);
   const handle=await q.send();
   for(let n=0;n<10&&!f.funded.length;n++)await flushTasks();
   assert.equal(f.funded.length,1);
   const record=await f.repo().getSwapRecord(String(q.meta?.quoteId));assert.ok(record?.family==='rfq'&&record.kind==='onchain_send');
+  const kept=record.profile as {signer?:object;hashlock?:{preimageSaltHex?:string}};
+  assert.equal(hex.encode(sha256(await preimageForSwapRecord(view,{...kept.signer,...kept.hashlock}))),req.profile.payment_hash);
+  assert.equal(kept.hashlock?.preimageSaltHex?.length,64);
   assert.deepEqual(f.funded.map(args=>args.slice(1,4)),[[req.profile.payment_hash,record.lockupAddress,BigInt(q.total)]]);
   assert.equal(record.fundingTxid,'ab'.repeat(32));assert.equal((await f.service.getActivityHistory())[0]!.intent?.outcome,'pending');
   for(let n=0;n<10&&handle.status==='pending';n++)await flushTasks();
@@ -1010,6 +1091,52 @@ test('Bitcoin intent quotes and accepts with the installed swap SDK, paying one 
   assert.deepEqual(row?.intent?.metadata,{to:bitcoinAddress,delivered:50_000,fundingTxid:'ab'.repeat(32),onchainTxid:'cd'.repeat(32)});
   assert.equal(f.funded.length,1);assert.deepEqual(f.errors,[]);
  }finally{await restored[Symbol.asyncDispose]();}
+});
+
+test('a funded Bitcoin swap carries the last moment this wallet can pay, as the SDK decides it',async()=>{
+ const f=await bitcoinSendFixture();
+ try{
+  const q=await f.service.quote({to:bitcoinAddress,amount:50_000n,amountOn:'take'});
+  await f.service.accept(q);
+  const record=await f.repo().getSwapRecord(q.id);assert.ok(record?.family==='rfq');
+  const htlcLocktime=Number(record.profile.htlcLocktime),[row]=await f.service.getActivityHistory();
+  const payBy=Number(row?.intent?.metadata?.payBy);
+  assert.equal(row?.intent?.outcome,'pending');
+  assert.equal(payBy,htlcLocktime-ONCHAIN_CLAIM_MARGIN_SECONDS);
+  assert.equal(row?.intent?.metadata?.refundFrom,record.refundLocktime);
+  const utxo={txid:'ab'.repeat(32),vout:0,value:50_000,status:{confirmed:true,block_height:99,block_time:1}} as never;
+  const action=(now:number)=>nextOnchainAction({phase:{phase:'claimable',utxo},htlcLocktime,now});
+  assert.equal(action(payBy),'claim','the named moment is still this wallet’s to pay');
+  assert.equal(action(payBy+1),'claim_window_closed','one second later it is not');
+  assert.deepEqual(f.errors,[]);
+ }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin swap names a claim that may already be public, and calls a payment failed only from its record',async t=>{
+ const f=await bitcoinSendFixture();
+ try{
+  const q=await f.service.quote({to:bitcoinAddress,amount:50_000n,amountOn:'take'});
+  await f.service.accept(q);
+  const record=await f.repo().getSwapRecord(q.id);assert.ok(record?.family==='rfq');
+  const payBy=Number((await f.service.getActivityHistory())[0]!.intent!.metadata!.payBy);
+  // A lost answer leaves the attempt and no txid, and the receipt this row was built from predates both.
+  await f.repo().saveSwapRecord({...record,profile:{...record.profile,claimSubmittedAt:payBy-3000}});
+  t.mock.timers.enable({apis:['Date'],now:(payBy-600)*1000});
+  const early=(await f.service.getActivityHistory())[0];
+  assert.deepEqual([early?.intent?.metadata?.claimSent,early?.intent?.metadata?.unpaid],[true,undefined],'a claim that may already be public is named while the swap is still pending');
+  t.mock.timers.setTime((payBy+120)*1000);
+  const sent=(await f.service.getActivityHistory())[0];
+  assert.equal(sent?.intent?.outcome,'pending');
+  assert.deepEqual([sent?.intent?.metadata?.claimSent,sent?.intent?.metadata?.unpaid],[true,undefined]);
+  await f.repo().saveSwapRecord({...record,profile:{...record.profile}});
+  t.mock.timers.setTime((payBy+30)*1000);
+  const racing=(await f.service.getActivityHistory())[0];
+  assert.deepEqual([racing?.intent?.metadata?.claimSent,racing?.intent?.metadata?.unpaid],[undefined,undefined],'inside the grace the last claim of the driver may still be on its way, so nothing is named');
+  t.mock.timers.setTime((payBy+120)*1000);
+  const none=(await f.service.getActivityHistory())[0];
+  assert.deepEqual([none?.intent?.metadata?.claimSent,none?.intent?.metadata?.unpaid],[undefined,true],'only a stored record with no claim at all names the payment failed');
+  assert.deepEqual(f.errors,[]);
+ }finally{await f.service[Symbol.asyncDispose]();}
 });
 
 test('Bitcoin intent reload keeps one pending payment and its destination until the chain settles',async()=>{
@@ -1785,7 +1912,7 @@ test('real SDK refund and claim provisioning use fresh recoverable child keys an
  assert.notEqual(hex.encode(refund.pubkey),hex.encode(claim.pubkey));assert.notEqual(refund.address,await views[1]!.getAddress());
  assert.notEqual(refund.address,script.address('tark',server).encode());
  const recovered=await artifactWallet(companion(),records[1]!,async()=>{throw new Error('not funded');},()=>1000);
- assert.deepEqual(await provisionClaimSecret(recovered),claim);
+ assert.deepEqual(await preimageForSwapRecord(recovered,{signingDescriptor:claim.descriptor,preimageSaltHex:hex.encode(claim.preimageSalt!),paymentHash:hex.encode(claim.paymentHash)}),claim.preimage);
  const message=new Uint8Array(32).fill(4),sig=await recovered.identity.signMessage(message,'schnorr');
  assert.ok(schnorr.verify(sig,message,claim.pubkey));
  const received=new DefaultVtxo.Script({pubKey:claim.pubkey,serverPubKey:server,csvTimelock:sequenceToTimelock(Number(records[1]!.csvTimelock))});
@@ -1793,6 +1920,70 @@ test('real SDK refund and claim provisioning use fresh recoverable child keys an
  const signed=await recovered.identity.sign(tx,[0]);assert.equal(signed.getInput(0).tapScriptSig!.length,1);assert.deepEqual(signed.getInput(0).tapScriptSig![0]![0].pubKey,claim.pubkey);
  await assert.rejects(recovered.signerForDescriptor('tr('+'33'.repeat(32)+')'),/artifact/);
  assert.equal(timelockToSequence(script.options.csvTimelock),4194306);
+});
+
+const claimPath=(artifact:{descriptor?:string})=>artifact.descriptor!.replace('/2/8/','/2/10/');
+test('each swap draws its own random salt',async()=>{
+ const base=companion();
+ for(const kind of ['send','receive'] as const){
+  const seen:string[]=[];
+  for(let attempt=0;attempt<2;attempt++){
+   const record=await materializeLightningArtifact(base,await new InMemoryLightningRepository().allocateArtifact(owner,pool,kind));
+   assert.equal(record.index,0);
+   const secret=await provisionClaimSecret(await artifactWallet(base,record,async()=>{throw new Error('not funded');},()=>1000));
+   assert.equal(secret.mustPersistPreimage,false);assert.equal(secret.preimageSalt?.length,32,kind);
+   seen.push(hex.encode(secret.paymentHash));
+  }
+  assert.notEqual(seen[0],seen[1],kind);
+ }
+});
+
+/** A record whose claim key is named without its path and whose salt never reached the store: the preimage cannot be found again from it. */
+const loseClaimSecret=(record:any)=>record&&{...record,profile:{...record.profile,signer:{...record.profile?.signer,signingDescriptor:`tr(02${'ab'.repeat(32)})`},hashlock:{}}};
+const losesTheSalt=(repositoryFor:(namespace:string)=>any)=>(namespace:string)=>{
+ const repository=repositoryFor(namespace),read=repository.getSwapRecord.bind(repository);
+ repository.getSwapRecord=async(id:string)=>loseClaimSecret(await read(id));
+ return repository;
+};
+
+test('a Bitcoin payment whose record kept no claim secret is never funded',async()=>{
+ const f=await bitcoinSendFixture();
+ try{
+  const q=await f.service.quote({to:bitcoinAddress,amount:50_000n,amountOn:'take'});
+  const repository=f.repo(),read=repository.getSwapRecord.bind(repository);
+  repository.getSwapRecord=async(id:string)=>loseClaimSecret(await read(id));
+  await assert.rejects(f.service.accept(q),/did not save the secret that claims it/);
+  assert.equal(f.funded.length,0,'no note pays into an HTLC this wallet could not claim');
+ }finally{await f.service[Symbol.asyncDispose]();}
+});
+
+test('an invoice whose record kept no claim secret is never shown',async()=>{
+ const f=serviceFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ const service=await createPrivateLightning({wallet:f.wallet,companion:f.base,journal,repositoryFor:losesTheSalt(f.repositoryFor),clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error)});
+ try{
+  await assert.rejects(service.receive({via:'lightning',amount:2000n}),/did not save the secret that claims it/);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a swap claims after a restart, from the salt its record keeps',async()=>{
+ const base=companion(),journal=new InMemoryLightningRepository();
+ for(const kind of ['send','receive'] as const){
+  const record=await materializeLightningArtifact(base,await journal.allocateArtifact(owner,pool,kind));
+  const secret=await provisionClaimSecret(await artifactWallet(base,record,async()=>{throw new Error('not funded');},()=>1000));
+  const resumed=await artifactWallet(companion(),record,async()=>{throw new Error('not funded');},()=>1000);
+  const projection={signingDescriptor:secret.descriptor,preimageSaltHex:hex.encode(secret.preimageSalt!),paymentHash:hex.encode(secret.paymentHash)};
+  assert.deepEqual(await preimageForSwapRecord(resumed,projection),secret.preimage,kind);
+ }
+});
+
+test('a swap saved with the old key name still claims with the secret it was given',async()=>{
+ const base=companion(),journal=new InMemoryLightningRepository();
+ const record=await materializeLightningArtifact(base,await journal.allocateArtifact(owner,pool,'send'));
+ const view=await artifactWallet(base,record,async()=>{throw new Error('not funded');},()=>1000),old=claimPath(record);
+ const preimage=await contractPreimage(view,old);
+ assert.deepEqual(await preimageForSwapRecord(view,{signingDescriptor:old,paymentHash:hex.encode(sha256(preimage))}),preimage);
+ assert.deepEqual(await (await view.signerForDescriptor(old)).xOnlyPublicKey(),deriveDescriptorLeafPubKey(old));
+ await assert.rejects(view.signerForDescriptor(claimPath({descriptor:record.descriptor!.replace('/0)','/1)')})),/another Lightning artifact/);
 });
 
 const BTC='tb1qmt3ue2senlg6ddgmr76hwsk0rdvdk4rgeaen7l';
@@ -1805,24 +1996,29 @@ async function bitcoinFixture(){
  const f=serviceFixture(),network=getNetwork('mutinynet'),operatorPubkey='02'+hex.encode(server),batchCosignerPubkey=hex.encode(await SingleKey.fromPrivateKey(new Uint8Array(32).fill(4)).compressedPublicKey());
  const manager=await f.base.getContractManager();
  Object.assign(manager,{updateContract:async(script:string,changes:unknown)=>Object.assign(f.contracts.find(c=>c.script===script),changes)});
- Object.assign(f.base,{network,getAddress:()=>f.wallet.getAddress(),getOperatorInfo:async()=>({network:'mutinynet',signerPubkey:operatorPubkey,boardingExitDelay:144n,unilateralExitDelay:144n,vtxoTreeExpiry:604800n})});
- const requests:string[]=[],state={badAddress:false,expired:false,expiresAt:0,network:'mutinynet'};
+ const explorer={coins:[] as {txid:string;vout:number;value:number;status:{confirmed:boolean}}[],asked:[] as string[]};
+ Object.assign(f.base,{network,getAddress:()=>f.wallet.getAddress(),getOperatorInfo:async()=>({network:'mutinynet',signerPubkey:operatorPubkey,boardingExitDelay:144n,unilateralExitDelay:144n,vtxoTreeExpiry:604800n}),
+  onchainProvider:{getCoins:async(address:string)=>{explorer.asked.push(address);return explorer.coins;},watchAddresses:async()=>()=>{},getChainTip:async()=>({height:1,time:1})}});
+ Object.assign(manager,{setContractState:async()=>{},syncOnchain:async()=>{}});
+ const requests:string[]=[],posts:string[]=[],state={badAddress:false,expired:false,refuseRenewal:false,expiresAt:0,network:'mutinynet'};
  const fetch:typeof globalThis.fetch=async(url,init)=>{
   requests.push(String(url));
   if(String(url)==='https://executor.mutinynet.arkade.sh/v1/info')return Response.json({network:state.network,operatorPubkey,batchCosignerPubkey,version:'test'});
   assert.equal(String(url),'https://executor.mutinynet.arkade.sh/v1/delegation');assert.equal(init?.method,'POST');
   const {templateId,variables}=JSON.parse(String(init?.body)),num=(key:string)=>Number(ScriptNum().decode(hex.decode(variables[key])));
-  assert.deepEqual(Object.keys(variables).sort(),['boarding_exit_delay','exit_delay','max_fee','owner','renewal_window']);
-  const watched=ExecutorContractHandler.createScript(ExecutorContractHandler.serializeParams({template:'boarding',owner:hex.decode(variables.owner),
-   exitDelay:num('exit_delay'),boardingExitDelay:num('boarding_exit_delay'),renewalWindow:num('renewal_window'),maxFee:num('max_fee'),operatorPubKey:hex.decode(operatorPubkey),batchCosignerPubKey:hex.decode(batchCosignerPubkey)}));
-  const address=state.badAddress?BTC:watched.onchainAddress(network);
-  return Response.json({delegation:{id:1,status:'active',templateId,variables,expiresAt:state.expired?1:state.expiresAt,inputs:[{name:'boarding',address,onchain:true,script:hex.encode(watched.pkScript)}]}});
+  const template=variables.boarding_exit_delay?'boarding':'renewal' as const;posts.push(template);
+  assert.deepEqual(Object.keys(variables).sort(),template==='boarding'?['boarding_exit_delay','exit_delay','max_fee','owner','renewal_window']:['exit_delay','max_fee','owner','renewal_window']);
+  if(state.refuseRenewal&&template==='renewal')return Response.json({error:'renewal refused'},{status:500});
+  const watched=ExecutorContractHandler.createScript(ExecutorContractHandler.serializeParams({template,owner:hex.decode(variables.owner),
+   exitDelay:num('exit_delay'),...(template==='boarding'?{boardingExitDelay:num('boarding_exit_delay')}:{}),renewalWindow:num('renewal_window'),maxFee:num('max_fee'),operatorPubKey:hex.decode(operatorPubkey),batchCosignerPubKey:hex.decode(batchCosignerPubkey)}));
+  const address=state.badAddress&&template==='boarding'?BTC:template==='boarding'?watched.onchainAddress(network):watched.address(network.hrp,server).encode();
+  return Response.json({delegation:{id:1,status:'active',templateId,variables,expiresAt:state.expired?1:state.expiresAt,inputs:[{name:template,address,onchain:template==='boarding',script:hex.encode(watched.pkScript)}]}});
  };
- return {f,requests,state,fetch};
+ return {f,requests,posts,state,explorer,fetch};
 }
 
 test('Bitcoin receive registers one fresh child per request, survives restart and forwards only the boarded coin into shielding',async t=>{
- const {f,requests,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base);
+ const {f,requests,posts,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base);
  t.mock.method(globalThis,'fetch',fetch);
  const service=await exitService(f,journal);
  try{
@@ -1830,8 +2026,8 @@ test('Bitcoin receive registers one fresh child per request, survives restart an
   const request=new AbortController();
   const first=await service.receiveBitcoin!(request.signal);
   request.abort(); // Dismissing Receive must leave the saved deposit recoverable.
-  const other=await service.receiveBitcoin!();
-  assert.match(first.address,/^tb1p/);assert.notEqual(first.address,other.address);assert.equal(first.minSats,430);assert.equal(first.maxFee,100);
+  const other=await service.receiveBitcoin!(undefined,true);
+  assert.match(first.address,/^tb1p/);assert.notEqual(first.address,other.address);assert.equal(first.minSats,530);assert.equal(first.maxFee,100);
   const [a,b]=await journal.artifacts(ownerKey,pool);
   assert.equal(a!.boarding!.address,first.address);assert.notEqual(a!.address,b!.address);
   assert.equal((await journal.payouts(ownerKey,pool)).length,2);
@@ -1844,17 +2040,136 @@ test('Bitcoin receive registers one fresh child per request, survives restart an
   for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:boarded.script});
   await flushTasks();assert.ok(first.received.aborted);assert.ok(!other.received.aborted);
   assert.deepEqual(sent,[{selectedVtxos:[boarded],recipients:[{address:a!.address,amount:boarded.value}]}]);
-  await service[Symbol.asyncDispose]();f.contracts.splice(0);requests.length=0;
+  await service[Symbol.asyncDispose]();f.contracts.splice(0);requests.length=0;posts.length=0;
   const payout={...payoutCoin(a!.script!),txid:'ef'.repeat(32)};
   f.base.getVtxos=async()=>[foreign,boarded,payout] as never;
   const reopened=await exitService(f,journal);
   try{
-   await flushTasks();assert.deepEqual(requests,[]);assert.equal(sent.length,1);assert.equal(f.shielded.length,1);
+   await flushTasks();assert.deepEqual(posts,['renewal'],'a restart puts back one renewal watch at a time and moves no address');
+   assert.equal(sent.length,1);assert.equal(f.shielded.length,1);
    assert.equal(f.shielded[0]![0].script,a!.script);assert.equal(f.shielded[0]![3].bitcoin,true);
    f.contracts.find(c=>c.script===a!.script).vtxos=[payout];
    const [received]=await reopened.getActivityHistory();
    assert.equal(received!.intent?.label,'Received on-chain');assert.equal(received!.intent?.metadata?.rail,'bitcoin');
   }finally{await reopened[Symbol.asyncDispose]();}
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('Receive shows the open Bitcoin address again, and only a request makes a new one',async t=>{
+ const {f,fetch,posts}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  const first=await service.receiveBitcoin!();
+  assert.deepEqual(posts,['boarding','renewal']);
+  const again=await service.receiveBitcoin!();
+  assert.equal(again.address,first.address,'opening Receive shows the open address again');
+  assert.deepEqual(posts,['boarding','renewal'],'and asks the executor for nothing');
+  const next=await service.receiveBitcoin!(undefined,true);
+  assert.notEqual(next.address,first.address);
+  assert.deepEqual(posts,['boarding','renewal','boarding','renewal']);
+  assert.equal((await service.receiveBitcoin!()).address,next.address,'the newest open address is the one shown');
+  assert.equal((await journal.artifacts(ownerKey,pool)).filter(a=>a.boarding).length,2);
+  assert.deepEqual(errors,[]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin address that saw a payment is never shown again',async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  const paid=await service.receiveBitcoin!();
+  const renewal=f.contracts.find(c=>c.params.template==='renewal'),boarded={...payoutCoin(renewal.script),expiresAt:new Date(Date.now()+3*86_400_000)};
+  renewal.vtxos=[boarded];f.base.getVtxos=async()=>[boarded] as never;f.base.send=async()=>'ef'.repeat(32);
+  for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:boarded.script});
+  await flushTasks();
+  assert.ok(paid.received.aborted);
+  const next=await service.receiveBitcoin!();
+  assert.notEqual(next.address,paid.address,'a paid address is not offered again');
+  await service[Symbol.asyncDispose]();
+  const reopened=await exitService(f,journal,error=>errors.push(error));
+  try{assert.notEqual((await reopened.receiveBitcoin!()).address,paid.address,'nor in a later session');}
+  finally{await reopened[Symbol.asyncDispose]();}
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a fresh Bitcoin address is shown only once its boarding and its renewal are both confirmed',async t=>{
+ const {f,fetch,state}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  const shown=await service.receiveBitcoin!();
+  const [boarding,renewal]=['boarding','renewal'].map(template=>f.contracts.find(c=>c.params.template===template));
+  assert.equal(boarding.metadata.delegationStatus,'active');assert.equal(renewal.metadata.delegationStatus,'active');
+  assert.equal(ExecutorContractHandler.deserializeParams(renewal.params).renewalWindow,172800);
+  assert.equal(ExecutorContractHandler.deserializeParams(boarding.params).renewalWindow,172800);
+  assert.equal(shown.minSats,530,'the minimum covers the boarding and one renewal');
+  state.refuseRenewal=true;
+  await assert.rejects(service.receiveBitcoin!(undefined,true),/renewal refused|500/);
+  const artifacts=await journal.artifacts(ownerKey,pool);
+  assert.equal(artifacts.filter(a=>a.boarding).length,1,'no address is saved when its renewal is refused');
+  assert.deepEqual(errors,[]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a saved Bitcoin address gets its renewal registered once at the next start, off the start path',async t=>{
+ const {f,fetch,posts}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ try{await first.receiveBitcoin!();}finally{await first[Symbol.asyncDispose]();}
+ const saved=f.contracts.find(c=>c.params.template==='renewal'),window=ExecutorContractHandler.deserializeParams(saved.params).renewalWindow;
+ // A saved address was registered for boarding alone, as the released version left it.
+ saved.metadata={...saved.metadata,delegationStatus:'local'};
+ posts.length=0;
+ const reopened=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(posts,['renewal'],'one renewal registration, and no second boarding');
+  assert.equal(saved.metadata.delegationStatus,'active');
+  assert.equal(ExecutorContractHandler.deserializeParams(saved.params).renewalWindow,window,'a saved address keeps the window it was made with');
+  posts.length=0;await flushTasks();
+  assert.deepEqual(posts,[],'a later pass does not ask again');
+  assert.deepEqual(errors,[]);
+ }finally{await reopened[Symbol.asyncDispose]();}
+});
+
+test('a saved Bitcoin address whose renewal is refused reports the cause once and leaves the start alone',async t=>{
+ const {f,fetch,state}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ try{await first.receiveBitcoin!();}finally{await first[Symbol.asyncDispose]();}
+ const saved=f.contracts.find(c=>c.params.template==='renewal');
+ saved.metadata={...saved.metadata,delegationStatus:'local'};
+ state.refuseRenewal=true;
+ const reopened=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.equal(errors.length,1);
+  assert.equal((await reopened.getActivityHistory()).length,0,'the start still finished');
+  await flushTasks();assert.equal(errors.length,1,'the cause is reported once');
+ }finally{await reopened[Symbol.asyncDispose]();}
+});
+
+for(const [name,left,forwarded,outcome] of [['23 hours',23*3600_000,0,'expiring'],['24 hours and 5 minutes',24*3600_000+5*60_000,0,'expiring'],['three days',3*86_400_000,1,''],['nothing',-60_000,0,'expired']] as const)
+test(`a boarded Bitcoin deposit with ${name} left is moved in ${forwarded} times`,async t=>{
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],sent:unknown[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  const shown=await service.receiveBitcoin!();
+  const renewal=f.contracts.find(c=>c.params.template==='renewal');
+  const boarded={...payoutCoin(renewal.script),expiresAt:new Date(Date.now()+left)};
+  renewal.vtxos=[boarded];
+  f.base.getVtxos=async()=>[boarded] as never;
+  f.base.send=async(...args)=>{sent.push(args[0]);return 'ef'.repeat(32);};
+  for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:boarded.script});
+  await flushTasks();
+  assert.equal(sent.length,forwarded);assert.deepEqual(errors.map(e=>e.message),[]);
+  assert.ok(shown.received.aborted,'the page stops asking for this address once a payment is there');
+  const row=(await service.getActivityHistory()).find(r=>r.intent?.metadata?.stage==='boarding');
+  if(outcome){assert.equal(row?.intent?.label,'Bitcoin deposit');assert.equal(row?.intent?.outcome,outcome);}
+  else assert.equal(row,undefined,'a deposit that moved in leaves no waiting row');
  }finally{await service[Symbol.asyncDispose]();}
 });
 
@@ -1934,7 +2249,7 @@ test('each cause is reported once for each deposit, however the causes take turn
  t.mock.method(globalThis,'fetch',fetch);
  const service=await exitService(f,journal,error=>errors.push(error));
  try{
-  await service.receiveBitcoin!();await service.receiveBitcoin!();
+  await service.receiveBitcoin!();await service.receiveBitcoin!(undefined,true);
   const [one,two]=f.contracts.filter((c:any)=>c.params.template==='renewal');
   const first=payoutCoin(one.script),second={...payoutCoin(two.script),txid:'cd'.repeat(32)};
   one.vtxos=[first];two.vtxos=[second];
@@ -1990,6 +2305,618 @@ test('a start cancelled while a saved address is rebuilt still ends the start',a
  }finally{manager.getContracts=list;}
 });
 
+const DAY=86_400_000,BITCOIN_START=Date.UTC(2026,0,5,9,30);
+const seenCoin=(confirmed=true,block_time?:number)=>({txid:'ab'.repeat(32),vout:0,value:20_041,status:{confirmed,...(block_time!==undefined?{block_time}:{})}});
+/** The released version saved no end for a Bitcoin address, so its rows take one from their own age. */
+const olderJournal=(journal:LightningRepository)=>new Proxy(journal,{get(target,key){
+ if(key==='artifacts')return async(owner:string,poolToken:string)=>(await target.artifacts(owner,poolToken)).map(a=>a.kind==='bitcoin'?{...a,expiresAt:undefined}:a);
+ const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+}}) as LightningRepository;
+
+/** The fixture's own manager forgets watch and state; the real one keeps them, and a retained script is not read by a watched-only query. */
+async function watchedBitcoinFixture(){
+ const parts=await bitcoinFixture(),manager:any=await parts.f.base.getContractManager();
+ manager.setContractWatchState=async(script:string,watch:string)=>{parts.f.watched.push([script,watch]);const row=parts.f.contracts.find((c:any)=>c.script===script);if(row)row.watch=watch;};
+ manager.setContractState=async(script:string,state:string)=>{const row=parts.f.contracts.find((c:any)=>c.script===script);if(row)row.state=state;};
+ return parts;
+}
+const watchStates=(f:ReturnType<typeof serviceFixture>)=>f.contracts.map((c:any)=>`${c.type==='executor'?c.params.template:'payout'}:${c.watch??'watched'}`);
+const bitcoinRows=async(service:PrivateLightningService)=>(await service.getActivityHistory()).filter(row=>row.intent?.label==='Bitcoin deposit').map(row=>[row.intent?.outcome,row.amount]);
+/** The real SDK wallet and contract manager over one journal, opened and closed as a person opens and closes the app. */
+async function bitcoinLife(t:{mock:{method:Function;timers:{setTime(at:number):void}}},coins:Record<string,unknown>[]){
+ const {f,fetch,explorer,posts,state}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:string[]=[],forwards:string[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const actual=await RealWallet.create({identity:root,walletMode:'hd',settlementConfig:false,
+  storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository()},
+  arkProvider:{getInfo:async()=>({...operatorInfo,signerPubkey:'02'+hex.encode(server),unilateralExitDelay:144n,boardingExitDelay:144n}),
+   submitTx:async(encoded:string)=>{forwards.push(encoded);throw new Error('test submission stopped');}} as never,
+  indexerProvider:{getVtxos:async(query:{scripts?:string[]})=>({vtxos:coins.filter(coin=>query.scripts?.includes(String(coin.script)))}),subscribeForScripts:async()=>'sub',getSubscription:async function*(){},unsubscribeForScripts:async()=>{}} as never,
+  onchainProvider:{getCoins:async()=>explorer.coins,getTransactions:async()=>[],getChainTip:async()=>({height:1,time:1}),watchAddresses:async()=>()=>{},getTxOutspends:async()=>[]} as never});
+ const open=()=>createPrivateLightning({wallet:f.wallet,companion:actual,journal,repositoryFor:f.repositoryFor,clientFactory:f.clientFactory,acquireSession:f.acquireSession,legacyRecovery:false,onError:error=>errors.push(error.message)});
+ const executor=async(template:string)=>(await (await actual.getContractManager()).getContracts()).find(row=>row.type==='executor'&&row.params.template===template)!;
+ const visit=async(at:number)=>{
+  t.mock.timers.setTime(at);
+  const service=await open();
+  try{for(let pass=0;pass<6;pass++)await flushTasks();return {rows:await bitcoinRows(service),forwards:forwards.length};}
+  finally{await service[Symbol.asyncDispose]();}
+ };
+ const unexpected=()=>errors.filter(message=>!/test submission stopped/.test(message));
+ return {f,journal,errors,unexpected,forwards,actual,open,executor,explorer,posts,state,visit};
+}
+
+test('a deposit boarded after its address was let go is still found, and forwarded',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const coins:Record<string,unknown>[]=[],life=await bitcoinLife(t,coins),ownerKey=await lightningOwner(life.actual);
+ try{
+  const first=await life.open();await first.receiveBitcoin!();await first[Symbol.asyncDispose]();
+  const renewal=await life.executor('renewal'),artifact=(await life.journal.artifacts(ownerKey,pool))[0]!;
+  assert.deepEqual(await life.visit(BITCOIN_START+7*DAY),{rows:[],forwards:0},'a day after its end the address is still watched');
+  assert.notEqual((await life.journal.getReceiveState<{retired?:boolean}>(ownerKey,pool,`bitcoin-address:${artifact.id}`))?.retired,true,'the executor could still board a payment, so nothing is let go yet');
+  await life.visit(BITCOIN_START+8.5*DAY);
+  assert.equal((await life.journal.getReceiveState<{retired?:boolean}>(ownerKey,pool,`bitcoin-address:${artifact.id}`))?.retired,true,'past the executor\'s own seven days an empty address is let go');
+  coins.push({...payoutCoin(String(renewal.script)),status:{confirmed:true},expiresAt:new Date(BITCOIN_START+16*DAY)});
+  const late=await life.visit(BITCOIN_START+9.6*DAY);
+  assert.deepEqual(late.rows,[['shielding',20_041]],'the daily look reads the two Arkade scripts as well, so a boarded deposit is named');
+  assert.ok(late.forwards>0,'and the watch is put back, so it is forwarded');
+  assert.deepEqual(life.unexpected(),[]);
+ }finally{await life.actual.dispose();}
+});
+
+test('an explorer that is down does not hide a deposit the executor has already boarded',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const coins:Record<string,unknown>[]=[],life=await bitcoinLife(t,coins);
+ try{
+  const first=await life.open();await first.receiveBitcoin!();await first[Symbol.asyncDispose]();
+  const renewal=await life.executor('renewal');
+  await life.visit(BITCOIN_START+8.5*DAY);
+  coins.push({...payoutCoin(String(renewal.script)),status:{confirmed:true},expiresAt:new Date(BITCOIN_START+16*DAY)});
+  Object.defineProperty(life.explorer,'coins',{get(){throw new Error('explorer is down');}});
+  const late=await life.visit(BITCOIN_START+9.6*DAY);
+  assert.ok(late.forwards>0,'the Arkade side is read all the same, so the deposit is forwarded');
+  assert.deepEqual(life.unexpected(),['explorer is down']);
+ }finally{await life.actual.dispose();}
+});
+
+test('a failed explorer read lets no Bitcoin address go, and is made up for an hour later',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const read=(f.base as any).onchainProvider.getCoins,visit=async(at:number,down=false)=>{
+  t.mock.timers.setTime(at);explorer.asked.length=0;
+  (f.base as any).onchainProvider.getCoins=async(address:string)=>{const coins=await read(address);if(down)throw new Error('explorer is down');return coins;};
+  const service=await exitService(f,journal,error=>errors.push(error));
+  try{await flushTasks();return explorer.asked.length;}finally{await service[Symbol.asyncDispose]();}
+ };
+ const opened=await exitService(f,journal,error=>errors.push(error));
+ await opened.receiveBitcoin!();
+ await opened[Symbol.asyncDispose]();
+ const artifact=(await journal.artifacts(ownerKey,pool))[0]!,retired=async()=>(await journal.getReceiveState<{retired?:boolean}>(ownerKey,pool,`bitcoin-address:${artifact.id}`))?.retired;
+ await visit(BITCOIN_START+8.5*DAY,true);
+ assert.notEqual(await retired(),true,'half an answer lets nothing go');
+ await visit(BITCOIN_START+8.5*DAY+3700_000);
+ assert.equal(await retired(),true);
+ assert.equal(await visit(BITCOIN_START+10*DAY,true),1);
+ assert.equal(await visit(BITCOIN_START+10*DAY+60_000),0,'an explorer that is down is not asked at every start');
+ assert.equal(await visit(BITCOIN_START+10*DAY+3900_000),1,'but again after an hour, not after a day');
+ assert.deepEqual(errors.map(error=>error.message),['explorer is down','explorer is down']);
+});
+
+test('a payment made before the end of a Bitcoin address is found as soon as the executor boards it',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const coins:Record<string,unknown>[]=[],life=await bitcoinLife(t,coins),end=BITCOIN_START+6*DAY;
+ try{
+  const first=await life.open();await first.receiveBitcoin!();await first[Symbol.asyncDispose]();
+  const renewal=await life.executor('renewal');
+  await life.visit(end-600_000);
+  life.explorer.coins=[seenCoin(false)];
+  assert.deepEqual(await life.visit(end+60_000),{rows:[],forwards:0},'a payment the executor has not taken yet moves nothing');
+  life.explorer.coins=[];coins.push({...payoutCoin(String(renewal.script)),status:{confirmed:true},expiresAt:new Date(end+7*DAY)});
+  assert.ok((await life.visit(end+3600_000)).forwards>0,'and is forwarded as soon as the executor has boarded it, an hour after the end');
+  assert.deepEqual(life.unexpected(),[]);
+ }finally{await life.actual.dispose();}
+});
+
+test('a Bitcoin address whose contracts cannot be rebuilt is never let go',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const coins:Record<string,unknown>[]=[],life=await bitcoinLife(t,coins),ownerKey=await lightningOwner(life.actual);
+ try{
+  const first=await life.open();await first.receiveBitcoin!();await first[Symbol.asyncDispose]();
+  const renewal=await life.executor('renewal'),artifact=(await life.journal.artifacts(ownerKey,pool))[0]!;
+  coins.push({...payoutCoin(String(renewal.script)),status:{confirmed:true},expiresAt:new Date(BITCOIN_START+16*DAY)});
+  const manager:any=await life.actual.getContractManager(),list=manager.getContracts.bind(manager);
+  let broken=true;
+  manager.getContracts=async(filter:{type?:string})=>{if(broken&&filter?.type==='executor')throw new Error('store busy');return list(filter);};
+  await life.visit(BITCOIN_START+8.5*DAY);
+  assert.notEqual((await life.journal.getReceiveState<{retired?:boolean}>(ownerKey,pool,`bitcoin-address:${artifact.id}`))?.retired,true,'without its rebuilt contracts nothing says where the deposit lies');
+  broken=false;
+  assert.ok((await life.visit(BITCOIN_START+9*DAY)).forwards>0,'and a healthy start still finds the boarded deposit');
+ }finally{await life.actual.dispose();}
+});
+
+test('a Bitcoin watch that could not be put back fully is repaired by a later start',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ await first.receiveBitcoin!();
+ await first[Symbol.asyncDispose]();
+ t.mock.timers.setTime(BITCOIN_START+8.5*DAY);
+ const ending=await exitService(f,journal,error=>errors.push(error));
+ await flushTasks();
+ await ending[Symbol.asyncDispose]();
+ assert.deepEqual(watchStates(f).filter(entry=>entry.endsWith(':retained')).length,3,'the three scripts of the empty address stop being watched');
+ explorer.coins=[seenCoin()];
+ t.mock.timers.setTime(BITCOIN_START+10*DAY);
+ const manager:any=await f.base.getContractManager(),set=manager.setContractWatchState.bind(manager);
+ const renewal=f.contracts.find((c:any)=>c.params.template==='renewal');
+ let fail=true;
+ manager.setContractWatchState=async(script:string,watch:string)=>{if(fail&&script===renewal.script&&watch==='watched'){fail=false;throw new Error('store busy');}return set(script,watch);};
+ const failing=await exitService(f,journal,error=>errors.push(error));
+ await flushTasks();
+ await failing[Symbol.asyncDispose]();
+ t.mock.timers.setTime(BITCOIN_START+11.2*DAY);
+ const healthy=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(watchStates(f).filter(entry=>entry.endsWith(':retained')),[],'a later start puts every script of a revived address back under watch');
+ }finally{await healthy[Symbol.asyncDispose]();}
+});
+
+test('a swept Bitcoin deposit keeps its row and its address',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ await first.receiveBitcoin!();
+ await first[Symbol.asyncDispose]();
+ const renewal=f.contracts.find((c:any)=>c.params.template==='renewal');
+ renewal.vtxos=[{...payoutCoin(renewal.script),isSwept:true,expiresAt:new Date(BITCOIN_START+7*DAY)}];
+ t.mock.timers.setTime(BITCOIN_START+8.5*DAY);
+ const later=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(await bitcoinRows(later),[['swept',20_041]],'the outcome of a deposit that expired outside the pool stays on the screen');
+ }finally{await later[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin deposit too small for its own fees costs no request and claims no row',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,posts,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ const shown=await first.receiveBitcoin!();
+ await first[Symbol.asyncDispose]();
+ explorer.coins=[{txid:'ab'.repeat(32),vout:0,value:shown.minSats-1,status:{confirmed:true}}];
+ t.mock.timers.setTime(BITCOIN_START+8.5*DAY);
+ posts.length=0;
+ const later=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(await bitcoinRows(later),[],'a coin below the minimum cannot reach the pool, so nothing is promised about it');
+  assert.deepEqual(posts,[],'and the executor is told nothing about it');
+ }finally{await later[Symbol.asyncDispose]();}
+});
+
+test('a confirmation less than an hour old is left to the executor',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:BITCOIN_START});
+ const {f,fetch,posts,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ explorer.coins=[seenCoin(true,Math.floor((BITCOIN_START-60_000)/1000))];
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await service.receiveBitcoin!(undefined,true);
+  posts.length=0;
+  t.mock.timers.setTime(BITCOIN_START+30*60_000);t.mock.timers.tick(20_000);await flushTasks();
+  assert.deepEqual(posts,[],'a payment confirmed a minute before the wallet opened is still the executor\'s to take');
+  t.mock.timers.setTime(BITCOIN_START+2*3600_000);t.mock.timers.tick(20_000);await flushTasks();
+  assert.deepEqual(posts,['boarding','renewal'],'one it has not taken within the hour asks for both watches again');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a waiting Bitcoin deposit carries the time of the payment and links its Bitcoin transaction',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:BITCOIN_START});
+ const {f,fetch,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await service.receiveBitcoin!(undefined,true);
+  explorer.coins=[seenCoin(false)];
+  t.mock.timers.setTime(BITCOIN_START+2*3600_000);t.mock.timers.tick(20_000);await flushTasks();
+  const [row]=(await service.getActivityHistory()).filter(entry=>entry.intent?.metadata?.stage==='boarding');
+  assert.equal(row?.intent?.outcome,'received','a payment without a confirmation is still waiting for one');
+  assert.equal(row?.createdAt,BITCOIN_START+2*3600_000+20_000,'the row is timed by the pass that found the payment, not by the age of the address');
+  assert.deepEqual(row?.txs[0]?.key,{boardingTxid:'ab'.repeat(32),commitmentTxid:'',arkTxid:''},'and its link leads to the Bitcoin transaction');
+  explorer.coins=[seenCoin(true,Math.floor((BITCOIN_START+3600_000)/1000))];
+  t.mock.timers.setTime(BITCOIN_START+4*3600_000);t.mock.timers.tick(20_000);await flushTasks();
+  assert.deepEqual(await bitcoinRows(service),[['shielding',20_041]],'a confirmed payment is on its way in');
+  const [confirmed]=(await service.getActivityHistory()).filter(entry=>entry.intent?.metadata?.stage==='boarding');
+  assert.equal(confirmed?.createdAt,BITCOIN_START+3600_000,'and its block says it was paid before this wallet first looked');
+  assert.deepEqual(errors.map(error=>error.message),[]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a payment the executor never takes is asked for five times, then the row says so',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,posts,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ explorer.coins=[seenCoin(true,Math.floor((BITCOIN_START-2*3600_000)/1000))];
+ const first=await exitService(f,journal,error=>errors.push(error));
+ await first.receiveBitcoin!(undefined,true);
+ await flushTasks();
+ await first[Symbol.asyncDispose]();
+ const after=posts.length;
+ let rows:unknown[]=[];
+ for(let session=1;session<=7;session++){
+  t.mock.timers.setTime(BITCOIN_START+session*2*3600_000);
+  const service=await exitService(f,journal,error=>errors.push(error));
+  try{await flushTasks();rows=await bitcoinRows(service);}finally{await service[Symbol.asyncDispose]();}
+ }
+ assert.equal(posts.length-after,10,'five more registrations for one coin, each of two watches, and no sixth');
+ assert.deepEqual(rows,[['stuck',20_041]],'the row stops promising a move nobody is working on');
+});
+
+test('a payment whose tries are used up does not hide a later one to the same Bitcoin address',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,posts,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const visit=async(at:number,use=async(_service:PrivateLightningService)=>{})=>{
+  t.mock.timers.setTime(at);
+  const service=await exitService(f,journal,error=>errors.push(error));
+  try{await use(service);await flushTasks();}finally{await service[Symbol.asyncDispose]();}
+ };
+ await visit(BITCOIN_START,async service=>{await service.receiveBitcoin!(undefined,true);});
+ explorer.coins=[seenCoin(true,Math.floor((BITCOIN_START-2*3600_000)/1000))];
+ for(let session=1;session<=6;session++)await visit(BITCOIN_START+session*2*3600_000);
+ posts.length=0;
+ explorer.coins=[...explorer.coins,{...seenCoin(true,Math.floor(BITCOIN_START/1000)),txid:'cd'.repeat(32)}];
+ await visit(BITCOIN_START+14*3600_000);
+ assert.deepEqual(posts,['boarding','renewal'],'the second coin still asks for both watches again');
+ assert.deepEqual(errors,[]);
+});
+
+test('an address past its end that holds a boarded deposit keeps its renewal registered',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,posts}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ await first.receiveBitcoin!();
+ const renewal=f.contracts.find((c:any)=>c.params.template==='renewal'),boarded={...payoutCoin(renewal.script),expiresAt:new Date(BITCOIN_START+9*DAY)};
+ renewal.vtxos=[boarded];f.base.getVtxos=async()=>[boarded] as never;f.base.send=async()=>{throw new Error('interrupted');};
+ for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:renewal.script});
+ await flushTasks();
+ await first[Symbol.asyncDispose]();
+ posts.length=0;
+ // As the released version left its rows, so the executor is asked rather than the saved row believed.
+ renewal.metadata={...renewal.metadata,delegationStatus:'local'};
+ t.mock.timers.setTime(BITCOIN_START+7*DAY);
+ const later=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.ok(posts.includes('renewal'),'a deposit the executor still holds is renewed past the end of its address');
+ }finally{await later[Symbol.asyncDispose]();}
+});
+
+test('the waiting row of a deposit goes as soon as the executor has boarded it',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],sent:unknown[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ explorer.coins=[{...seenCoin(),txid:'12'.repeat(32)}];
+ const first=await exitService(f,journal,error=>errors.push(error));
+ await first.receiveBitcoin!(undefined,true);
+ await first[Symbol.asyncDispose]();
+ t.mock.timers.setTime(BITCOIN_START+2*3600_000);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(await bitcoinRows(service),[['shielding',20_041]],'the payment waits in Activity while it is still on the chain');
+  const renewal=f.contracts.find((c:any)=>c.params.template==='renewal');
+  const boarded={...payoutCoin(renewal.script),expiresAt:new Date(BITCOIN_START+16*DAY)};
+  explorer.coins=[];renewal.vtxos=[boarded];f.base.getVtxos=async()=>[boarded] as never;
+  f.base.send=async(...args:unknown[])=>{sent.push(args[0]);return 'ef'.repeat(32);};
+  for(const listener of f.receivers)listener({type:'vtxo_received',contractScript:renewal.script});
+  await flushTasks();
+  assert.equal(sent.length,1,'the boarded deposit is moved in');
+  assert.deepEqual(await bitcoinRows(service),[],'and the row it waited in goes with it');
+  assert.deepEqual(errors.map(error=>error.message),[]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('the open Bitcoin address is offered again until two days before its end',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  const first=await service.receiveBitcoin!();
+  assert.equal(first.expiresAt,Math.floor(BITCOIN_START/1000)+6*86400,'an address ends six days after it was made');
+  t.mock.timers.setTime(BITCOIN_START+3*DAY);
+  assert.equal((await service.receiveBitcoin!()).address,first.address,'on day three the open address is shown again');
+  t.mock.timers.setTime(BITCOIN_START+4*DAY+1000);
+  const later=await service.receiveBitcoin!();
+  assert.notEqual(later.address,first.address,'inside the last two days Receive asks for a new one');
+  assert.equal(later.expiresAt,Math.floor((BITCOIN_START+4*DAY+1000)/1000)+6*86400);
+  assert.deepEqual(errors,[]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('locking the wallet does not wait for a slow explorer read',async t=>{
+ const {f,fetch}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ await first.receiveBitcoin!();
+ await first[Symbol.asyncDispose]();
+ let release:()=>void=()=>{};
+ const hanging=new Promise<void>(resolve=>{release=resolve;});
+ Object.assign(f.base.onchainProvider,{getCoins:async()=>{await hanging;return [];}});
+ const service=await exitService(f,journal,error=>errors.push(error));
+ await flushTasks();
+ const started=performance.now();
+ await service[Symbol.asyncDispose]();
+ const took=performance.now()-started;
+ release();
+ assert.ok(took<5000,`locking waited ${Math.round(took)} ms for the explorer`);
+});
+
+test('a Bitcoin address whose renewal the executor no longer has is not offered again',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ let refusals=0;
+ t.mock.method(globalThis,'fetch',async(url:Parameters<typeof fetch>[0],init?:Parameters<typeof fetch>[1])=>{
+  const body=String(init?.body??'');
+  if(refusals>0&&body.includes('renewal_window')&&!body.includes('boarding_exit_delay')){refusals--;return Response.json({error:'renewal refused'},{status:500});}
+  return fetch(url,init);
+ });
+ const one=await exitService(f,journal,error=>errors.push(error));
+ const shown=await one.receiveBitcoin!();
+ await one[Symbol.asyncDispose]();
+ f.contracts.find((c:any)=>c.params.template==='renewal').metadata.delegationStatus='local';
+ t.mock.timers.setTime(BITCOIN_START+DAY);
+ refusals=1;
+ const two=await exitService(f,journal,error=>errors.push(error));
+ try{
+  assert.notEqual((await two.receiveBitcoin!()).address,shown.address,'the line under an address promises a renewal, so one without it is passed over');
+ }finally{await two[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin address whose contracts cannot be rebuilt is passed over, and Receive still answers',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const one=await exitService(f,journal,error=>errors.push(error));
+ const shown=await one.receiveBitcoin!();
+ await one[Symbol.asyncDispose]();
+ f.contracts.find((c:any)=>c.params.template==='renewal').script='5120'+'43'.repeat(32);
+ const two=await exitService(f,journal,error=>errors.push(error));
+ try{
+  assert.notEqual((await two.receiveBitcoin!()).address,shown.address,'Receive goes on to a new address instead of refusing');
+ }finally{await two[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin address paid after Receive was closed is not offered again',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const service=await exitService(f,journal,error=>errors.push(error));
+ try{
+  const shown=await service.receiveBitcoin!();
+  explorer.coins=[seenCoin(false)];
+  t.mock.timers.setTime(BITCOIN_START+4*60_000);
+  assert.notEqual((await service.receiveBitcoin!()).address,shown.address,'a look right before it is offered again finds the payment');
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin address with nothing on it stops being watched, and a later payment brings it back',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,posts,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const opened=await exitService(f,journal,error=>errors.push(error));
+ const row=await opened.receiveBitcoin!();
+ const [renewal,boarding]=['renewal','boarding'].map(template=>f.contracts.find((c:any)=>c.params.template===template));
+ const artifact=(await journal.artifacts(ownerKey,pool))[0]!;
+ await opened[Symbol.asyncDispose]();
+ t.mock.timers.setTime(BITCOIN_START+8.5*DAY);
+ explorer.asked.length=0;posts.length=0;f.watched.length=0;
+ const manager:any=await f.base.getContractManager();let syncs=0;manager.syncOnchain=async()=>{syncs++;};
+ const ended=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(explorer.asked,[row.address],'one read of the address');
+  assert.deepEqual(f.watched.filter(([,state])=>state==='retained').map(([script])=>script).sort(),[artifact.script,renewal.script,boarding.script].sort(),'its three scripts stop being watched');
+  assert.deepEqual(f.contracts.map((c:any)=>c.state),['inactive','inactive','inactive'],'and none of them is offered or swept again');
+  assert.equal(syncs,1,'the explorer is told once for the whole round, not once for each address');
+  assert.equal((await journal.getReceiveState<{retired?:boolean}>(ownerKey,pool,`bitcoin-address:${artifact.id}`))!.retired,true);
+ }finally{await ended[Symbol.asyncDispose]();}
+ t.mock.timers.setTime(BITCOIN_START+9.6*DAY);
+ explorer.coins=[seenCoin()];explorer.asked.length=0;posts.length=0;f.watched.length=0;
+ const late=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(explorer.asked,[row.address],'an ended address is looked at once a day');
+  assert.deepEqual(posts,['boarding','renewal'],'a late payment registers both watches again');
+  assert.deepEqual(f.watched.filter(([,state])=>state==='watched').map(([script])=>script).sort(),[artifact.script,boarding.script,renewal.script].sort(),'and puts its three scripts back under watch');
+  const deposit=(await late.getActivityHistory()).find(entry=>entry.intent?.label==='Bitcoin deposit');
+  assert.equal(deposit?.amount,20_041);assert.equal(deposit?.intent?.outcome,'shielding');
+  assert.deepEqual(errors,[]);
+ }finally{await late[Symbol.asyncDispose]();}
+});
+
+for(const where of ['on the chain','in the pool'] as const)
+test(`a Bitcoin address past its end with a payment ${where} is not let go`,async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),ownerKey=await lightningOwner(f.base),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const opened=await exitService(f,journal,error=>errors.push(error));
+ await opened.receiveBitcoin!();
+ const artifact=(await journal.artifacts(ownerKey,pool))[0]!;
+ await opened[Symbol.asyncDispose]();
+ if(where==='on the chain')explorer.coins=[seenCoin(false)];
+ else{const renewal=f.contracts.find((c:any)=>c.params.template==='renewal');
+  renewal.vtxos=[{...payoutCoin(renewal.script),expiresAt:new Date(BITCOIN_START+16*DAY)}];
+  f.base.send=async()=>'ef'.repeat(32);}
+ t.mock.timers.setTime(BITCOIN_START+8.5*DAY);
+ f.watched.length=0;
+ const later=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(f.watched.filter(([,state])=>state==='retained'),[],'money nobody has moved in keeps all three scripts watched');
+  assert.notEqual((await journal.getReceiveState<{retired?:boolean}>(ownerKey,pool,`bitcoin-address:${artifact.id}`))?.retired,true);
+ }finally{await later[Symbol.asyncDispose]();}
+});
+
+test('a payment the executor leaves lying is asked for again at most once an hour, however often the wallet is opened',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:BITCOIN_START});
+ const {f,fetch,posts,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ explorer.coins=[seenCoin(true,Math.floor((BITCOIN_START-2*3600_000)/1000))];
+ const first=await exitService(f,journal,error=>errors.push(error));
+ await first.receiveBitcoin!(undefined,true);
+ posts.length=0;
+ t.mock.timers.tick(20_000);await flushTasks();
+ await first[Symbol.asyncDispose]();
+ assert.deepEqual(posts,['boarding','renewal'],'a payment confirmed two hours ago is asked for once');
+ t.mock.timers.setTime(BITCOIN_START+5*60_000);
+ const again=await exitService(f,journal,error=>errors.push(error));
+ await flushTasks();
+ await again[Symbol.asyncDispose]();
+ assert.deepEqual(posts,['boarding','renewal'],'and not again when the wallet is opened five minutes later');
+ t.mock.timers.setTime(BITCOIN_START+65*60_000);
+ const later=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(posts,['boarding','renewal','boarding','renewal'],'an hour on it is asked for a second time');
+  assert.deepEqual(errors.map(error=>error.message),[]);
+ }finally{await later[Symbol.asyncDispose]();}
+});
+
+test('an ended Bitcoin address is still looked at long after its end',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch,posts,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const opened=await exitService(f,journal,error=>errors.push(error));
+ const row=await opened.receiveBitcoin!();
+ await opened[Symbol.asyncDispose]();
+ t.mock.timers.setTime(BITCOIN_START+8.5*DAY);
+ const ended=await exitService(f,journal,error=>errors.push(error));
+ await flushTasks();
+ await ended[Symbol.asyncDispose]();
+ t.mock.timers.setTime(BITCOIN_START+40*DAY);
+ explorer.coins=[seenCoin()];explorer.asked.length=0;posts.length=0;
+ const long=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(explorer.asked,[row.address],'the daily look goes on for as long as the journal holds the address');
+  assert.deepEqual(posts,['boarding','renewal'],'and a payment found that late still registers both watches again');
+  assert.deepEqual(errors,[]);
+ }finally{await long[Symbol.asyncDispose]();}
+});
+
+test('saved Bitcoin addresses register their renewals one at a time, not in one burst',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:BITCOIN_START});
+ t.mock.method(Math,'random',()=>0);
+ const {f,fetch,posts}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ try{for(let index=0;index<3;index++)await first.receiveBitcoin!(undefined,true);}
+ finally{await first[Symbol.asyncDispose]();}
+ // As the released version left them: no saved end, and a renewal watch it never registered.
+ for(const row of f.contracts)if(row.params.template==='renewal')row.metadata.delegationStatus='local';
+ t.mock.timers.setTime(BITCOIN_START+DAY);posts.length=0;
+ const service=await exitService(f,olderJournal(journal),error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.deepEqual(posts,['renewal'],'the first saved address is registered alone');
+  t.mock.timers.tick(60_000);await flushTasks();
+  assert.deepEqual(posts,['renewal','renewal'],'the next only after a pause of at least a minute');
+  t.mock.timers.tick(60_000);await flushTasks();
+  assert.deepEqual(posts,['renewal','renewal','renewal'],'and the last after another');
+  assert.deepEqual(errors,[]);
+ }finally{await service[Symbol.asyncDispose]();}
+});
+
+test('five Bitcoin addresses from the released version are let go one at a time, and cost a later start nothing',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:BITCOIN_START});
+ t.mock.method(Math,'random',()=>0);
+ const {f,fetch,posts,explorer}=await watchedBitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],addresses:string[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const first=await exitService(f,journal,error=>errors.push(error));
+ try{for(let index=0;index<5;index++)addresses.push((await first.receiveBitcoin!(undefined,true)).address);}
+ finally{await first[Symbol.asyncDispose]();}
+ for(const row of f.contracts)if(row.params.template==='renewal')row.metadata.delegationStatus='local';
+ const older=olderJournal(journal);
+ t.mock.timers.setTime(BITCOIN_START+40*DAY);
+ explorer.asked.length=0;posts.length=0;f.watched.length=0;
+ const ending=await exitService(f,older,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.equal(explorer.asked.length,1,'the round starts with one address, not with all five');
+  for(let pass=0;pass<5;pass++){t.mock.timers.tick(60_000);await flushTasks();}
+  assert.deepEqual(explorer.asked.slice().sort(),addresses.slice().sort(),'one read for each address, a pause apart');
+  assert.equal(f.watched.filter(([,state])=>state==='retained').length,15,'three scripts of each address stop being watched, whatever their age');
+  assert.deepEqual(posts,[],'and no address past its end tells the executor its key');
+ }finally{await ending[Symbol.asyncDispose]();}
+ t.mock.timers.setTime(BITCOIN_START+40*DAY+3600_000);
+ explorer.asked.length=0;posts.length=0;f.watched.length=0;
+ let reads=0;
+ const counted=new Proxy(older,{get(target,key){const value=Reflect.get(target,key,target);
+  return key==='artifacts'?(...args:[string,string])=>{reads++;return (value as Function).apply(target,args);}:value;}}) as LightningRepository;
+ const idle=await exitService(f,counted,error=>errors.push(error));
+ try{
+  await flushTasks();
+  const passes=reads;
+  for(let pass=0;pass<3;pass++){t.mock.timers.tick(20_000);await flushTasks();}
+  assert.ok(reads-passes>=3,'the three passes of one idle minute ran');
+  assert.equal(explorer.asked.length,0,'an hour after the round they read nothing');
+  assert.deepEqual(posts,[],'and asks the executor for nothing');
+  assert.deepEqual(f.watched,[],'and watches nothing of theirs');
+  const fresh=await idle.receiveBitcoin!();
+  assert.ok(!addresses.includes(fresh.address),'Receive offers a new address, not an ended one');
+  assert.deepEqual(errors,[]);
+ }finally{await idle[Symbol.asyncDispose]();}
+});
+
+test('a Bitcoin address paid while the wallet was closed is never offered again',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:BITCOIN_START});
+ const {f,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[],ownerKey=await lightningOwner(f.base);
+ t.mock.method(globalThis,'fetch',fetch);
+ const one=await exitService(f,journal,error=>errors.push(error));
+ const shown=await one.receiveBitcoin!();
+ const artifact=(await journal.artifacts(ownerKey,pool))[0]!;
+ await one[Symbol.asyncDispose]();
+ t.mock.timers.setTime(BITCOIN_START+DAY);
+ const renewal=f.contracts.find((c:any)=>c.params.template==='renewal');
+ const boarded={...payoutCoin(renewal.script),expiresAt:new Date(BITCOIN_START+6*DAY)};
+ let coins:any[]=[boarded];
+ f.base.getVtxos=async()=>coins as never;
+ f.base.send=async()=>{coins=[{...boarded,isSpent:true,spentBy:'ef'.repeat(32)}];return 'ef'.repeat(32);};
+ const two=await exitService(f,journal,error=>errors.push(error));
+ await flushTasks();await new Promise(resolve=>setTimeout(resolve,200));await flushTasks();
+ assert.equal((await journal.getReceiveState<{paid?:boolean}>(ownerKey,pool,`bitcoin-address:${artifact.id}`))?.paid,true,'the deposit boarded while the wallet was closed is remembered');
+ await two[Symbol.asyncDispose]();
+ const three=await exitService(f,journal,error=>errors.push(error));
+ try{
+  await flushTasks();
+  assert.notEqual((await three.receiveBitcoin!()).address,shown.address,'a later session offers a new address');
+ }finally{await three[Symbol.asyncDispose]();}
+});
+
+test('a second tab shows the open Bitcoin address and registers no second one',async t=>{
+ const {f,fetch,posts}=await bitcoinFixture(),journal=new InMemoryLightningRepository(),errors:Error[]=[];
+ t.mock.method(globalThis,'fetch',fetch);
+ const one=await exitService(f,journal,error=>errors.push(error));
+ try{
+  const row=await one.receiveBitcoin!();
+  posts.length=0;
+  const two=await exitService(f,journal,error=>errors.push(error));
+  try{
+   await flushTasks();
+   assert.equal((await two.receiveBitcoin!()).address,row.address,'the second tab shows the same address');
+   assert.ok(!posts.includes('boarding'),'no second address is registered');
+   assert.equal((await journal.artifacts(await lightningOwner(f.base),pool)).length,1);
+   assert.deepEqual(errors,[]);
+  }finally{await two[Symbol.asyncDispose]();}
+ }finally{await one[Symbol.asyncDispose]();}
+});
+
 test('Bitcoin receive refuses a different network, address substitution, expired watches and cancelled requests',async t=>{
  const {f,state,fetch}=await bitcoinFixture(),journal=new InMemoryLightningRepository();
  t.mock.method(globalThis,'fetch',fetch);
@@ -2000,7 +2927,7 @@ test('Bitcoin receive refuses a different network, address substitution, expired
   state.badAddress=false;state.expired=true;await assert.rejects(service.receiveBitcoin!(),/watch expired/);
   await assert.rejects(service.receiveBitcoin!(AbortSignal.abort()),/abort/i);
   assert.deepEqual(await journal.payouts(await lightningOwner(f.base),pool),[]);
-  assert.equal(bitcoinMinimum({fixedSats:99,bps:10}),529);assert.equal(bitcoinMinimum({fixedSats:10,bps:5000}),760);
+  assert.equal(bitcoinMinimum({fixedSats:99,bps:10}),629);assert.equal(bitcoinMinimum({fixedSats:10,bps:5000}),860);
   assert.throws(()=>bitcoinMinimum({fixedSats:0,bps:10000}),/too little/);
  }finally{await service[Symbol.asyncDispose]();}
 });
@@ -2031,12 +2958,12 @@ test('the same open Bitcoin request rechecks fees and expiry without registering
  try{
   const open=()=>service.receiveBitcoin!(request.signal);
   const original=await open(),calls=requests.length;
-  assert.equal(original.minSats,430);
+  assert.equal(original.minSats,530);
   const fee={fixedSats:200,bps:0};
   Object.assign(f.wallet,{depositFee:fee});
   const updated=await open();
   assert.equal(updated.address,original.address);assert.equal(updated.received,original.received);
-  assert.equal(updated.minSats,630);assert.equal(original.minSats,430);
+  assert.equal(updated.minSats,730);assert.equal(original.minSats,530);
   Object.assign(f.wallet,{depositFeePaused:fee});
   await assert.rejects(open(),/deposit fee|pool fee/);
   Object.assign(f.wallet,{depositFeePaused:undefined,depositFee:{fixedSats:0,bps:10000}});

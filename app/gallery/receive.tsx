@@ -18,12 +18,12 @@ const receiveExpiry=(expiry:Expiry,batchStreams=true)=><WalletExpiryReceive expi
 const arkadeReceive=(children:ReactNode,after?:ReactNode)=><Wallet tab="receive" sheet><ReceivePortal onModeChange={noop} mode="arkade" payload="arkade" value={ARK} description={T.arkadeLine}>{children}</ReceivePortal>{after}</Wallet>;
 const shieldAgain=(answer?:ReactNode,{amount='48,000 sats',asset=false}:{amount?:string;asset?:boolean}={})=><div className="stock-address"><small>{T.backOn}{asset&&' · Arkade asset · Unverified'}</small><b>{amount}</b><p className="stock-muted">{asset?T.assetStayOn:T.stayOn}</p><button className="stock-ghost stock-mini">{T.shieldAgain}</button>{answer}</div>;
 const openFees=press('.receive-portal .stock-more summary','Fees & test funds');
-const reopenLine=copied(RW,'Open this wallet again within a few days of the payment, so it can move the money into your private balance.');
-const bitcoinLine=copied(RW,'Use once on Mutinynet. Minimum ')+satsText(bitcoinMinimum(FEE))+copied(RW,'. The executor can charge up to ')+satsText(100)+'. '+reopenLine;
+const reopenLine=copied(RW,'After paying, open this wallet within a few days to move the money into your private balance. Until then the deposit is renewed for you, for up to ')+satsText(100)+copied(RW,' each time.');
+const bitcoinLine=copied(RW,'Use once on Mutinynet. Minimum ')+satsText(bitcoinMinimum(FEE))+copied(RW,'. Up to ')+satsText(100)+copied(RW,' is taken to move the deposit in. ')+reopenLine;
 const bitcoinAction=copied(RW,'New Bitcoin address'),bitcoinDetails=copied(RW,'Privacy and fees'),bitcoinPrivacy=copied(RW,'The Bitcoin address, amount and timing are public. The executor can link this deposit to its Arkade payout. After confirmation, open this wallet to move the payout into the private pool.');
 const bitcoinWaiting=copied(RW,'Registering a fresh address…'),bitcoinIntro=copied(RW,'A fresh address for one Bitcoin payment.');
-const bitcoinNoAddress=copied('app/src/receive-view.ts','No Bitcoin address to show.'),bitcoinRefused=copied('app/src/bitcoin-receive.ts','Couldn’t confirm a new address with the executor.'),bitcoinRetry=copied(RW,'Try again','>Try again</button>');
-const bitcoinTooSmall=copied(RW,'Request at least ')+satsText(bitcoinMinimum(FEE))+'.',bitcoinDetected=copied(RW,'Payment detected',"'Payment detected'"),bitcoinDetectedLine=copied(RW,'Your private balance updates after confirmation, boarding and shielding.')+' '+reopenLine;
+const bitcoinNoAddress=copied('app/src/receive-view.ts','No Bitcoin address to show.'),bitcoinRefused=copied('app/src/bitcoin-receive.ts','Couldn’t set up a new Bitcoin address.'),bitcoinRetry=copied(RW,'Try again','>Try again</button>');
+const bitcoinTooSmall=copied(RW,'Request at least ')+satsText(bitcoinMinimum(FEE))+'.',bitcoinDetected=copied(RW,'Payment detected',"'Payment detected'"),bitcoinDetectedLine=copied(RW,'Keep this wallet open. The money moves into your private balance once the payment is confirmed.');
 const swapFailed=copied(RW,'The swap ','`The swap ${i.outcome')+copied(RW,'failed',"'needs recovery':'failed'")+'.';
 function invoicePortal(invoiceStatus:Parameters<typeof showReceiveDescription>[1],loading:string){
  const description=showReceiveDescription('invoice',invoiceStatus)?T.exactInvoice:undefined;

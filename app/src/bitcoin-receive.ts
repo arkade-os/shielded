@@ -22,7 +22,7 @@ export function bitcoinRequest(value:BitcoinReceive|undefined,now=Date.now()){
 export function useBitcoinReceive(owner:Receiver|undefined,open:boolean){
  const active=useRef<State|undefined>(undefined),[state,setState]=useState<State>();
  const current=state?.owner===owner&&state?.request===active.current?.request?state:undefined;
- const start=()=>{
+ const start=(fresh=false)=>{
   if(!open||!owner?.receiveBitcoin)return;
   const before=active.current;
   if(before?.owner===owner&&!before.error&&!before.received&&!before.value)return;
@@ -34,7 +34,7 @@ export function useBitcoinReceive(owner:Receiver|undefined,open:boolean){
   };
   active.current=next;setState(next);
   const {signal}=next.request;
-  void owner.receiveBitcoin(signal).then(value=>{
+  void owner.receiveBitcoin(signal,fresh).then(value=>{
    if(signal.aborted)return;
    const received=()=>publish({received:true});
    const expire=()=>{
@@ -47,7 +47,7 @@ export function useBitcoinReceive(owner:Receiver|undefined,open:boolean){
    if(value.received.aborted){received();return;}
    value.received.addEventListener('abort',received,{signal,once:true});
    publish({value});expire();
-  }).catch(error=>publish({error:'Couldn’t confirm a new address with the executor.',cause:error instanceof Error?error.message:String(error)}));
+  }).catch(error=>publish({error:'Couldn’t set up a new Bitcoin address.',cause:error instanceof Error?error.message:String(error)}));
  };
  useEffect(()=>()=>{
   active.current?.request.abort();active.current=undefined;

@@ -72,31 +72,32 @@ test('the Bitcoin view waits on the shared start state and keeps a refused reque
  assert.ok(wallet.includes('{!receiveBlocked&&receiveMode===\'bitcoin\'&&bitcoinActionable&&bitcoin.cause&&<details className="stock-more"><summary>Details</summary>{bitcoin.cause}</details>}'),'the cause appears only where its Try again does, and wears the summary the other Receive details wear');
  assert.doesNotMatch(wallet,/Bitcoin receive unavailable/);
  const source=readFileSync(new URL('../app/src/bitcoin-receive.ts',import.meta.url),'utf8');
- assert.ok(source.includes(".catch(error=>publish({error:'Couldn’t confirm a new address with the executor.',cause:error instanceof Error?error.message:String(error)}));"),'the refusal keeps the executor’s own words beside its neutral sentence');
+ assert.ok(source.includes(".catch(error=>publish({error:'Couldn’t set up a new Bitcoin address.',cause:error instanceof Error?error.message:String(error)}));"),'the refusal keeps the cause beside a sentence that names no machinery');
 });
 
 test('the Bitcoin actions are offered only with a usable amount, and hand the focus to the code',()=>{
  const wallet=readFileSync(new URL('../app/src/RollupWallet.tsx',import.meta.url),'utf8');
  assert.ok(wallet.includes('const bitcoinActionable=bitcoinAllowed&&(!amountNow||requestedAmount!==undefined);'));
- for(const label of ['Try again','New Bitcoin address'])assert.ok(wallet.includes(`&&bitcoinActionable&&`)&&new RegExp(`onClick=\\{\\(\\)=>\\{flushSync\\(bitcoin\\.start\\);focusReceiveCode\\(\\);\\}\\}>${label}</button>`).test(wallet),label);
+ // Only the second button asks for a new address; Try again retries the open one.
+ for(const [label,call] of [['Try again','bitcoin.start'],['New Bitcoin address','()=>bitcoin.start(true)']])assert.ok(wallet.includes('&&bitcoinActionable&&')&&wallet.includes(`onClick={()=>{flushSync(${call});focusReceiveCode();}}>${label}</button>`),label);
  assert.doesNotMatch(wallet,/onClick=\{bitcoin\.start\}/);
 });
 
 test('a Bitcoin address request ends with its owner: a closed sheet, an unmounted page, an expired address',()=>{
  const source=readFileSync(new URL('../app/src/bitcoin-receive.ts',import.meta.url),'utf8');
  assert.match(source,/const publish=\(update:Partial<State>\)=>\{\s*if\(active\.current\?\.request!==next\.request\|\|next\.request\.signal\.aborted\)return;/,'nothing is published for a request that is no longer the open one');
- assert.ok(source.includes('void owner.receiveBitcoin(signal).then(value=>{\n   if(signal.aborted)return;'),'an address that arrives after the request ended is dropped');
+ assert.ok(source.includes('void owner.receiveBitcoin(signal,fresh).then(value=>{\n   if(signal.aborted)return;'),'an address that arrives after the request ended is dropped');
  assert.ok(source.includes("if(remaining<=0){publish({error:'This Bitcoin address expired.'});next.request.abort();return;}"),'an expired address ends its own request');
  assert.match(source,/useEffect\(\(\)=>\(\)=>\{\s*active\.current\?\.request\.abort\(\);active\.current=undefined;\s*\},\[owner\]\);/,'unmounting the page, or losing the service, ends the running request');
 });
 
 test('Bitcoin receive follows current fees within the accepted cap, including a return to the higher fee',()=>{
  const fixed={fixedSats:200,bps:0};
- assert.deepEqual(bitcoinReceiveTerms(undefined,500n),{minSats:430,tooSmall:false});
- assert.deepEqual(bitcoinReceiveTerms(fixed,500n),{minSats:630,tooSmall:true});
- assert.deepEqual(bitcoinReceiveTerms(fixed,630n),{minSats:630,tooSmall:false});
- assert.deepEqual(bitcoinReceiveTerms({fixedSats:0,bps:5000},759n),{minSats:760,tooSmall:true});
- assert.deepEqual(bitcoinReceiveTerms(fixed,undefined),{minSats:630,tooSmall:false});
+ assert.deepEqual(bitcoinReceiveTerms(undefined,500n),{minSats:530,tooSmall:true});
+ assert.deepEqual(bitcoinReceiveTerms(fixed,500n),{minSats:730,tooSmall:true});
+ assert.deepEqual(bitcoinReceiveTerms(fixed,730n),{minSats:730,tooSmall:false});
+ assert.deepEqual(bitcoinReceiveTerms({fixedSats:0,bps:5000},859n),{minSats:860,tooSmall:true});
+ assert.deepEqual(bitcoinReceiveTerms(fixed,undefined),{minSats:730,tooSmall:false});
  assert.equal(bitcoinReceiveTerms({fixedSats:0,bps:10_000},undefined),undefined);
  assert.equal(bitcoinReceiveTerms({fixedSats:Number.MAX_SAFE_INTEGER,bps:0},undefined),undefined);
 });

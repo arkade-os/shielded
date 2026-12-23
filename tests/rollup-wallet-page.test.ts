@@ -467,7 +467,8 @@ test('starting a wallet session clears all three Lightning states',()=>{
 test('Receive gets the helper decisions for both code areas and all error controls',()=>{
  const wallet=walletPage(),portal=/<ReceivePortal\b[\s\S]*?<\/ReceivePortal>/.exec(wallet)?.[0]??'';
  assert.ok(wallet.includes('const receiveStatus=showReceiveStatus(receivePayload,{receiverError:!!receiverError,lightningStartError:!!lightningStartError,unifiedStalled,unifiedAddress:!!unifiedAddress,swaps:!!wallet?.swaps,startupError:!!startupError});'),'the helper receives the active payload, Receive errors, and wallet readiness');
- assert.match(wallet,/const receiveAction=receiveBlocked\?undefined:receivePayload==='bitcoin'[^\n]+\n  :receivePayload==='bitcoin'[^\n]+\n  :receiveStatus\.showRestart\?/,'the helper controls the Restart action');
+ assert.match(wallet,/const receiveAction=receiveBlocked\?undefined:receivePayload==='bitcoin'[\s\S]{0,600}?\n  :receivePayload==='bitcoin'[^\n]+\n  :receiveStatus\.showRestart\?/,'the helper controls the Restart action');
+ assert.match(wallet,/bitcoin\.error\?<><button[\s\S]{0,400}?New Bitcoin address<\/button><\/>/,'an address that cannot be read still offers a new one');
  assert.ok(/:receivePayload==='invoice'\?receiveStatus\.startupStatus\?\?/.test(wallet),'the helper controls the invoice startup line');
  assert.ok(/:bitcoin\.error\?\?receiveStatus\.startupStatus\?\?/.test(wallet),'the same helper controls the Bitcoin startup line');
  assert.ok(/:receiveStatus\.addressUnavailable\?'Unified address unavailable':/.test(wallet),'the helper controls the unavailable address line');
@@ -481,8 +482,16 @@ test('Receive gets the helper decisions for both code areas and all error contro
 test('the Bitcoin line, the code and the reopen sentence all follow the helper and the request',()=>{
  const wallet=walletPage();
  assert.ok(wallet.includes('const bitcoinLine=showBitcoinDescription({paused:!!feePaused,received:!!bitcoin.received,terms:!!bitcoinTerms,tooSmall:!!bitcoinTerms?.tooSmall,error:!!bitcoin.error,unavailable:receiveStatus.bitcoinUnavailable});'),'every state the line depends on reaches the helper');
- assert.ok(wallet.includes(":receivePayload==='bitcoin'?!bitcoinLine?undefined:bitcoin.received?`Your private balance updates after confirmation, boarding and shielding. ${REOPEN_LINE}`:bitcoin.value&&bitcoinAllowed?`Use once on Mutinynet. Minimum ${satsText(bitcoinTerms.minSats)}. The executor can charge up to ${satsText(bitcoin.value.maxFee)}. ${REOPEN_LINE}`:'A fresh address for one Bitcoin payment.'"),'the page obeys the helper, says Payment detected once, and asks in both states for the wallet to be opened again');
+ assert.ok(wallet.includes(":receivePayload==='bitcoin'?!bitcoinLine?undefined:bitcoin.received?DETECTED_LINE:bitcoin.value&&bitcoinAllowed?`Use once on Mutinynet. Minimum ${satsText(bitcoinTerms.minSats)}. Up to ${satsText(bitcoin.value.maxFee)} is taken to move the deposit in. ${reopenLine(bitcoin.value.maxFee)}`:'A fresh address for one Bitcoin payment.'"),'the page obeys the helper, names both fees from the schedule, and asks only the unpaid address to be opened again');
+ assert.ok(wallet.includes("const DETECTED_LINE='Keep this wallet open. The money moves into your private balance once the payment is confirmed.';"),'a detected payment asks for the one thing that moves it in');
+ assert.doesNotMatch(wallet.slice(wallet.indexOf('const receiveDescription='),wallet.indexOf('const receiveAction=')),/executor|to board/,'no main-screen line below the address names the executor or boarding');
  assert.ok(wallet.includes(":receivePayload==='bitcoin'?bitcoinAllowed?bitcoin.value?.address??'':''"),'no code, QR or payment link while the typed amount is below the minimum');
+});
+
+test('a deposit on its way in from Bitcoin reads by its own stage, not by the payout wording',()=>{
+ const wallet=walletPage();
+ assert.ok(wallet.includes("const BOARDING_STATUS:Record<string,string>={...LIGHTNING_STATUS,received:'Waiting for a Bitcoin confirmation',shielding:'Received; being moved in',expiring:'It is renewed first, then moved in',stuck:'Received; it has not moved in yet'};"),'each stage of a Bitcoin deposit says where the money stands');
+ assert.ok(wallet.includes("kind==='lightning-receive'?(item.intent?.metadata?.stage==='boarding'?BOARDING_STATUS:LIGHTNING_STATUS)[item.intent?.outcome??'received']"),'and only a deposit still coming in reads from that map');
 });
 
 test('invoice updates replace the prior failure with the latest snapshot failure',()=>{

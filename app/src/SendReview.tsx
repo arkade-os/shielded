@@ -32,12 +32,12 @@ export const swapEnded=<R,S extends {review:R;result?:{funded?:boolean;error?:st
 export type LinkChoice={amount:string;key:string};
 /** A link review lives only while the form still yields the amount it opened for, text and atomic value alike, so it never reopens without a new press. */
 export const keptLinkReview=<T extends LinkChoice>(review:T|undefined,now:LinkChoice|undefined):T|undefined=>review&&now&&review.amount===now.amount&&review.key===now.key?review:undefined;
-export type PaymentReview={amount:string;send:string;asset?:boolean;to:string;name?:string;memo?:string;fee:number;total:number;expiresAt?:number;railId:string};
+export type PaymentReview={amount:string;send:string;asset?:boolean;to:string;name?:string;memo?:string;fee:number;total:number;expiresAt?:number;quoteId?:string;railId:string};
 /** A snapshot of the quote, kept for the expired, sending and result states after the quote itself is gone. */
 export function paymentReview(quote:Pick<RouteQuote,'railId'|'amount'|'fee'|'total'|'meta'>,o:{to:string;raw?:string;name?:(to:string)=>string|undefined;asset?:string}):PaymentReview{
  const typed=o.to.trim(),to=o.raw===undefined?typed:paidTo(quote,o.raw,typed),amount=o.asset??`${sats(quote.amount)} sats`;
  return {amount,asset:!!o.asset,send:o.asset&&quote.amount>0?`${amount} with ${sats(quote.amount)} sats`:amount,to,name:o.name?.(to),memo:isInvoice(to)?invoiceDescription(to.replace(/^lightning:/i,'')):undefined,
-  fee:quote.fee,total:quote.total,expiresAt:(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,railId:quote.railId};
+  fee:quote.fee,total:quote.total,expiresAt:(quote.meta as {expiresAt?:number}|undefined)?.expiresAt,quoteId:(quote.meta as {quoteId?:string}|undefined)?.quoteId,railId:quote.railId};
 }
 export function sendMax({synced,maxSend,asset,decimals,to}:{synced:boolean;maxSend:bigint;asset?:HeldAsset;decimals:number;to:string}):string|undefined{
  const arkadeOnly=asset?.shielded===0n,max=arkadeOnly?asset.unshielded:maxSend;
@@ -79,11 +79,11 @@ export function LinkReview({amount,busy=false,disabled=false,onCreate,onEdit}:{a
   <button type="button" className="stock-ghost" disabled={busy} onClick={onEdit}>Edit</button></div>;
 }
 
-export function SendResult({review,error,funded,unknown,own,onDone,onAnother,onBack,onActivity}:{review:PaymentReview;error?:string;funded?:boolean;unknown?:boolean;own?:boolean;onDone:()=>void;onAnother:()=>void;onBack:()=>void;onActivity:()=>void}){
+export function SendResult({review,error,funded,unknown,own,swap,onDone,onAnother,onBack,onActivity}:{review:PaymentReview;error?:string;funded?:boolean;unknown?:boolean;own?:boolean;swap?:string;onDone:()=>void;onAnother:()=>void;onBack:()=>void;onActivity:()=>void}){
  if(funded)return <div className="stock-send stock-review" style={amountFit(review.amount)}>
   <span className="stock-pending-mark" aria-hidden="true"><Icon name="clock" size={22}/></span>
   <h3 tabIndex={-1} ref={focusOnMount}>Swap funded</h3><p className="stock-review-amount">{review.amount}</p>
-  <p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">Check Activity for Bitcoin confirmation. {SWAP_LAST_STEP}</p>
+  <p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">Check Activity for Bitcoin confirmation. {swap??SWAP_LAST_STEP}</p>
   <button type="button" className="stock-primary" onClick={onActivity}>Open Activity</button>
   <button type="button" className="stock-ghost" onClick={onDone}>Done</button></div>;
  if(error===undefined)return <div className="stock-send stock-review" style={amountFit(review.amount)}><span className="stock-result-mark" aria-hidden="true"><Icon name="check" size={22}/></span><h3 tabIndex={-1} ref={focusOnMount}>Sent</h3><p className="stock-review-amount">{review.amount}</p><p>To {review.name??shortTo(review.to)}</p><p className="stock-muted">{routeCopy(review.railId).title}</p>

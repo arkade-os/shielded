@@ -2,13 +2,13 @@ import {ArkAddress,collectContracts,DefaultVtxo,DescriptorIdentity,IndexedDBCont
 import {UnsupportedRoute,createSwapClient,isBtcAssetLenient,type AssetSwapRepository,type CorridorSwapRecord,type Quote,type QuoteInput,type ReceiveOptions,type ReceiveRequest,type SwapClient,type SwapClientConfig,type SwapRailClient,type SwapUpdate} from '@arkade-os/swap';
 import {hex} from '@scure/base';
 import {isCurrentContractVersion} from '@arkade-os/swap/advanced';
-import {bitcoinTerms} from './bitcoin-send.ts';
+import {bitcoinTerms,swapPayBy} from './bitcoin-send.ts';
 import {NoteShortfall,bitcoinTarget} from './rails.ts';
 import {recoveryPhraseOf} from '../../packages/protocol/src/wallet-keys.ts';
 import {depositFeeOf} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import {DUST} from './pool.ts';
 import {EXECUTOR_BASE} from './network-privacy.ts';
-import {bitcoinMinimum,forwardBitcoin,observeBitcoin,registerBitcoin,watchBitcoin,type BitcoinReceive} from './bitcoin-receive.ts';
+import {BITCOIN_ADDRESS_REUSE,bitcoinAddressEnd,bitcoinMinimum,forwardBitcoin,observeBitcoin,registerBitcoin,renewBitcoin,reviveBitcoin,watchBitcoin,type BitcoinReceive} from './bitcoin-receive.ts';
 import {answerOwnBoarding,ownBoardingOf} from '../native/providers.ts';
 import {PRIVATE_PAYOUT_WINDOW,cacheVtxoSync,isSealedFetch} from './network-privacy.ts';
 import type {LightningArtifact,LightningPayout,LightningRepository} from './lightning-repository.ts';
@@ -27,7 +27,8 @@ export interface ExitPayout {
 export interface PrivateLightningService extends SwapRailClient,Pick<SwapClient,'markets'|'receive'>,AsyncDisposable {
  /** The review check runs again right before the solver is asked, so one closed while the market list loads reaches nobody. */
  quote(input:QuoteInput,assertCurrent?:()=>void):Promise<Quote>;
- receiveBitcoin?(signal?:AbortSignal):Promise<BitcoinReceive>;
+ /** Without `fresh`, the open address again; with it, a new one. */
+ receiveBitcoin?(signal?:AbortSignal,fresh?:boolean):Promise<BitcoinReceive>;
  exitPayout(poolAddress?:string):Promise<ExitPayout>;
  registerPayouts(records:LightningPayout[],signal?:AbortSignal):Promise<void>;
  getActivityHistory():Promise<Activity[]>;
@@ -94,10 +95,12 @@ type FundingParams=SendParams|SendParams['recipients'][number];
 export async function artifactWallet(companion:Wallet,artifact:LightningArtifact,send:(params:FundingParams)=>Promise<string>,available:()=>number):Promise<IWallet&Pick<Wallet,'signerForDescriptor'>>{
  if(!artifact.descriptor||!artifact.address||!artifact.script)throw new Error('Incomplete Lightning artifact');
  const identity=lightningSigner(companion,artifact.descriptor),bare=await identityDescriptor(identity),descriptor=artifact.descriptor;
- const claim=artifact.kind==='send'?artifactDescriptor(companion,artifact,10):descriptor;
- const signerForDescriptor=async(requested:string)=>{if(requested===claim&&claim!==descriptor)return lightningSigner(companion,claim);if(requested!==descriptor&&requested!==bare)throw new Error('Descriptor belongs to another Lightning artifact');return identity;};
+ const path=artifact.kind==='send'?artifactDescriptor(companion,artifact,10):descriptor,shared=path===descriptor;
+ // Named without its path, so each swap draws its own random salt; a record saved under the path keeps the secret it was given.
+ const claimant=shared?identity:lightningSigner(companion,path),claim=shared?bare:await identityDescriptor(claimant);
+ const signerForDescriptor=async(requested:string)=>{if(!shared&&(requested===claim||requested===path))return claimant;if(requested!==descriptor&&requested!==bare)throw new Error('Descriptor belongs to another Lightning artifact');return identity;};
  const overrides:Record<PropertyKey,unknown>={identity,getAddress:async()=>artifact.address,getNextSigningDescriptor:async()=>claim,getTransactionHistory:async()=>[],
-  getCurrentSigningDescriptor:async()=>descriptor,getUsedSigningDescriptors:async()=>claim===descriptor?[descriptor]:[descriptor,claim],
+  getCurrentSigningDescriptor:async()=>descriptor,getUsedSigningDescriptors:async()=>shared?[descriptor]:[descriptor,path],
   advanceSigningDescriptorWatermark:async()=>{},signerForDescriptor,
   getBalance:async():Promise<WalletBalance>=>{const sats=available();return {available:sats,availableAssets:[],assets:[],total:sats,settled:0,preconfirmed:0,contractLocked:0,gated:0,pendingSettlement:0,intentLocked:0,reserved:0,recoverable:0,deprecatedSignerLocked:0,pendingRecovery:0,unrolled:0,boarding:{confirmed:0,unconfirmed:0,total:0}};},
   send:async(...args:FundingParams[])=>{if(args.length!==1)throw new Error('A swap funds one HTLC.');return send(args[0]!);}};
@@ -109,7 +112,21 @@ const STALE_ALLOCATION_MS=10*60_000;
 /** Within the floor the pool drops the deposit, so a new shield attempt would only be proved, posted and dropped again. */
 const tooLate=(coin:{txid:string;vout:number;value:number;expiresAt?:Date},now:number)=>coin.expiresAt instanceof Date&&needsRenewal([{txid:coin.txid,vout:coin.vout,value:coin.value,expiresAt:coin.expiresAt.getTime()}],now,PAYOUT_FLOOR_MS);
 const terminal=new Set(['paid','claimed','refunded','lapsed','failed','cancelled','filled']);
+/** On the two legs this wallet mints the secret for, a claim key named without its path is useless without the salt the record keeps. */
+const claimSecretSaved=(record:CorridorSwapRecord)=>{
+ if(record.kind!=='onchain_send'&&record.kind!=='lightning_receive')return true;
+ const profile=record.profile as {signer?:{signingDescriptor?:unknown};hashlock?:{preimageSaltHex?:unknown;preimageHex?:unknown}};
+ const named=profile.signer?.signingDescriptor;
+ if(typeof named!=='string'||parseHDDescriptor(named)!==null)return true;
+ return /^[0-9a-f]{64}$/i.test(String(profile.hashlock?.preimageSaltHex??profile.hashlock?.preimageHex??''));
+};
 const artifactEnded=(artifact:LightningArtifact)=>artifact.state==='ended';
+/** A saved row this wallet cannot read as a payout at all, which no later pass can repair. */
+class IncompleteArtifact extends Error {}
+/** What changes about one Bitcoin address over its life; its artifact's own fields are fixed once saved. */
+interface BitcoinAddressState {paid?:true;retired?:boolean;lookedAt?:number;registeredAt?:number;tries?:Record<string,number>;seen?:{txid:string;vout:number;value:number;confirmed:boolean;at:number;confirmedAt?:number}[]}
+/** `BITCOIN_END_DELAY` outlives the seven days the executor keeps a watch that never held a coin, so nothing is let go while it could still board a payment. */
+const BITCOIN_LOOK_MS=86_400_000,BITCOIN_REGISTER_MS=3_600_000,BITCOIN_REGISTER_TRIES=5,BITCOIN_END_DELAY=8*86_400_000,BITCOIN_PAUSE_MS=60_000,BITCOIN_PAUSE_SPREAD_MS=240_000,CLAIM_GRACE_MS=60_000;
 const biggestNote=(wallet:ShieldedWallet)=>Number(wallet.noteSummary().free.largest);
 /** An exit's payout came from a pool batch, so it owes no fee unless `charged` (see feeRefused). */
 const feeOn=(wallet:ShieldedWallet,sats:bigint,coin?:{txid:string},charged=false)=>{const fee=wallet.depositFee;return fee&&(charged||!(coin&&wallet.isPoolPayout(coin)))?depositFeeOf(fee,sats):0n;};
@@ -176,8 +193,10 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  const sessions=new Map<string,Session>(),listeners=new Set<(update:SwapUpdate)=>void>(),updates=new Map<string,SwapUpdate>();
  const payouts=new Map<string,LightningPayout>(),shielding=new Map<string,Promise<void>>(),shieldingControllers=new Map<string,AbortController>();
  const exiting=new Map<string,()=>Promise<void>>(),exitScripts=new Set<string>();
- const boarding=new Map<string,{script:string;address:string;received:AbortController}>(),bitcoinPayouts=new Set<string>();
+ const boarding=new Map<string,{script:string;onchain:string;address:string;artifact:string;received:AbortController}>(),bitcoinPayouts=new Set<string>(),retiredBitcoin=new Set<string>(),boarded=new Set<string>();
  const receipts=new Map<string,CorridorSwapRecord>();
+ // A failed payout watch is retried on every pass and reported once; only a swap that fails to open or start is parked.
+ const unopenable=new Set<string>(),unwatched=new Set<string>();
  let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,legacy:SwapClient|undefined,legacyRepository:AssetSwapRepository|undefined,releaseLegacy:(()=>Promise<void>)|undefined,offLegacy:(()=>void)|undefined;
  // RFQ sessions never create asset offers. Replaying all companion transactions for each SDK offer scan links unrelated scripts.
  const marketWallet=new Proxy(companion,{get(target,key){if(key==='getTransactionHistory')return async()=>[];const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
@@ -199,16 +218,32 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   catch(error){report(error instanceof ReceiptStoreCompatibilityError?error:new Error('A saved Lightning receipt could not be verified; it remains unchanged.'));}
  };
  const assertOpen=()=>{if(stopped)throw new Error('Private Lightning service is closed');};
+ // A claim of ours can be public before it confirms and before any answer names it, so a swap's last word comes from the record as it stands, not from the clock. The cached receipt is only refreshed at a terminal outcome; with no live record nothing is claimed either way.
+ const claimOut=async(artifact:LightningArtifact|undefined,id:string):Promise<boolean|undefined>=>{
+  const repository=artifact&&sessions.get(artifact.id)?.repository;
+  if(!repository)return undefined;
+  const stored=await repository.getSwapRecord(id).catch(()=>undefined);
+  if(stored?.family!=='rfq')return undefined;
+  const profile=stored.profile as {claimTxid?:unknown;claimSubmittedAt?:unknown;claimBroadcastAt?:unknown;claimAttempts?:unknown};
+  return typeof profile.claimTxid==='string'||Number.isFinite(profile.claimSubmittedAt)||Number.isFinite(profile.claimBroadcastAt)||(Array.isArray(profile.claimAttempts)&&profile.claimAttempts.length>0);
+ };
  const getActivityHistory=async():Promise<Activity[]>=>{
   assertOpen();
   const manager=await companion.getContractManager(),[contracts,spends,artifacts,recoveries]=await Promise.all([manager.getContractsWithVtxos(undefined,undefined,{unspentOnly:false}),journal.list(String(wallet.self.owner),pool),journal.artifacts(owner,pool),recovery.list()]);
   const byOutpoint=new Map(recoveries.map(record=>[record.outpoint,record]));
   const rows=new Map<string,Activity>();
   for(const record of receipts.values()){
-   const amount=Number(record.give.amount),createdAt=record.createdAt*1000,txid=record.fundingTxid!,delivered=Number(record.take?.amount),invoice=record.route?.take.instrument,description=invoice?.kind==='invoice'?invoiceDescription(invoice.bolt11):undefined,to=artifacts.find(a=>a.quoteId===record.id)?.lightning;
+   const amount=Number(record.give.amount),createdAt=record.createdAt*1000,txid=record.fundingTxid!,delivered=Number(record.take?.amount),invoice=record.route?.take.instrument,description=invoice?.kind==='invoice'?invoiceDescription(invoice.bolt11):undefined,source=artifacts.find(a=>a.quoteId===record.id),to=source?.lightning;
    if(record.kind==='onchain_send'&&invoice?.kind==='address'){
     const id=`shielded-bitcoin:send:${record.id}`,refunded=record.state==='refunded',claimed=record.state==='settled'&&!record.refundTxid,settled=claimed||refunded;
-    const claim=record.profile.claimTxid,metadata={fundingTxid:txid,to:invoice.address,delivered,...(claimed&&typeof claim==='string'&&/^[0-9a-f]{64}$/.test(claim)?{onchainTxid:claim}:{})};
+    const claim=record.profile.claimTxid,payBy=settled?undefined:swapPayBy(record);
+    // Asked while the swap is pending, not only past the time: a claim is usually public within minutes, and until then the panel must not invite a second payment.
+    // The grace belongs to the failure alone: the driver may decide at the time itself and store the attempt a moment later.
+    const out=payBy!==undefined?await claimOut(source,record.id):undefined;
+    const failed=out===false&&payBy!==undefined&&Date.now()>payBy*1000+CLAIM_GRACE_MS;
+    // While the last step is still this wallet's: until when it can make it, and from when the sats come back if it does not.
+    const metadata={fundingTxid:txid,to:invoice.address,delivered,...(claimed&&typeof claim==='string'&&/^[0-9a-f]{64}$/.test(claim)?{onchainTxid:claim}:{}),
+     ...(payBy!==undefined?{payBy,...(out===true?{claimSent:true}:failed?{unpaid:true}:{}),...(Number.isSafeInteger(record.refundLocktime)?{refundFrom:record.refundLocktime}:{})}:{})};
     rows.set(id,{id,amount:-amount,createdAt,settled,intent:{kind:'onchain-swap',label:claimed?'Sent on-chain':refunded?'Bitcoin swap refunded':'Sending on-chain',outcome:claimed?'claimed':refunded?'refunded':'pending',metadata},
      txs:[{key:{boardingTxid:'',commitmentTxid:'',arkTxid:txid},type:TxType.TxSent,amount,createdAt,settled}]});
     continue;
@@ -216,13 +251,27 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    rows.set(`shielded-lightning:send:${record.id}`,{id:`shielded-lightning:send:${record.id}`,amount:-amount,createdAt,settled:true,intent:{kind:'lightning-send',label:'Sent over Lightning',outcome:'paid',metadata:{fundingTxid:txid,...(Number.isSafeInteger(delivered)?{delivered}:{}),...(description?{description}:{}),...(to?{to}:{})}},
     txs:[{key:{boardingTxid:'',commitmentTxid:'',arkTxid:txid},type:TxType.TxSent,amount,createdAt,settled:true}]});
   }
+  // An on-chain deposit the executor has not boarded yet: the wallet saw it, so Activity names it before any coin exists in the pool.
+  for(const artifact of artifacts){
+   if(artifact.kind!=='bitcoin')continue;
+   const state=await bitcoinState(artifact.id);
+   for(const coin of state.seen??[]){
+    const point=`${coin.txid}:${coin.vout}`,id=`shielded-bitcoin:boarding:${point}`;
+    // Asked for as often as it may be: the row stops promising a move it is no longer working towards.
+    const stuck=(state.tries?.[point]??0)>=BITCOIN_REGISTER_TRIES;
+    rows.set(id,{id,amount:coin.value,createdAt:coin.at,settled:false,intent:{kind:'lightning-receive',label:'Bitcoin deposit',outcome:stuck?'stuck':coin.confirmed?'shielding':'received',metadata:{rail:'bitcoin',stage:'boarding'}},
+     txs:[{key:{boardingTxid:coin.txid,commitmentTxid:'',arkTxid:''},type:TxType.TxReceived,amount:coin.value,createdAt:coin.at,settled:false}]});
+   }
+  }
   for(const {contract,vtxos} of contracts){
    if(boarding.has(contract.script)){
     for(const coin of vtxos){
      if(coin.script!==contract.script||isVtxoSpent(coin)||coin.assets?.length)continue;
-     const point=`${coin.txid}:${coin.vout}`,id=`shielded-bitcoin:boarding:${point}`,createdAt=coin.createdAt.getTime();
+     const point=`${coin.txid}:${coin.vout}`,id=`shielded-bitcoin:boarding:${point}`,createdAt=coin.createdAt.getTime(),now=Date.now();
      if((await journal.getReceiveState<{txid?:string}>(owner,pool,`bitcoin-forward:${point}`))?.txid)continue;
-     rows.set(id,{id,amount:coin.value,createdAt,settled:false,intent:{kind:'lightning-receive',label:'Bitcoin deposit',outcome:coin.isSwept?'swept':'received',metadata:{rail:'bitcoin',stage:'boarding'}},
+     const aged=coin.isSwept?'swept':coin.expiresAt instanceof Date&&coin.expiresAt.getTime()<=now?'expired':tooLate(coin,now)?'expiring':undefined;
+     // The executor has taken it, so the wait for a Bitcoin confirmation is over whatever the pool still owes it.
+     rows.set(id,{id,amount:coin.value,createdAt,settled:false,intent:{kind:'lightning-receive',label:'Bitcoin deposit',outcome:aged??'shielding',metadata:{rail:'bitcoin',stage:'boarding'}},
       txs:[{key:{boardingTxid:'',commitmentTxid:'',arkTxid:coin.txid},type:TxType.TxReceived,amount:coin.value,createdAt,settled:false}]});
     }
     continue;
@@ -277,7 +326,11 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    const payout=payouts.get(coin.script),outpoint=`${coin.txid}:${coin.vout}`;
    const incoming=boarding.get(coin.script);
    if(incoming&&!shielding.has(outpoint)&&!coin.assets?.length&&!isVtxoSpent(coin)){
+    // One deposit of two is boarded: a look drops that one from the waiting rows and leaves the other where it is.
+    if(!boarded.has(incoming.artifact)){boarded.add(incoming.artifact);void bitcoinArtifact(incoming.artifact).then(artifact=>artifact&&bitcoinLook(artifact)).catch(error=>reportOnce(`bitcoin-address:${incoming.artifact}`,error));}
     incoming.received.abort();
+    // Forwarding takes the deposit out of the contract the executor renews, and its payout would keep the old expiry.
+    if(tooLate(coin,Date.now()))continue;
     const task=(async()=>{
      const release=await acquireSession(`${namespace}-boarding-${outpoint}`).catch(error=>{
       if(error instanceof LightningSessionBusy)return undefined;
@@ -315,7 +368,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
     if(!existing&&attempts.length){let suffix=attempts.length;do{id=`${baseId}-${suffix++}`;}while(attempts.some(record=>record.id===id));}
     const handle=await wallet.shieldLightning(coin,lightningSigner(companion,payout.descriptor),journal,{id,reference:outpoint,...(bitcoinPayouts.has(coin.script)?{bitcoin:true}:{}),signal:AbortSignal.any([operations.signal,controller.signal])});await handle.settled();
    }finally{await release();}}finally{await reserved();}})();
-   shielding.set(outpoint,task);wallet.changed();void task.catch(report).finally(()=>{shielding.delete(outpoint);shieldingControllers.delete(outpoint);wallet.changed();});
+   shielding.set(outpoint,task);wallet.changed();void task.catch(error=>reportOnce(outpoint,error)).finally(()=>{shielding.delete(outpoint);shieldingControllers.delete(outpoint);wallet.changed();});
   }
  };
  const validatePayouts=async(records:LightningPayout[],startupSignal?:AbortSignal)=>{
@@ -399,25 +452,167 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  let retirement:Promise<void>|undefined;
  const retire=()=>sealed?retirement??=retireScripts().catch(()=>{}).finally(()=>{retirement=undefined;}):Promise.resolve();
  const watchPayout=async(artifact:LightningArtifact,startupSignal?:AbortSignal)=>{
-  if(!artifact.descriptor||!artifact.address||!artifact.script||!artifact.serverPubKey||!artifact.csvTimelock)throw new Error('Incomplete saved Lightning artifact');
+  if(!artifact.descriptor||!artifact.address||!artifact.script||!artifact.serverPubKey||!artifact.csvTimelock)throw new IncompleteArtifact('Incomplete saved Lightning artifact');
   const pubKey=deriveDescriptorLeafPubKey(artifact.descriptor),manager=await waitForStartup(companion.getContractManager());
   await waitForStartup(manager.createContract({type:'default',script:artifact.script,address:artifact.address,watch:'watched',
    params:{pubKey:hex.encode(pubKey),serverPubKey:artifact.serverPubKey,csvTimelock:artifact.csvTimelock},metadata:{signingDescriptor:artifact.descriptor}}));
   if(startupSignal?.aborted)throw new Error('Lightning startup was cancelled');
   return {id:artifact.id,descriptor:artifact.descriptor,address:artifact.address,script:artifact.script};
  };
+ const bitcoinKey=(id:string)=>`bitcoin-address:${id}`;
+ const bitcoinState=(id:string)=>journal.getReceiveState<BitcoinAddressState>(owner,pool,bitcoinKey(id)).then(state=>state??{});
+ const bitcoinArtifact=async(id:string)=>(await journal.artifacts(owner,pool)).find(artifact=>artifact.id===id&&artifact.kind==='bitcoin'&&artifact.boarding);
+ // Every write of a receive state reads it first, so they go one at a time: a payment remembered beside a look must not drop either.
+ let bitcoinWrites:Promise<unknown>=Promise.resolve();
+ const saveBitcoinState=(id:string,change:(state:BitcoinAddressState)=>BitcoinAddressState)=>{
+  const next=bitcoinWrites.then(async()=>{await journal.saveReceiveState(owner,pool,bitcoinKey(id),change(await bitcoinState(id)));});
+  bitcoinWrites=next.catch(()=>{});
+  return next;
+ };
  const trackBitcoin=async(artifact:LightningArtifact)=>{
   bitcoinPayouts.add(artifact.script!);
   if(artifactDescriptor(companion,artifact,8)!==artifact.descriptor)throw new Error('The saved Bitcoin receive key changed.');
   const row=await waitForStartup(watchBitcoin(companion,artifact,artifactDescriptor(companion,artifact,9)));
-  if(!boarding.has(row.script))boarding.set(row.script,{...row,received:new AbortController()});
+  // A restore that stopped between its watch calls and its saved state left them retained; nothing else would ever put them back.
+  if(!retiredBitcoin.has(artifact.id)){
+   const manager=await waitForStartup(companion.getContractManager());
+   for(const script of [row.script,row.onchain]){await manager.setContractWatchState(script,'watched');await manager.setContractState(script,'active');}
+  }
+  if(!boarding.has(row.script)){
+   const received=new AbortController();
+   // A payment is seen once, in this session or a later one, and the address is never shown again. A look names it in Activity at once.
+   received.signal.addEventListener('abort',()=>{
+    void saveBitcoinState(artifact.id,state=>({...state,paid:true})).catch(report);
+    if(!boarded.has(artifact.id))void bitcoinLook(artifact).catch(()=>{});
+   },{once:true});
+   boarding.set(row.script,{...row,artifact:artifact.id,received});
+  }
   return boarding.get(row.script)!;
  };
+ const renewed=new Set<string>();
  const watchArtifact=async(artifact:LightningArtifact,startupSignal?:AbortSignal)=>{
   const payout=await watchPayout(artifact,startupSignal);
   if(artifact.kind==='bitcoin')await trackBitcoin(artifact);
   return payout;
  };
+ /** A coin worth less than its own boarding and one renewal cannot reach the pool, so it never costs a request and never claims a row. */
+ const bitcoinFloor=(artifact:LightningArtifact)=>DUST+artifact.boarding!.params.maxFee*2;
+ // One explorer read of the address. The attempt is recorded before the read, so an explorer that is down is asked once an hour, not on every pass.
+ const bitcoinLook=async(artifact:LightningArtifact)=>{
+  const now=Date.now(),floor=bitcoinFloor(artifact);
+  await saveBitcoinState(artifact.id,state=>({...state,lookedAt:now}));
+  const coins=await companion.onchainProvider.getCoins(artifact.boarding!.address);
+  const found=coins.filter(coin=>coin.value>=floor&&/^[0-9a-f]{64}$/.test(coin.txid)&&Number.isSafeInteger(coin.vout)&&coin.vout>=0);
+  let seen:NonNullable<BitcoinAddressState['seen']>=[];
+  await saveBitcoinState(artifact.id,state=>{
+   const before=state.seen??[];
+   seen=found.map(coin=>{
+    const old=before.find(entry=>entry.txid===coin.txid&&entry.vout===coin.vout),confirmed=!!coin.status?.confirmed;
+    const mined=Number(coin.status?.block_time);
+    const confirmedAt=confirmed?old?.confirmedAt??(Number.isSafeInteger(mined)&&mined>0?mined*1000:now):undefined;
+    const at=Math.min(old?.at??now,confirmedAt??now);
+    return {txid:coin.txid,vout:coin.vout,value:coin.value,confirmed,at,...(confirmedAt!==undefined?{confirmedAt}:{})};
+   });
+   if(seen.length!==before.length)wallet.changed();
+   return {...state,seen};
+  });
+  return seen;
+ };
+ /** The two Arkade scripts of one address in one indexer read; a retained row is refreshed because the filter names its script. */
+ const bitcoinCoins=async(scripts:string[])=>{
+  const manager=await companion.getContractManager();
+  const rows=await manager.getContractsWithVtxos({script:scripts},undefined,{maxSyncAgeMs:0,unspentOnly:true,requireSynced:true});
+  return rows.filter(row=>scripts.includes(row.contract.script)).flatMap(row=>row.vtxos.filter(coin=>!isVtxoSpent(coin)&&!coin.isSwept));
+ };
+ // A coin on any of the three scripts puts the watch back on all three; the saved state comes last, so a failure in between is repaired by the next pass.
+ const restoreBitcoin=async(artifact:LightningArtifact,scripts:string[])=>{
+  const manager=await companion.getContractManager();
+  retiredBitcoin.delete(artifact.id);
+  // Before the payout scan that follows, so the deposit is forwarded out of the renewal contract and not read as a payout.
+  await trackBitcoin(artifact);
+  for(const script of scripts)await manager.setContractState(script,'active');
+  await registerPayouts([await watchPayout(artifact)],true,operations.signal);
+  await saveBitcoinState(artifact.id,state=>({...state,retired:false}));
+ };
+ // The executor lets go of a watch that never held a coin, so a deposit it has not taken asks for both again: at most once an hour, and a few times for one coin.
+ const registerBitcoinAgain=async(artifact:LightningArtifact,coins:{txid:string;vout:number}[])=>{
+  const state=await bitcoinState(artifact.id),point=coins.map(coin=>`${coin.txid}:${coin.vout}`).find(point=>(state.tries?.[point]??0)<BITCOIN_REGISTER_TRIES);
+  if(point===undefined)return;
+  if(state.registeredAt!==undefined&&Date.now()-state.registeredAt<BITCOIN_REGISTER_MS)return;
+  await saveBitcoinState(artifact.id,current=>({...current,registeredAt:Date.now(),tries:{...current.tries,[point]:(current.tries?.[point]??0)+1}}));
+  await reviveBitcoin(companion,artifact.boarding!,artifactDescriptor(companion,artifact,9),executorUrl,operations.signal);
+ };
+ // A single-use address is polled for ever otherwise. The pass that ends it has just read all three scripts and found nothing on them.
+ const retireBitcoin=async(artifact:LightningArtifact,scripts:string[])=>{
+  const manager=await companion.getContractManager();
+  for(const script of scripts){
+   if(stopped||operations.signal.aborted)return;
+   await manager.setContractWatchState(script,'retained');await manager.setContractState(script,'inactive');
+  }
+  await manager.syncOnchain?.();
+  retiredBitcoin.add(artifact.id);
+  await saveBitcoinState(artifact.id,state=>({...state,retired:true}));
+ };
+ // One address: the look it is due, then what the look says, then its renewal. An ended address is looked at once a day for as long as the journal holds it.
+ const bitcoinPass=async(artifact:LightningArtifact)=>{
+  const now=Date.now(),ended=retiredBitcoin.has(artifact.id),state=await bitcoinState(artifact.id);
+  const end=bitcoinAddressEnd(artifact)*1000,deep=ended||now-artifact.createdAt>=BITCOIN_END_DELAY;
+  // The day is counted to a different moment each time, so the round of an ended address does not fall on the same beat twice.
+  const wait=(ended?BITCOIN_LOOK_MS:BITCOIN_REGISTER_MS)+(ended?Math.floor(Math.random()*BITCOIN_PAUSE_SPREAD_MS):0);
+  const due=state.lookedAt===undefined||now-state.lookedAt>=wait;
+  if(!due&&renewed.has(artifact.id))return;
+  let seen=state.seen??[],unread:unknown;
+  // An explorer that is down says nothing about the two Arkade scripts, so the rest of the pass goes on from the last look; an ended address is due again in an hour, not a day.
+  if(due)try{seen=await bitcoinLook(artifact);}catch(error){
+   unread=error;
+   if(ended)await saveBitcoinState(artifact.id,current=>({...current,lookedAt:now-BITCOIN_LOOK_MS+BITCOIN_REGISTER_MS}));
+  }
+  if(stopped||operations.signal.aborted)return;
+  // Without its rebuilt contracts the address is never let go, however old: only they say where a boarded deposit lies.
+  let held:{script:string;onchain:string}|undefined;
+  if(due)try{held=await trackBitcoin(artifact);}catch(error){if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}}
+  const scripts=held?[artifact.script!,held.script,held.onchain]:[];
+  const inside=deep&&held?await bitcoinCoins(scripts):[];
+  if(stopped||operations.signal.aborted)return;
+  // A confirmation less than an hour old is still the executor's to take; before that nothing is asked for again.
+  const lapsed=seen.filter(coin=>ended||coin.confirmed&&now-(coin.confirmedAt??now)>=BITCOIN_REGISTER_MS);
+  if(ended&&held&&(inside.length>0||lapsed.length))await restoreBitcoin(artifact,scripts);
+  if(lapsed.length)await registerBitcoinAgain(artifact,lapsed);
+  else if(deep&&held&&!ended&&!unread&&!seen.length&&!inside.length)await retireBitcoin(artifact,scripts);
+  if(stopped||operations.signal.aborted)return;
+  // Only an address somebody can still pay, or one whose deposit the executor holds, needs its renewal watch: the others would tell the executor their key for nothing.
+  if(!renewed.has(artifact.id)&&!retiredBitcoin.has(artifact.id)&&(state.paid||inside.length>0||now<end&&!seen.length)){
+   renewed.add(artifact.id);
+   try{await renewBitcoin(companion,artifactDescriptor(companion,artifact,9),artifact.boarding!.params,executorUrl,operations.signal);}
+   catch(error){if(!stopped&&!operations.signal.aborted)reportOnce(`bitcoin-renewal:${artifact.id}`,error);}
+  }
+  if(unread)throw unread;
+ };
+ // Between two addresses, so the executor cannot tell from the moment of a request which of them belong to one wallet.
+ const bitcoinPause=async()=>{
+  if(stopped||operations.signal.aborted)return false;
+  await new Promise<void>(resolve=>{
+   let timer:ReturnType<typeof setTimeout>|undefined;
+   const done=()=>{if(timer)clearTimeout(timer);operations.signal.removeEventListener('abort',done);resolve();};
+   timer=setTimeout(done,BITCOIN_PAUSE_MS+Math.floor(Math.random()*BITCOIN_PAUSE_SPREAD_MS));
+   operations.signal.addEventListener('abort',done,{once:true});
+  });
+  return !stopped&&!operations.signal.aborted;
+ };
+ const bitcoinUpkeep=async()=>{
+  const saved=(await journal.artifacts(owner,pool)).filter(artifact=>artifact.kind==='bitcoin'&&artifact.boarding);
+  // Longest unlooked-at first, so a session too short for the whole round still reaches the address that has waited most.
+  const ranked=await Promise.all(saved.map(async artifact=>({artifact,lookedAt:(await bitcoinState(artifact.id)).lookedAt??0})));
+  const artifacts=ranked.sort((a,b)=>a.lookedAt-b.lookedAt||a.artifact.createdAt-b.artifact.createdAt).map(entry=>entry.artifact);
+  for(const [index,artifact] of artifacts.entries()){
+   if(stopped||operations.signal.aborted)return;
+   if(index&&!await bitcoinPause())return;
+   try{await bitcoinPass(artifact);}
+   catch(error){if(!stopped&&!operations.signal.aborted)reportOnce(`bitcoin-address:${artifact.id}`,error);}
+  }
+ };
+ let upkeep:Promise<void>|undefined;
+ const upkeepBitcoin=()=>upkeep??=bitcoinUpkeep().catch(()=>{}).finally(()=>{upkeep=undefined;});
  const currentBitcoin=(row:BitcoinReceive,active:AbortSignal)=>{
   assertOpen();operations.signal.throwIfAborted();active.throwIfAborted();
   if(wallet.depositFeePaused)throw new Error('Review the pool fee before receiving Bitcoin.');
@@ -425,26 +620,64 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   const minSats=bitcoinMinimum(wallet.depositFee);
   return row.minSats===minSats?row:{...row,minSats};
  };
- const freshBitcoin=async(request?:AbortSignal):Promise<BitcoinReceive>=>{
+ const bitcoinRow=(artifact:LightningArtifact,received:AbortSignal,minSats:number,active:AbortSignal)=>
+  currentBitcoin({address:artifact.boarding!.address,maxFee:artifact.boarding!.params.maxFee,minSats,expiresAt:bitcoinAddressEnd(artifact),received},active);
+ /** The line under an address promises a renewal, so it is only offered again while the executor still holds one. */
+ const bitcoinRenewed=async(artifact:LightningArtifact)=>{
+  const descriptor=artifactDescriptor(companion,artifact,9);
+  const rows=await (await companion.getContractManager()).getContracts({type:'executor'});
+  if(rows.some(row=>row.metadata?.signingDescriptor===descriptor&&row.params.template==='renewal'&&row.metadata?.delegationStatus==='active'))return true;
+  try{await renewBitcoin(companion,descriptor,artifact.boarding!.params,executorUrl,operations.signal);renewed.add(artifact.id);return true;}
+  catch(error){reportOnce(`bitcoin-renewal:${artifact.id}`,error);return false;}
+ };
+ /** The open address, while it is unpaid and has more than the reuse window left. A new one is only ever asked for. */
+ const openBitcoin=async(minSats:number,active:AbortSignal)=>{
+  const now=Date.now()/1000;
+  for(const artifact of (await journal.artifacts(owner,pool)).filter(a=>a.kind==='bitcoin'&&a.boarding).sort((a,b)=>b.createdAt-a.createdAt)){
+   if(retiredBitcoin.has(artifact.id)||bitcoinAddressEnd(artifact)-now<=BITCOIN_ADDRESS_REUSE)continue;
+   const state=await bitcoinState(artifact.id);
+   if(state.paid||state.retired||state.seen?.length)continue;
+   // An address this wallet can no longer rebuild is passed over, so one of them cannot block Bitcoin receive.
+   const held=await trackBitcoin(artifact).catch(error=>{reportOnce(`bitcoin-watch:${artifact.id}`,error);return undefined;});
+   active.throwIfAborted();
+   if(!held||held.received.signal.aborted)continue;
+   if(!await bitcoinRenewed(artifact))continue;
+   // A payment that arrived while Receive was closed must not let a second payer use the same address.
+   if((await bitcoinLook(artifact)).length)continue;
+   active.throwIfAborted();
+   if(held.received.signal.aborted)continue;
+   return {row:bitcoinRow(artifact,held.received.signal,minSats,active),artifact,held};
+  }
+  return undefined;
+ };
+ const freshBitcoin=async(request?:AbortSignal,fresh=false):Promise<BitcoinReceive>=>{
   const active=request?AbortSignal.any([request,operations.signal]):operations.signal;
   assertOpen();active.throwIfAborted();
   if(wallet.depositFeePaused)throw new Error('Review the pool fee before receiving Bitcoin.');
   const minSats=bitcoinMinimum(wallet.depositFee);
-  const fresh=await materializeLightningArtifact(companion,await journal.allocateArtifact(owner,pool,'bitcoin'));
+  if(!fresh){
+   const reused=await openBitcoin(minSats,active);
+   if(reused){
+    if(request)void observeBitcoin(companion,reused.artifact.boarding!.address,reused.held.received,active).catch(()=>{});
+    return reused.row;
+   }
+  }
+  const allocated=await materializeLightningArtifact(companion,await journal.allocateArtifact(owner,pool,'bitcoin'));
   active.throwIfAborted();
-  const [artifact,payout]=await Promise.all([registerBitcoin(companion,fresh,artifactDescriptor(companion,fresh,9),executorUrl,active),watchPayout(fresh,active)]);
+  const [artifact,payout]=await Promise.all([registerBitcoin(companion,allocated,artifactDescriptor(companion,allocated,9),executorUrl,active),watchPayout(allocated,active)]);
+  renewed.add(artifact.id);
   await journal.updateArtifact(owner,pool,artifact);
   await registerPayouts([payout],false,active);
   const held=await trackBitcoin(artifact);
-  const row=currentBitcoin({address:artifact.boarding.address,maxFee:artifact.boarding.params.maxFee,minSats,expiresAt:artifact.expiresAt,received:held.received.signal},active);
+  const row=bitcoinRow(artifact,held.received.signal,minSats,active);
   if(request)void observeBitcoin(companion,artifact.boarding.address,held.received,active).catch(()=>{});
   return row;
  };
  const requested=new WeakMap<AbortSignal,Promise<BitcoinReceive>>();
- const receiveBitcoin=(request?:AbortSignal)=>{
-  if(!request||request.aborted||stopped||operations.signal.aborted)return freshBitcoin(request);
+ const receiveBitcoin=(request?:AbortSignal,fresh?:boolean)=>{
+  if(!request||request.aborted||stopped||operations.signal.aborted)return freshBitcoin(request,fresh);
   const inFlight=requested.get(request);if(inFlight)return inFlight.then(row=>currentBitcoin(row,request));
-  const next=freshBitcoin(request);requested.set(request,next);
+  const next=freshBitcoin(request,fresh);requested.set(request,next);
   void next.then(row=>row.received.addEventListener('abort',()=>requested.delete(request),{once:true,signal:request}),()=>requested.delete(request));
   return next;
  };
@@ -497,6 +730,7 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
     if(!artifact.quoteId||!Number.isSafeInteger(artifact.expiresAt)||artifact.expiresAt!<=0||artifact.state!=='accepted')throw new Error('Private swaps can fund only their verified HTLC');
     const record=await repository.getSwapRecord(artifact.quoteId);
     if(!record||record.family!=='rfq'||!matchesSend(artifact,record)||record.lockupAddress!==payment.address||record.give.amount!==String(payment.amount)||record.fundingDeadline!==undefined&&record.fundingDeadline!==artifact.expiresAt||hex.encode(ArkAddress.decode(payment.address).pkScript)!==record.lockupPkScript||!/^[0-9a-f]{64}$/.test(record.lock.hash))throw new Error(artifact.bitcoinTerms?'Bitcoin funding does not match its stored HTLC':'Private Lightning funding does not match its stored HTLC');
+    if(!claimSecretSaved(record))throw new Error('This Bitcoin payment did not save the secret that claims it, so it was not funded. Request a new quote.');
     return wallet.fundLightning(`lightning-fund-${artifact.index}`,record.lock.hash,record.lockupAddress,BigInt(record.give.amount),journal,operations.signal,artifact.expiresAt);
    },()=>biggestNote(wallet));
    client=await sessionClient(artifact,repository,view);
@@ -586,15 +820,16 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   if(options.via!=='lightning')throw new Error('Private receiving requires Lightning');
   const quoted=await quote({give:options.asset,via:options.via,amount:options.amount,amountOn:'take'});
   if(options.maxFee&&(quoted.fee.asset!==options.maxFee.asset||quoted.fee.amount>options.maxFee.amount))throw new Error('Lightning receive exceeds its fee ceiling');
+  const session=[...sessions.values()].find(s=>s.quote===quoted);
   const swap=await accept(quoted);if(swap.artifact?.kind!=='invoice')throw new Error('Lightning receive returned no invoice');
+  const stored=await session?.repository.getSwapRecord(quoted.id).catch(()=>undefined);
+  if(!stored||stored.family!=='rfq'||!claimSecretSaved(stored))throw new Error('This invoice did not save the secret that claims it. Request another one.');
   return swap as ReceiveRequest<C>;
  };
- let offPayout:()=>void=()=>{},taking:Promise<void>=Promise.resolve();
- const dispose=async()=>{if(stopped)return;stopped=true;operations.abort();signal?.removeEventListener('abort',cancel);let grace:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([taking.catch(()=>{}),new Promise(resolve=>{grace=setTimeout(resolve,1000);})]);}finally{if(grace)clearTimeout(grace);}await recovery.dispose();if(timer)clearTimeout(timer);offPayout();offLegacy?.();await Promise.allSettled([...sessions.values()].map(close));await legacy?.[Symbol.asyncDispose]();await legacyRepository?.[Symbol.asyncDispose]?.();await releaseLegacy?.();await discovery[Symbol.asyncDispose]();await discoveryRepository[Symbol.asyncDispose]?.();await Promise.allSettled([...shielding.values()]);
+ let offPayout:()=>void=()=>{},taking:Promise<void>=Promise.resolve(),renewing:Promise<void>|undefined;
+ const dispose=async()=>{if(stopped)return;stopped=true;operations.abort();signal?.removeEventListener('abort',cancel);let grace:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([Promise.allSettled([taking,renewing]),new Promise(resolve=>{grace=setTimeout(resolve,1000);})]);}finally{if(grace)clearTimeout(grace);}await recovery.dispose();if(timer)clearTimeout(timer);offPayout();offLegacy?.();await Promise.allSettled([...sessions.values()].map(close));await legacy?.[Symbol.asyncDispose]();await legacyRepository?.[Symbol.asyncDispose]?.();await releaseLegacy?.();await discovery[Symbol.asyncDispose]();await discoveryRepository[Symbol.asyncDispose]?.();await Promise.allSettled([...shielding.values()]);
   await Promise.allSettled([...exiting.values()].map(release=>release()));exiting.clear();listeners.clear();};
  // An accepted swap nobody here drives: opened at startup, and on each tick once a sibling tab holding it closes.
- // A failed payout watch is retried on every pass and reported once; only a swap that fails to open or start is parked.
- const unopenable=new Set<string>(),unwatched=new Set<string>();
  const stale=(artifact:LightningArtifact)=>artifact.kind!=='exit'&&(artifact.state==='quoted'&&(artifact.expiresAt??0)*1000<=Date.now()||artifact.state==='allocated'&&Date.now()-artifact.createdAt>STALE_ALLOCATION_MS);
  // The one place an unpaid quote is ended, once no session holds it. A tab still quoting holds the lock, or is inside the age bound between allocating and opening.
  const endStale=async(artifact:LightningArtifact)=>{
@@ -606,11 +841,11 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
  const takeOver=async(startup:boolean)=>{
    for(const artifact of await waitForStartup(journal.artifacts(owner,pool))){
     if(stopped||signal?.aborted)return;
-   if(artifact.kind==='exit'||unopenable.has(artifact.id))continue;
+   if(unopenable.has(artifact.id)||retiredBitcoin.has(artifact.id)||artifact.kind==='exit'&&!unwatched.has(artifact.id))continue;
    await waitForStartup(endStale(artifact));
    // A swap a sibling started after this tab did, even one that has ended, has no payout watch here yet, so its payout would never be shielded.
     if(artifact.descriptor&&(!payouts.has(artifact.script!)||unwatched.has(artifact.id)))try{await waitForStartup(registerPayouts([await waitForStartup(watchArtifact(artifact,signal))],false,signal));unwatched.delete(artifact.id);}catch(error){if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}continue;}
-   if(artifact.state!=='accepted'||sessions.has(artifact.id))continue;
+   if(artifact.kind==='exit'||artifact.state!=='accepted'||sessions.has(artifact.id))continue;
     const pendingOpen=open(artifact),session=await waitForStartup(pendingOpen).catch(error=>{if(signal?.aborted)void pendingOpen.then(opened=>close(opened),()=>{}).catch(()=>{});const busy=error instanceof LightningSessionBusy;if(!busy)unopenable.add(artifact.id);if(!busy||startup)report(error);});
    if(!session)continue;
    if(stopped){await close(session);return;}
@@ -621,16 +856,30 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
    const artifacts=await waitForStartup(journal.artifacts(owner,pool)),restoredPayouts=await waitForStartup(journal.payouts(owner,pool));
    // Before the retire() below, which is the only one until the first tick.
    for(const artifact of artifacts)await waitForStartup(endStale(artifact));
+   // A Bitcoin address whose watch was ended is not rebuilt here, nor restored as a payout, nor picked up by takeOver.
+   for(const artifact of artifacts)if(artifact.kind==='bitcoin'&&(await waitForStartup(bitcoinState(artifact.id))).retired)retiredBitcoin.add(artifact.id);
    // Rebuild every contract, including Bitcoin watches. Only exact duplicates can skip a second validation and watch update.
    const savedById=new Map(restoredPayouts.map(payout=>[payout.id,payout]));
-   for(const artifact of artifacts)if(artifact.descriptor){
-    const payout=await watchPayout(artifact,signal),saved=savedById.get(payout.id);
+   // An ended address keeps its payout known, so a finished deposit keeps its row in Activity, but nothing of it is watched again.
+   for(let index=restoredPayouts.length-1;index>=0;index--){const record=restoredPayouts[index]!;
+    if(artifacts.some(a=>retiredBitcoin.has(a.id)&&a.script===record.script)){payouts.set(record.script,record);restoredPayouts.splice(index,1);}}
+   for(const artifact of artifacts)if(artifact.descriptor&&!retiredBitcoin.has(artifact.id)){
+    // Before the watch, so a payout rebuilt by a later pass is still the reservation of whoever drives the exit.
+    if(artifact.kind==='exit'&&artifact.script)exitScripts.add(artifact.script);
+    // One address whose contract cannot be rebuilt is reported once and left out, saved row and all, so the other payouts are still watched; every later pass tries it again. Ending the start would leave every payout of this wallet unwatched instead of one.
+    const payout=await watchPayout(artifact,signal).catch(error=>{
+     if(signal?.aborted||error instanceof IncompleteArtifact)throw error;
+     if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}
+     for(let index=restoredPayouts.length-1;index>=0;index--)if(restoredPayouts[index]!.script===artifact.script)restoredPayouts.splice(index,1);
+     return undefined;
+    });
+    if(!payout)continue;
+    const saved=savedById.get(payout.id);
     if(!saved||saved.script!==payout.script||saved.address!==payout.address||saved.descriptor!==payout.descriptor)restoredPayouts.push(payout);
-    if(artifact.kind==='exit')exitScripts.add(artifact.script!);
     // A Bitcoin watch the SDK can no longer rebuild is reported once and skipped, so the rest of the start still finishes; every later pass tries it again.
     if(artifact.kind==='bitcoin')try{await trackBitcoin(artifact);}catch(error){if(signal?.aborted)throw error;if(!unwatched.has(artifact.id)){unwatched.add(artifact.id);report(error);}}
    }
-   await waitForStartup(registerPayouts(restoredPayouts,true,signal));void retire();
+   await waitForStartup(registerPayouts(restoredPayouts,true,signal));void retire();renewing=upkeepBitcoin();void renewing.catch(()=>{});
    taking=takeOver(true);await waitForStartup(taking);
   for(const artifact of artifacts){
    if(artifact.state==='ended'&&artifact.kind==='send'&&artifact.quoteId&&!artifact.unaccepted){
@@ -655,9 +904,9 @@ export async function createPrivateLightning(options:PrivateLightningOptions):Pr
   }
    offPayout=(await waitForStartup(companion.getContractManager())).onContractEvent(event=>{
    if(event.type!=='connection_reset'&&!payouts.has(event.contractScript)&&!boarding.has(event.contractScript))return;
-   wallet.changed();if(event.type==='vtxo_received'||event.type==='connection_reset')void scan().catch(report);
+   wallet.changed();if(event.type==='vtxo_received'||event.type==='connection_reset')void scan().catch(error=>reportOnce('pass',error));
   });
-  const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now())await close(session);else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();}catch(error){report(error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
+  const tick=async()=>{if(stopped)return;try{for(const session of [...sessions.values()]){if(session.artifact.state==='quoted'&&(session.artifact.expiresAt??0)*1000<=Date.now())await close(session);else if(session.needsFundingRetry)await startSession(session);}taking=takeOver(false);await taking;await scan();void retire();void upkeepBitcoin();}catch(error){reportOnce('pass',error);}finally{if(!stopped)timer=setTimeout(()=>void tick(),20_000);}};
   timer=setTimeout(()=>void tick(),20_000);
   return {resolve:input=>discovery.resolve(input),markets:()=>discovery.markets(),quote,accept,receive,receiveBitcoin,exitPayout,registerPayouts:(records,signal)=>registerPayouts(records,true,signal),getActivityHistory,recordLightning,quoteRecovery,getRecovery:recovery.get,prepareRecovery:recovery.prepare,repairRecovery:recovery.repair,startRecovery:recovery.start,pauseRecovery:recovery.pause,recoveryRunning:recovery.running,
    onUpdate(listener){for(const update of updates.values())listener(update);listeners.add(listener);return()=>listeners.delete(listener);},[Symbol.asyncDispose]:dispose};

@@ -1,5 +1,6 @@
 import {assertNoAssets,assertNoSelection,resolveSendAmount,tryResolveSendAmount,type PaymentRail} from '@arkade-os/sdk';
 import {btcOn,ONCHAIN_SWAP_RAIL,receiverExact,swapHandle,UnsupportedRoute,type CorridorSwapRecord,type Quote,type QuoteInput,type SwapClient,type SwapRailClient} from '@arkade-os/swap';
+import {ONCHAIN_CLAIM_MARGIN_SECONDS} from '@arkade-os/swap/protocol';
 import {Address,OutScript,TEST_NETWORK} from '@scure/btc-signer';
 import {hex} from '@scure/base';
 import {sha256} from '@noble/hashes/sha2.js';
@@ -19,6 +20,12 @@ export function bitcoinTerms(q:Quote|CorridorSwapRecord){
  if('family' in q&&(q.kind!=='onchain_send'||q.profile.payoutPkScript!==script))throw new Error('The saved Bitcoin payout does not match the quote.');
  const binding=hex.encode(sha256(new TextEncoder().encode(JSON.stringify([q.id,script,String(amount),String(total),q.lock.hash,q.expiresAt,q.refundLocktime,q.solver]))));
  return {to,amount,total,binding};
+}
+
+/** The SDK's own limit for the last step. */
+export function swapPayBy(record:CorridorSwapRecord){
+ const locktime=Number((record.profile as {htlcLocktime?:unknown}).htlcLocktime);
+ return Number.isSafeInteger(locktime)&&locktime>ONCHAIN_CLAIM_MARGIN_SECONDS?locktime-ONCHAIN_CLAIM_MARGIN_SECONDS:undefined;
 }
 
 /** The swap service as the send rails use it: its quote takes the review check and runs it where the request goes out. */

@@ -7,15 +7,18 @@ import {EXECUTOR_BASE} from './network-privacy.ts';
 
 export interface BitcoinWatch {address:string;keys:ExecutorContractKeys;params:DelegationParams}
 export interface BitcoinReceive {address:string;maxFee:number;minSats:number;expiresAt?:number;received:AbortSignal}
-const maxFee=100,renewalWindow=86400;
+/** Two days, so a renewal comes well before the last day in which the pool refuses the coin. The window is part of the script, so a saved address keeps the one it was made with. */
+const maxFee=100,renewalWindow=172800;
+export const BITCOIN_ADDRESS_LIFE=6*86400,BITCOIN_ADDRESS_REUSE=2*86400;
+/** Addresses saved before an end was stated take it from their own age. */
+export const bitcoinAddressEnd=(artifact:{createdAt:number;expiresAt?:number})=>artifact.expiresAt??Math.floor(artifact.createdAt/1000)+BITCOIN_ADDRESS_LIFE;
 export function bitcoinMinimum(fee?:DepositFeeSchedule){
  const remaining=10000-(fee?.bps??0);
- const min=Math.max(DUST+(fee?.fixedSats??0),Math.ceil(DUST*10000/remaining))+maxFee;
+ const min=Math.max(DUST+(fee?.fixedSats??0),Math.ceil(DUST*10000/remaining))+maxFee*2;
  if(remaining<=0||!Number.isSafeInteger(min))throw new Error('The pool fee leaves too little to shield this Bitcoin deposit.');
  return min;
 }
-
-export async function registerBitcoin(companion:Wallet,artifact:LightningArtifact,descriptor:string,url:string,signal:AbortSignal){
+function executorManager(companion:Wallet,url:string,signal:AbortSignal){
  signal.throwIfAborted();
  if(companion.network.name!=='mutinynet')throw new Error('Bitcoin deposits require Mutinynet.');
  if(url!==EXECUTOR_BASE&&(!url.startsWith(EXECUTOR_BASE)||!/^\/\.shielded-native-session\/[1-9]\d*$/.test(url.slice(EXECUTOR_BASE.length))))throw new Error('Unapproved Bitcoin executor.');
@@ -24,13 +27,39 @@ export async function registerBitcoin(companion:Wallet,artifact:LightningArtifac
   signal.throwIfAborted();
   return register(template,variables,{...options,signal:options?.signal?AbortSignal.any([signal,options.signal]):signal});
  };
- const manager=new ExecutorManagerImpl(provider,companion);
+ return new ExecutorManagerImpl(provider,companion);
+}
+
+/** The boarding watch alone lets a deposit expire: the executor renews what it boarded only while the same key's renewal watch is live. */
+export async function renewBitcoin(companion:Wallet,descriptor:string,params:DelegationParams,url:string,signal:AbortSignal){
+ const manager=executorManager(companion,url,signal);
+ const renewal=await manager.registerRenewalAt(descriptor,{maxFee:params.maxFee,renewalWindow:params.renewalWindow,exitDelay:params.exitDelay});
+ signal.throwIfAborted();
+ if(renewal.params.maxFee!==params.maxFee||renewal.params.renewalWindow!==params.renewalWindow||renewal.params.exitDelay!==params.exitDelay)throw new Error('The Bitcoin renewal watch changed its terms.');
+ if(renewal.delegation&&renewal.delegation.status!=='active')throw new Error('The Bitcoin renewal watch could not be confirmed.');
+}
+
+export async function registerBitcoin(companion:Wallet,artifact:LightningArtifact,descriptor:string,url:string,signal:AbortSignal){
+ const manager=executorManager(companion,url,signal);
  const {address,keys,params,delegation}=await manager.registerBoardingAt(descriptor,{maxFee,renewalWindow},{},{pair:false});
  signal.throwIfAborted();
  if(!delegation||delegation.status!=='active')throw new Error('A fresh Bitcoin watch could not be confirmed.');
- const expiresAt=delegation.expiresAt;
- if(expiresAt!==undefined&&expiresAt!==0&&(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now()/1000))throw new Error('The Bitcoin watch expired. Request a new address.');
- return {...artifact,boarding:{address,keys,params},state:'ended' as const,...(expiresAt?{expiresAt}:{})};
+ const deadline=delegation.expiresAt;
+ if(deadline!==undefined&&deadline!==0&&(!Number.isSafeInteger(deadline)||deadline<=Date.now()/1000))throw new Error('The Bitcoin watch expired. Request a new address.');
+ await renewBitcoin(companion,descriptor,params,url,signal);
+ const end=Math.floor(artifact.createdAt/1000)+BITCOIN_ADDRESS_LIFE;
+ return {...artifact,boarding:{address,keys,params},state:'ended' as const,expiresAt:deadline?Math.min(end,deadline):end};
+}
+
+/** The executor lets go of a watch that never held a coin; marking the row ended first makes the same call register again, at the same address. Its terms come from the saved watch, never from today's constants. */
+export async function reviveBitcoin(companion:Wallet,watch:BitcoinWatch,descriptor:string,url:string,signal:AbortSignal){
+ const manager=executorManager(companion,url,signal),contracts=await companion.getContractManager();
+ for(const row of (await contracts.getContracts({type:'executor'})).filter(row=>row.metadata?.signingDescriptor===descriptor))
+  await contracts.updateContract(row.script,{metadata:{...row.metadata,delegationStatus:'expired'}});
+ signal.throwIfAborted();
+ const {address,params}=await manager.registerBoardingAt(descriptor,{maxFee:watch.params.maxFee,renewalWindow:watch.params.renewalWindow,exitDelay:watch.params.exitDelay,boardingExitDelay:watch.params.boardingExitDelay},{},{pair:false});
+ if(address!==watch.address||params.renewalWindow!==watch.params.renewalWindow||params.maxFee!==watch.params.maxFee)throw new Error('The Bitcoin watch would move to another address.');
+ await renewBitcoin(companion,descriptor,watch.params,url,signal);
 }
 
 export async function watchBitcoin(companion:Wallet,artifact:LightningArtifact,descriptor:string){
@@ -49,7 +78,7 @@ export async function watchBitcoin(companion:Wallet,artifact:LightningArtifact,d
   return script;
  });
  if(scripts.length!==2||scripts[1]!.onchainAddress(companion.network)!==watch.address)throw new Error('Bitcoin watch address mismatch.');
- return {script:hex.encode(scripts[0]!.pkScript),address:artifact.address};
+ return {script:hex.encode(scripts[0]!.pkScript),onchain:hex.encode(scripts[1]!.pkScript),address:artifact.address};
 }
 
 export async function observeBitcoin(companion:Wallet,address:string,received:AbortController,request:AbortSignal){

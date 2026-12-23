@@ -72,6 +72,21 @@ export function payTarget(raw:string):{to:string;amount?:number;asset?:{assetId:
 
 /** Activity carries the row from the moment the funding is stored, so the sentence names the status that follows the last step, not the row. */
 export const SWAP_LAST_STEP='This wallet makes the last step itself, so keep it open until Activity says Confirmed. If it stays closed for about an hour the payment does not happen and the sats come back later.';
+const swapClock=(at:number,now:number)=>{
+ const when=new Date(at*1000),time=when.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+ return when.toDateString()===new Date(now).toDateString()?time:`${when.toLocaleDateString(undefined,{month:'short',day:'numeric'})} ${time}`;
+};
+/** The same sentence in the funded panel and in the Activity row, so a swap's last step reads the same in both. */
+export function swapTimeLine(times:{payBy?:unknown;refundFrom?:unknown;claimSent?:unknown;unpaid?:unknown},now=Date.now()){
+ const payBy=Number(times.payBy),refund=Number(times.refundFrom);
+ if(!Number.isSafeInteger(payBy)||payBy<=0)return undefined;
+ const back=Number.isSafeInteger(refund)&&refund>payBy?swapClock(refund,now):undefined;
+ if(times.claimSent===true)return 'This wallet has made the last step and the Bitcoin payment is on its way. Activity says Confirmed once it is mined.';
+ if(now<=payBy*1000)return `This wallet makes the last step itself, so keep it open until ${swapClock(payBy,now)}.${back?` After that the payment does not happen and the sats come back from ${back}.`:''}`;
+ // Only the wallet's own record can call a payment failed; the clock alone leaves it open, since a claim can be public and unmined.
+ if(times.unpaid!==true)return `The last step was due by ${swapClock(payBy,now)}. If this wallet did not make it, the sats come back${back?` from ${back}; open this wallet after that time.`:' later.'}`;
+ return `This payment did not happen: the last step was not made by ${swapClock(payBy,now)}.${back?` The sats come back from ${back}; open this wallet after that time.`:' The sats come back later.'}`;
+}
 export const routeCopy=(railId:string)=>railId==='shielded'?{title:'Private payment',detail:'The amount and both parties stay private.'}
  :railId==='shielded-withdraw'?{title:'Withdraw from the pool',detail:'The amount and the destination become public.'}
  :railId==='onchain-swap'?{title:'Bitcoin swap',detail:`One private note funds the swap. The address and amount are public on Bitcoin. The solver can link them to the swap. ${SWAP_LAST_STEP}`}

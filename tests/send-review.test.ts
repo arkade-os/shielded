@@ -5,7 +5,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {bech32} from '@scure/base';
 import {registerHooks} from 'node:module';
-import {ArkAddress,FetchError,PaymentRouter,arkRail,invoiceTarget} from '@arkade-os/sdk';
+import {ArkAddress,FetchError,PaymentRouter,arkRail,invoiceTarget,type Activity} from '@arkade-os/sdk';
 import {buildPoseidon} from 'circomlibjs';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {deriveRollupKeys2} from '../packages/protocol/src/wallet-keys.ts';
@@ -15,8 +15,8 @@ import type {ShieldedWallet} from '../src/shielded/wallet.ts';
 import {LINK_LINE,LinkReview,MEMO_FOLD,SendResult,SendReview,keptLinkReview,resultTakesPanel,sameDraft,swapEnded,paidTo,paymentReview,sendMax} from '../app/src/SendReview.tsx';
 import {SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {parseAssetAmount,sendTarget} from '../app/src/wallet-assets.ts';
-import {NO_LIGHTNING_LINE,NO_LN_ADDRESS_LINE,NO_RAIL_LINE,REFUNDED_LINE,SWAP_LAST_STEP,noRailErrorText,sendLimitFor} from '../app/src/rollup-client.ts';
-import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pagePaymentRoute,pageQuotes,pageRefresh,pageSheet,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
+import {NO_LIGHTNING_LINE,NO_LN_ADDRESS_LINE,NO_RAIL_LINE,REFUNDED_LINE,SWAP_LAST_STEP,noRailErrorText,sendLimitFor,swapTimeLine} from '../app/src/rollup-client.ts';
+import {OFFLINE_TEXT,QUOTE_SETTLE_MS,errorText,failedSend,outcomeUnknown,pagePaymentRoute,pageQuotes,pageRefresh,pageSheet,pageSwapLine,readErrorText,settledAfter} from '../app/src/shielded-page.ts';
 import {sheets,walletSource} from './fixtures/styles.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
@@ -295,7 +295,7 @@ test('the result shows only while Send stays open on this payment, and every way
  assert.ok(wallet.includes("sendVisible=tab==='send'&&(!docked||sheetOpen)"));
  assert.match(wallet,/useLayoutEffect\(\(\)=>\{\s*quotes\.invalidate\(quoteContext,sendVisible\);\s*\},\[[^\]]*sendVisible\]\)/,'dismissing the mobile sheet invalidates pending requests even when the tab stays on Send');
  assert.ok(wallet.includes('shownReview=review??(busy?sent?.review:undefined)'),'the sending state keeps the reviewed rows after the quote is spent');
- assert.ok(wallet.includes(":<>{sent?.result?<SendResult review={sent.review} {...sent.result} onDone={()=>{setSent(undefined);if(docked)setSheetOpen(false);else selectTab('home');}} onAnother={()=>{flushSync(()=>{setSent(undefined);setTo('');setAmount('');setAssetId('');setWithSats('');});recipientNode.current?.focus();}} onBack={()=>{flushSync(()=>setSent(undefined));amountNode.current?.focus();}} onActivity={()=>{setSent(undefined);if(docked)openPanel('activity');else selectTab('activity');}}/>:shownLink?<LinkReview amount={shownLink.amount} "));
+ assert.ok(wallet.includes(":<>{sent?.result?<SendResult review={sent.review} {...sent.result} swap={pageSwapLine(rows,sent.review.quoteId)} onDone={()=>{setSent(undefined);if(docked)setSheetOpen(false);else selectTab('home');}} onAnother={()=>{flushSync(()=>{setSent(undefined);setTo('');setAmount('');setAssetId('');setWithSats('');});recipientNode.current?.focus();}} onBack={()=>{flushSync(()=>setSent(undefined));amountNode.current?.focus();}} onActivity={()=>{setSent(undefined);if(docked)openPanel('activity');else selectTab('activity');}}/>:shownLink?<LinkReview amount={shownLink.amount} "));
 });
 
 test('payments in flight say the balance updates once they are confirmed',()=>{
@@ -533,6 +533,43 @@ test('a funded swap is remembered like a paid one, and its panel still takes how
  assert.ok(submit.indexOf('if(sameDraft(from,draft.current))setAmount(\'\');')<submit.indexOf('if(made)void'),'the amount does not stay in the form, which is also why the draft cannot guard the swap’s end');
  assert.ok(submit.includes('setSent({review,result:{funded:true}})')&&!submit.includes('result:{funded:true,'),'the funded result says funded and nothing more');
  assert.ok(wallet.includes('funded:()=>{handleBusy.current=false;if(mounted.current&&!restoring.current)funded?.();},'),'run passes the funded callback on');
+});
+
+test('the funded panel and the Activity row say the same thing about the last step, with the date only when it is not today',()=>{
+ const seconds=(d:Date)=>Math.floor(d.getTime()/1000);
+ const payBy=seconds(new Date(2026,0,5,14,5)),refundFrom=seconds(new Date(2026,0,5,16,30));
+ const clock=(at:number)=>new Date(at*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+ const day=(at:number)=>new Date(at*1000).toLocaleDateString(undefined,{month:'short',day:'numeric'});
+ const times={payBy,refundFrom};
+ const open=swapTimeLine(times,new Date(2026,0,5,9,30).getTime())!;
+ assert.ok(open.includes(clock(payBy))&&open.includes(clock(refundFrom)),'both times are named');
+ assert.ok(!open.includes(day(payBy)),'a time today needs no date');
+ assert.match(open,/keep it open until/);
+ const night=swapTimeLine(times,new Date(2026,0,4,23,50).getTime())!;
+ assert.ok(night.includes(`${day(payBy)} ${clock(payBy)}`)&&night.includes(`${day(refundFrom)} ${clock(refundFrom)}`),'tomorrow carries its date');
+ const late=swapTimeLine(times,(payBy+1)*1000)!;
+ assert.ok(!late.includes('did not happen'),'the clock alone never names a payment failed');
+ assert.match(late,/If this wallet did not make it/);
+ const failed=swapTimeLine({...times,unpaid:true},(payBy+1)*1000)!;
+ assert.match(failed,/did not happen/);assert.match(failed,/open this wallet after that time/);
+ assert.ok(failed.includes(clock(refundFrom)),'and says from when the sats come back');
+ const out=swapTimeLine({...times,claimSent:true},(payBy+1)*1000)!;
+ assert.match(out,/on its way/);assert.ok(!out.includes('did not happen'),'a claim that may be public is never a failure');
+ assert.equal(swapTimeLine({},Date.now()),undefined,'without a time there is no sentence');
+ const review=paymentReview(quote({railId:'onchain-swap',amount:1000,fee:90,total:1090,meta:{quoteId:'q-1'}}),{to:'tb1ptest'});
+ assert.equal(review.quoteId,'q-1');
+ const html=renderToStaticMarkup(createElement(SendResult,{review,funded:true,swap:open,onDone:()=>{},onAnother:()=>{},onBack:()=>{},onActivity:()=>{}}));
+ assert.ok(html.includes(open),'the panel says it');
+ assert.ok(!html.includes(SWAP_LAST_STEP),'instead of the sentence that guesses an hour');
+ const row:Activity={id:'shielded-bitcoin:send:q-1',amount:-1090,createdAt:1,settled:false,txs:[],intent:{kind:'onchain-swap',outcome:'pending',metadata:times}};
+ assert.equal(pageSwapLine([row],'q-1',new Date(2026,0,5,9,30).getTime()),open,'and Activity says the same');
+ assert.equal(pageSwapLine([row],'other'),undefined);
+ assert.equal(pageSwapLine([{...row,intent:{...row.intent!,outcome:'claimed'}}],'q-1'),undefined,'a paid swap has no last step left');
+ assert.equal(pageSwapLine([{...row,intent:{...row.intent!,metadata:{...times,claimSent:true}}}],'q-1',(payBy+1)*1000),out,'and both say the same about a claim that may be public');
+ const wallet=page();
+ assert.ok(wallet.includes("const swapLine=kind==='onchain-swap'&&item.intent?.outcome==='pending'?swapTimeLine(item.intent.metadata??{}):undefined;"));
+ assert.ok(wallet.includes('{swapLine&&<><dt>Last step</dt><dd>{swapLine}</dd></>}'),'the row carries it');
+ assert.ok(wallet.includes('swap={pageSwapLine(rows,sent.review.quoteId)}'),'and the funded panel takes it from the same row');
 });
 
 test('a long memo is measured once while folded, and shown plain when its two lines already hold it',()=>{

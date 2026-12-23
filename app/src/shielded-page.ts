@@ -10,7 +10,7 @@ import {shieldedSteps,type ShieldedWallet} from '../../src/shielded/wallet.ts';
 import {poolEdgePage,rejected,type ArkCoin} from '../../src/shielded/pool.ts';
 import {NoteShortfall,bitcoinTarget,linkAmountRefusal} from '../../src/shielded/rails.ts';
 import {isShieldedHandle,watchHandle,type StepState} from '../../src/shielded/handle.ts';
-import {noRailErrorText,pausedErrorText,satsText,swapRefundText} from './rollup-client.ts';
+import {noRailErrorText,pausedErrorText,satsText,swapRefundText,swapTimeLine} from './rollup-client.ts';
 import {restoreNativeStorage} from './native-storage.ts';
 import {BACKED_UP} from './native-setup-journal.ts';
 import {passkeyRecord,savePasskey,passkeyRecordOf,type PasskeyRecord} from './passkey-record.ts';
@@ -93,6 +93,12 @@ export function pageActivityHistory(history:Activity[],lightning:Activity[]){
  const extra=lightning.filter(row=>row.intent?.kind!=='lightning-send'&&(row.intent?.kind!=='onchain-swap'||!index.get(fundingKey(row.amount,row.intent.metadata?.fundingTxid))?.withdrawals));
  return [...rows,...extra].sort((a,b)=>b.createdAt-a.createdAt);
 }
+
+/** The funded panel reads the last step off the same Activity row that shows it, so both say the same words. */
+export const pageSwapLine=(rows:readonly Activity[],quoteId:unknown,now=Date.now())=>{
+ const row=typeof quoteId==='string'?rows.find(entry=>entry.id===`shielded-bitcoin:send:${quoteId}`):undefined;
+ return row?.intent?.kind==='onchain-swap'&&row.intent.outcome==='pending'?swapTimeLine(row.intent.metadata??{},now):undefined;
+};
 
 export type ActivityNotice={id:string;text:string;detail:string;received:boolean;more:number};
 export type ActivitySeen={ids:ReadonlySet<string>;sources:number};

@@ -119,7 +119,7 @@ test('a Bitcoin code that is missing, refused or below the minimum promises no a
   assert.doesNotMatch(html,/class="receive-description"/,id);
   assert.doesNotMatch(html,/class="stock-qr"|Copy address|Copy payment link/,id);
  }
- assert.match(renderState('receive-bitcoin-detected'),/<p class="receive-description">Your private balance updates after confirmation, boarding and shielding\. Open this wallet again within a few days of the payment, so it can move the money into your private balance\.<\/p>/);
+ assert.match(renderState('receive-bitcoin-detected'),/<p class="receive-description">Keep this wallet open\. The money moves into your private balance once the payment is confirmed\.<\/p>/);
 });
 
 test('while the check of unconfirmed payments fails, the notice below it does not promise another check',()=>{
