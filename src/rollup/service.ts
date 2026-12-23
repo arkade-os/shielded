@@ -13,7 +13,7 @@ import {randomField} from '../../packages/protocol/src/rollup/account.ts';
 import {parseDepositFee,type DepositFee} from '../../packages/protocol/src/rollup/deposit-fee.ts';
 import {parseViewKey} from '../../packages/protocol/src/rollup/disclosure.ts';
 import {EpochState} from '../../packages/protocol/src/rollup/epoch.ts';
-import {epochPaddingTransfer} from '../../packages/protocol/src/rollup/epoch-circuit.ts';
+import {epochBatchInput,epochPaddingTransfer} from '../../packages/protocol/src/rollup/epoch-circuit.ts';
 import type {RollupEpochRecord} from '../../packages/protocol/src/rollup/epoch-record.ts';
 import {encodeEpochScan,rotatesAt} from '../../packages/protocol/src/rollup/epoch-scan.ts';
 import {checkpointOf} from '../../packages/protocol/src/rollup/frontier.ts';
@@ -30,25 +30,24 @@ import {rollupEpochPoolTree,ROLLUP_STATE_PACKET,type RollupCoin,type RollupEpoch
 import {epochNfArchivePath} from './epoch-archive-file.ts';
 import {openRollupEpochOperator,type RollupArchive,type RollupEpochOperator,type RollupEpochOperatorOptions,type RollupEpochSpend,type RollupEpochStatus,type RollupPoolCoin,type RollupTimings,type RollupTransport} from './epoch-operator.ts';
 import {loadRollupEpochLeaves,type RollupLeavesSpec} from './leaves.ts';
-import {createRollupProver,type CircuitArtifacts,type RollupProver,type verifyRollupProof} from './prover.ts';
+import {createRollupProver,createWitnessProgram,type CircuitArtifacts,type RollupProver,type verifyRollupProof,type WitnessProgram} from './prover.ts';
 import {carriedReserves,flushRollupIntent,leftoverRenewal,renewalChunks,renewedRollupPool,renewRollupPool,rollupPoolPoints,rollupRenewalDue} from './renewal.ts';
 import {listingsOf,MAX_RESERVES} from './listings.ts';
 import {decodeEpochSpend,encodeEpochSpend,openSpendStore,type CoinRef,type EncodedEpochSpend} from './spend-store.ts';
 import {createRollupTransport} from './transport.ts';
 
 const EPOCH_CIRCUITS=['epoch-spend','epoch-join','epoch-batch-spend','epoch-batch-join','epoch-batch-recover'];
+// The two circuits every lone payment needs keep their witness program running; a join or a recovery is rare enough to pay the start each time.
+const WARM_CIRCUITS=['epoch-spend','epoch-batch-spend'];
 export const EPOCH_KEY_FILES:readonly string[]=['manifest.json',...EPOCH_CIRCUITS.flatMap(c=>[`${c}.wasm`,`${c}.zkey`,`${c}.vkey.json`])];
 const ARCHIVE_FILE=/^epoch-(0|[1-9][0-9]*)\.nf$/;
 export const EPOCH_LEN_FLOOR=64;
-// A batch closes as soon as a spend is admitted, and a lone spend takes ten pads, so two batches' worth stay ready.
-const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000,PADDING_TARGET=2*BATCH_SLOTS;
+const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000;
 // The batch-join setup alone peaked at 4.11 GiB single-threaded; the server process needs room beside it.
 const SETUP_MEMORY_BYTES=6*1024**3,SETUP_ATTEMPTS=3,SETUP_RETRY_MS=10*60_000;
 // arkd sweeps a pool coin at its batch expiry, so the pool moves to a fresh round well before. A batch inherits its
 // earliest input expiry, so a deposit coin may shorten the head's life, but never below the renewal threshold's reach.
 const RENEW_BEFORE_MS=48*3600_000,RENEW_CHECK_MS=10*60_000,DEPOSIT_FLOOR_MS=24*3600_000,LIST_CHECK_MS=60_000,NOTICE_AFTER_MS=30_000;
-// A ceiling on the batch records one settlement reads, for a pool that batched far faster than the hour a tracked spend lives.
-const CARRIED_SCAN=4096;
 // Batching retries every second but renewal only every RENEW_CHECK_MS, so one blip would read as a stall for most of that gap.
 export const RENEW_NOTICE_AFTER_MS=RENEW_CHECK_MS+NOTICE_AFTER_MS;
 export const rollupNotice=(reasons:readonly (readonly [{message:string;since:number}|undefined,number])[],now:number):string|undefined=>
@@ -76,6 +75,7 @@ export interface RollupServiceProviders {
  transport?:RollupTransport;
  prover?(artifacts:CircuitArtifacts):RollupProver;
  verify?:typeof verifyRollupProof;
+ order?:RollupEpochOperatorOptions['order'];
 }
 
 const sha=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('hex');
@@ -214,6 +214,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  let follow:<T>(work:()=>Promise<T>)=>Promise<T>=work=>work();
  // The transaction last seen spending the head, and when: a follow's landing time when the indexer gives none, so the operator's own-batch grace still runs out.
  let spender:{txid:string;at:number}|undefined;
+ const programs:WitnessProgram[]=[],ending=new AbortController();
  const timers=new Set<ReturnType<typeof setTimeout>>();
  const later=(fn:()=>void,ms:number)=>{const t=setTimeout(()=>{timers.delete(t);fn();},ms);timers.add(t);return t;};
  const checkpointTimes:number[]=[];
@@ -226,7 +227,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  const sessions=new Map<string,Session>(),tracked=new Map<string,RollupSpendStatus&{nullifier:string;statement?:string;from?:number;at:number}>(),store=openSpendStore(join(o.directory,'spends'));
  // The spend is tracked in memory by now, so a failed write must neither refuse it nor stop a landing, a drop or a restart that settles it.
  // A record stuck on a failing volume is retried every tick, so each warning is logged once per spend.
- // When an id entered this opening's table, on the monotonic clock: a stepped wall clock must not make the table forget early.
+ // When an id entered this opening's table or last changed, on the monotonic clock: a stepped wall clock must not make the table forget early.
  const entered=new Map<string,number>(),admitting=new Map<string,symbol>(),warned=new Map<string,Set<string>>(),warn=(id:string,kind:string,message:string)=>{const kinds=warned.get(id)??new Set<string>();if(kinds.has(kind))return;kinds.add(kind);warned.set(id,kinds);log(message);};
  const saveRecord=(record:Parameters<typeof store.save>[0])=>{try{store.save(record);return true;}catch(error){warn(record.id,'save-'+record.status,`warning: the record of spend ${record.id} was not saved (${(error as Error).message}); a restart before it settles loses it.`);return false;}};
  const removeRecord=(id:string)=>{try{store.remove(id);return true;}catch(error){warn(id,'remove',`warning: the record of spend ${id} could not be removed (${(error as Error).message}).`);return false;}};
@@ -234,22 +235,28 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  const settle=(id:string,patch:Partial<RollupSpendStatus>)=>{
   const t=tracked.get(id);if(!t)return;const n={...t,...patch};
   // A drop a restart could revive from the stale pending record is served only once that record is gone.
-  if(!saveRecord({id,status:n.status==='signing'?'pending':n.status,nullifier:n.nullifier,...(n.statement?{statement:n.statement}:{}),...(n.from!==undefined?{from:n.from}:{}),at:n.at,...(n.batch!==undefined?{batch:n.batch}:{}),...(n.txid?{txid:n.txid}:{}),...(n.reason?{reason:n.reason}:{})})&&n.status==='dropped'&&!removeRecord(id)){warn(id,'pending',`warning: spend ${id} stays pending: neither its drop nor the removal of its record was written, so a restart could re-admit it.`);return;}
-  Object.assign(t,patch);
+  if(!saveRecord({id,status:n.status==='signing'?'pending':n.status,nullifier:n.nullifier,...(n.statement?{statement:n.statement}:{}),...(n.from!==undefined?{from:n.from}:{}),at:n.at,changed:Date.now(),...(n.batch!==undefined?{batch:n.batch}:{}),...(n.txid?{txid:n.txid}:{}),...(n.reason?{reason:n.reason}:{})})&&n.status==='dropped'&&!removeRecord(id)){warn(id,'pending',`warning: spend ${id} stays pending: neither its drop nor the removal of its record was written, so a restart could re-admit it.`);return;}
+  Object.assign(t,patch);entered.set(id,performance.now());
  };
- /** The accepted batch whose record carries this very slot, newest first down to the batch count the spend was admitted at, since no batch below that can hold it. A walk the cap cuts short proves nothing either way. */
- const carriedBy=(statement:string,from:number):{batch:number;txid?:string}|'unproven'|undefined=>{
-  for(let n=live!.operator.status().archive.batches-1,read=0;n>=from;n--,read++){
-   if(read>=CARRIED_SCAN)return 'unproven';
+ /** The accepted batch whose record carries this very slot, newest first down to the batch count the spend was admitted at, since no batch below that can hold it. */
+ const carriedBy=(statement:string,from:number):{batch:number;txid?:string}|undefined=>{
+  for(let n=live!.operator.status().archive.batches-1;n>=from;n--){
    const record=readJson<RollupEpochRecord>(join(o.directory,'operator','batches',`${n}.json`));
    if(record.slots.some(s=>s.publics[0]===statement))return {batch:n,...(record.txid?{txid:record.txid}:{})};
   }
   return undefined;
  };
- /** A pending spend whose note is spent: included on the batch that carried its own slot; dropped where no batch did, as another spend of that note is then what landed; and, where its slot cannot be proven either way, the bare included of old. */
- const settleLanded=(id:string,t:{statement?:string;from?:number})=>{
-  const carried=t.statement&&t.from!==undefined?carriedBy(t.statement,t.from):'unproven';
-  settle(id,carried==='unproven'?{status:'included'}:carried?{status:'included',...carried}:{status:'dropped',reason:'Another spend of this note landed first, so this one can never land.'});
+ /** Settles a pending spend that no queue holds, and tells whether it did. Its own slot in an accepted batch, of whichever epoch, makes it included. Until then it waits while a batch already `sent` may land it, or while a file that would tell cannot be read. After that a spent note went to another spend, or, for a record of old that names no slot, reads as the bare included; and a note still unspent drops it for `reason`, or leaves it alone where none is given. */
+ const conclude=(id:string,t:{nullifier:string;statement?:string;from?:number},sent:()=>Set<string>|undefined,reason?:string):boolean=>{
+  const {statement,from}=t,named=statement!==undefined&&from!==undefined,spent=landed(live!.operator.state,BigInt(t.nullifier));
+  let carried:ReturnType<typeof carriedBy>;
+  try{
+   carried=named?carriedBy(statement,from):undefined;
+   // The state holds a landing before the journal does, so a spent note says nothing while a sent batch is open.
+   if(!carried){const may=sent();if(!may||may.has(statement??'')||!spent&&!reason)return false;}
+  }catch{return false;}
+  settle(id,carried?{status:'included',...carried}:spent&&!named?{status:'included'}:{status:'dropped',reason:spent?'Another spend of this note landed first, so this one can never land.':reason!});
+  return true;
  };
  /** A deposit coin as the indexer knows it: value, script and asset holdings come from there, never from the client. */
  const resolveCoin=async(c:CoinRef):Promise<RollupCoin&{assetAmount?:bigint;assetId?:string}>=>{
@@ -260,24 +267,27 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   if(assets.length>1)throw new Error('A deposit coin may hold at most one asset.');
   return {txid:c.txid,vout:c.vout,value:Number(output.amount),sourceTx:raw.toBytes(true,true),tapTree:tree.encode(),leaf:tree.findLeaf(c.leaf),...(assets[0]?{assetAmount:BigInt(assets[0].amount),assetId:assets[0].assetId}:{})};
  };
- /** Re-admits spends that were waiting when the service stopped, oldest first so groups keep the order their id commits to. */
+ /** Re-admits spends that were waiting when the service stopped, oldest first so groups keep the order their id commits to. One that waited over an hour is not queued again, as its wallet may have paid another way by now: it waits for the batch already sent that carries it, or is dropped. */
  async function restore(operator:RollupEpochOperator){
+  const undecided=operator.undecided();
   for(const record of store.load()){
    // A pool closed while it restores leaves the rest to the next opening, which owns the directory now.
    if(stopped)return;
-   if(Date.now()-record.at>3600_000){removeRecord(record.id);continue;}
+   const old=Date.now()-(record.changed??record.at)>3600_000;
+   if(old&&record.status!=='pending'){removeRecord(record.id);continue;}
    try{
    BigInt(record.nullifier);
    const statement=record.statement??record.spend?.publics[0];
    const entry={status:record.status,nullifier:record.nullifier,...(statement?{statement}:{}),...(record.from!==undefined?{from:record.from}:{}),at:record.at,...(record.batch!==undefined?{batch:record.batch}:{}),...(record.txid?{txid:record.txid}:{}),...(record.reason?{reason:record.reason}:{})};
    tracked.set(record.id,entry);entered.set(record.id,performance.now());
    // A landing whose correction to included could not be written is read back from the batches, as included() does.
-   if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){const carried=carriedBy(entry.statement,entry.from);if(carried&&carried!=='unproven'){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
+   if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){let carried:ReturnType<typeof carriedBy>;try{carried=carriedBy(entry.statement,entry.from);}catch{continue;}if(carried){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
    if(record.status!=='pending'||!record.spend)continue;
-   if(landed(operator.state,BigInt(record.nullifier))){settleLanded(record.id,entry);continue;}
+   if(old){conclude(record.id,entry,()=>undecided,'It waited over an hour and then the pool restarted; build it again.');continue;}
+   if(conclude(record.id,entry,()=>undecided))continue;
    try{const {spend}=record,coin=spend.coin?await resolveCoin(spend.coin):undefined;await operator.submit({...decodeEpochSpend(spend as EncodedEpochSpend),...(coin?{coin}:{})});}
-   catch(error){if(!stopped)settle(record.id,{status:'dropped',reason:'It could not be re-admitted after the pool restarted: '+(error as Error).message});}
-   }catch(error){tracked.delete(record.id);entered.delete(record.id);warn(record.id,'restore',`warning: the record of spend ${record.id} could not be restored (${(error as Error).message}); it is skipped and left on disk.`);}
+   catch(error){if(!stopped)conclude(record.id,entry,()=>undecided,'It could not be re-admitted after the pool restarted: '+(error as Error).message);}
+   }catch(error){tracked.delete(record.id);entered.delete(record.id);if(old)removeRecord(record.id);else warn(record.id,'restore',`warning: the record of spend ${record.id} could not be restored (${(error as Error).message}); it is skipped and left on disk.`);}
   }
  }
 
@@ -336,7 +346,13 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  const connect=async(network:StockNetworkInfo)=>{
   const fundingAddress=await withArkWallet(()=>p.wallet?.()??openCustomerArkWallet(identity,network),async ark=>ark.address),info=await (p.info?.()??new RestArkProvider(network.arkUrl).getInfo());
   const checkpoint=validateStockCheckpoint(info.checkpointTapscript,info.forfeitPubkey),indexer=p.indexer??new RestIndexerProvider(network.indexerUrl??network.arkUrl);
-  const prover=(name:string)=>(p.prover??(artifacts=>createRollupProver(artifacts,o.rapidsnark)))({wasm:join(keys,`${name}.wasm`),zkey:join(keys,`${name}.zkey`)});
+  const prover=(name:string)=>{
+   const artifacts={wasm:join(keys,`${name}.wasm`),zkey:join(keys,`${name}.zkey`)};
+   if(p.prover)return p.prover(artifacts);
+   const witness=o.rapidsnark&&WARM_CIRCUITS.includes(name)?createWitnessProgram(artifacts.wasm):undefined;
+   if(witness)programs.push(witness);
+   return createRollupProver(artifacts,o.rapidsnark,undefined,witness,ending.signal);
+  };
   return {fundingAddress,checkpoint,indexer,prover,transport:p.transport??createRollupTransport(network),verify:p.verify};
  };
  const onDrop=(ids:string[],reason:string)=>{for(const id of ids)if(tracked.get(id)?.status==='pending')settle(id,{status:'dropped',reason});};
@@ -349,34 +365,56 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  async function openEpoch(network:StockNetworkInfo,saved:Genesis,epochLen:number){
   const leaves=await epochSpec(saved.token),pool=rollupEpochPoolTree(hex.decode(network.serverKey),hex.decode(network.emulatorKey),leaves,network.exitDelay);
   const {fundingAddress,checkpoint,indexer,prover,transport,verify}=await connect(network),spendKey=readJson(join(keys,'epoch-spend.vkey.json'));
+  const batchProvers={spend:prover('epoch-batch-spend'),join:prover('epoch-batch-join'),recover:prover('epoch-batch-recover')};
+  const clientProvers={spend:prover('epoch-spend'),join:prover('epoch-join')};
+  const padRecipient={spend:padRecipientOf(),join:padRecipientOf()};
+  /** One zero-value spend or join against the root the operator names, sealed to this opening's own recipient for that kind. */
+  const makePad=async(kind:'spend'|'join',anchor:{rPrev:bigint;rCur:{epoch:number;root:bigint}})=>{
+   const built=await epochPaddingTransfer(hash,{rPrev:anchor.rPrev,rCur:anchor.rCur,self:padRecipient[kind],width:kind==='join'?2:1});
+   return {slot:built.slot,publics:built.witness.publicSignals as unknown as RollupSpend['publics'],ciphertext:built.ciphertext,
+    prove:()=>clientProvers[kind].prove(built.witness.input,built.witness.publicSignals)};
+  };
   const operator=await openRollupEpochOperator({directory:join(o.directory,'operator'),epochLen,
    pin:rollupEpochPin({leaves,manifest:readFileSync(join(keys,'manifest.json')),checkpoint:checkpoint.script,genesisTxid:saved.txid,serverKey:network.serverKey,emulatorKey:network.emulatorKey}),
    genesis:saved.archive,leaves,token:saved.token,serverKey:hex.decode(network.serverKey),emulatorKey:hex.decode(network.emulatorKey),exitDelay:network.exitDelay,checkpoint,
    // A recover slot carries the spend client proof, as the recover leaf does.
    clientKey:{spend:spendKey,join:readJson(join(keys,'epoch-join.vkey.json')),recover:spendKey},hash,
-   prover:{spend:prover('epoch-batch-spend'),join:prover('epoch-batch-join'),recover:prover('epoch-batch-recover')},transport,signDeposits,depositFloorMs:DEPOSIT_FLOOR_MS,dustSats:network.dust,batchWaitMs:BATCH_WAIT_MS,joinWaitMs:BATCH_WAIT_MS,
-   onDrop,verify,...(fee?{depositFee:fee.operator}:{})});
+   prover:batchProvers,transport,signDeposits,depositFloorMs:DEPOSIT_FLOOR_MS,dustSats:network.dust,batchWaitMs:BATCH_WAIT_MS,joinWaitMs:BATCH_WAIT_MS,
+   onDrop,verify,makePad,...(p.order?{order:p.order}:{}),...(fee?{depositFee:fee.operator}:{})});
   const address=new ArkAddress(hex.decode(network.serverKey),pool.tree.pkScript.subarray(2),'tark').encode();
   live={operator,network,genesis:saved,address,pool,leaves,indexer};
   await restore(operator);if(stopped)return;instance=randomBytes(8).toString('hex');
   status={...status,phase:'ready',message:'The rollup pool is open.',fundingAddress};
-  run({spend:prover('epoch-spend'),join:prover('epoch-join')});
+  void warmCircuits(operator,clientProvers.spend,batchProvers.spend);
+  run();
  }
 
- function run(clientProvers:Record<'spend'|'join',ReturnType<typeof createRollupProver>>){
+ const padRecipientOf=()=>rollupRecipientOf(hash,randomField(),randomField(),x25519.utils.randomSecretKey());
+ /** One pad witness and one batch witness while the pool is still quiet, so the first payment after a restart is not the slow one. */
+ async function warmCircuits(operator:RollupEpochOperator,client:RollupProver,batch:RollupProver){
+  if(!client.warm&&!batch.warm)return;
+  try{
+   const state=operator.state.clone(),self=padRecipientOf();
+   const pads=[];
+   for(let i=0;i<BATCH_SLOTS;i++)pads.push(await epochPaddingTransfer(hash,{rPrev:state.nextAnchorRoot(),rCur:{epoch:state.epoch,root:state.latestRoot()},self,width:1}));
+   await client.warm?.(pads[0]!.witness.input);
+   await batch.warm?.(epochBatchInput(state.apply('spend',pads.map(p=>p.slot)).witness));
+  }catch(error){if(!stopped)log('warm-up: '+(error as Error).message);}
+ }
+
+ function run(){
   const {operator}=live!;let paused=false,ticking:Promise<unknown>|undefined,lastError='',lock:Promise<unknown>=Promise.resolve();
   /** Renewal, listing and /external move the head or reserves, so batches pause and they run one at a time; only a follow goes while a batch is unresolved, since following the winner is what drops it. */
   const exclusive=<T>(work:()=>Promise<T>,following=false)=>{const turn=lock.then(async()=>{paused=true;try{await ticking?.catch(()=>{});if(!following&&operator.status().pending)throw new Error('a submitted batch is unresolved; this waits.');return await work();}finally{paused=false;}});lock=turn.catch(()=>{});return turn;};
   follow=work=>exclusive(work,true);
   const note=(message:string)=>{if(message!==lastError)log(message);lastError=message;};
   const sweep=()=>{
-   const waiting=new Set(operator.pendingIds());
+   const waiting=new Set(operator.pendingIds());let sent:{set?:Set<string>}|undefined;
+   // Read from disk, so once a sweep at most, and only when a spend waits outside the queue.
+   const undecided=()=>(sent??={set:operator.undecided()}).set;
    for(const [id,t] of tracked){
-    if(t.status==='pending'&&!waiting.has(id)&&!sessions.has(id)){
-     if(landed(operator.state,BigInt(t.nullifier)))settleLanded(id,t);
-     else settle(id,{status:'dropped',reason:'The operator dropped this spend before it reached a batch; build it again.'});
-    }
-    const since=entered.get(id);if(since!==undefined&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
+    if(t.status==='pending'&&!waiting.has(id)&&!sessions.has(id)&&!conclude(id,t,undecided,'The operator dropped this spend before it reached a batch; build it again.'))continue;
+    const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
@@ -387,7 +425,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    try{
     if(!paused){
      try{ticking=operator.tick();const r=await ticking as Awaited<ReturnType<RollupEpochOperator['tick']>>;if(r&&'txid' in r){log(`batch ${r.batch} ${r.txid}`+(r.timings?` (waited ${r.timings.waitedMs} ms, proved in ${r.timings.proveMs} ms, published in ${r.timings.publishMs} ms)`:''));if(r.timings)lastBatch={batch:r.batch,at:Date.now(),...r.timings,rotated:rotatesAt(r.batch,operator.state.epochLen)};included(r.batch,r.txid);blocked=undefined;}else if(r){note(r.blocked);blocked={message:r.blocked,since:blocked?.since??Date.now()};}else blocked=undefined;}
-     catch(error){note((error as Error).message);blocked={message:(error as Error).message,since:blocked?.since??Date.now()};}
+     catch(error){if(stopped)return;note((error as Error).message);blocked={message:(error as Error).message,since:blocked?.since??Date.now()};}
      finally{ticking=undefined;}
      sweep();
     }
@@ -396,20 +434,6 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   };
   // An admitted spend can make a batch due at once; the next scheduled tick would only add up to a second.
   kick=()=>{if(running)again=true;else schedule(0);};
-  /** Keeps a batch's worth of zero spends (one dummy input) or zero joins (two) proved and ready. */
-  const pad=async(kind:'spend'|'join')=>{
-   const recipient=rollupRecipientOf(hash,randomField(),randomField(),x25519.utils.randomSecretKey());
-   while(!stopped){
-    if(operator.padding(kind)>=PADDING_TARGET){await sleep(2000);continue;}
-    try{
-     const {state}=operator;
-     // The root the next batch opens against, not prevNoteRoot: a pad proved just before a rotation then survives it.
-     const built=await epochPaddingTransfer(hash,{rPrev:state.nextAnchorRoot(),rCur:{epoch:state.epoch,root:state.latestRoot()},self:recipient,width:kind==='join'?2:1});
-     const proof=await clientProvers[kind].prove(built.witness.input,built.witness.publicSignals);
-     operator.addPadding([{id:'pad-'+randomBytes(8).toString('hex'),slot:built.slot,publics:built.witness.publicSignals as unknown as RollupSpend['publics'],proof,ciphertext:built.ciphertext,receivedAt:Infinity}]);
-    }catch(error){note(`${kind} padding: `+(error as Error).message);await sleep(10_000);}
-   }
-  };
   const renewalPath=join(o.directory,'renewal.json');
   const settleRenewal=async()=>{
    if(!existsSync(renewalPath))return;
@@ -464,7 +488,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    }catch(error){note('listing: '+(error as Error).message);}
    later(list,LIST_CHECK_MS);
   };
-  const start=()=>{void tick();void pad('spend');void pad('join');void renew();void list();};
+  const start=()=>{void tick();void renew();void list();};
   // A batch started before the leftover intent clears would only be refused, and its deposits dropped.
   if(existsSync(renewalPath))void exclusive(settleRenewal).catch(error=>note('renewal: '+(error as Error).message)).finally(start);else start();
  }
@@ -590,7 +614,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    if(!same(signed.arkTx,s.arkTx)||!same(signed.checkpoint,s.checkpoints[s.vin]!))throw new Error('The signed transactions are not this batch.');
    s.signed=signed;
   },
-  close:()=>{stopped=true;instance=undefined;for(const t of timers)clearTimeout(t);setup?.kill();live?.operator.close();},
+  // The proving children go before the operator, whose close may throw while a batch is published, so none is left behind.
+  close:()=>{stopped=true;instance=undefined;for(const t of timers)clearTimeout(t);setup?.kill();ending.abort();for(const program of programs)program.close();live?.operator.close();},
  };
 }
 export type RollupService=Awaited<ReturnType<typeof openRollupService>>;

@@ -15,16 +15,17 @@ import {ARCHIVE_DEPTH,BATCH_SLOTS,ROLLUP_DOMAIN,ROLLUP_FIELD,RollupRejection,typ
 import type {DepositFeeSchedule} from '../packages/protocol/src/rollup/deposit-fee.ts';
 import {anchorOf,EpochState,type EpochSlot} from '../packages/protocol/src/rollup/epoch.ts';
 import {chainOnly,EpochAccount} from '../packages/protocol/src/rollup/epoch-account.ts';
-import {EPOCH_DERIVED_FIELDS,epochBatchInput,epochTransfer} from '../packages/protocol/src/rollup/epoch-circuit.ts';
+import {EPOCH_DERIVED_FIELDS,epochBatchInput,epochPaddingTransfer,epochTransfer} from '../packages/protocol/src/rollup/epoch-circuit.ts';
 import type {RollupEpochRecord,RollupEpochRecordSlot} from '../packages/protocol/src/rollup/epoch-record.ts';
 import {assetFieldOfId,destinationFieldOf,groupIdOf,noteOf,statementOf} from '../packages/protocol/src/rollup/notes.ts';
 import {ctDigestOf,openRollupNotes,ROLLUP_RECORD_BYTES,rollupRecipientOf,sealRollupNotes,type RollupNote,type RollupRecipient} from '../packages/protocol/src/rollup/wallet.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupPublicItems,rollupWitness,ROLLUP_STATE_PACKET,type RollupCoin,type SnarkProof} from '../src/rollup/covenant.ts';
-import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS,ROLLUP_QUICK_REFUSAL_MS,ROLLUP_RESEND_GRACE_MS,slotOf,type RollupEpochSpend,type RollupTransport} from '../src/rollup/epoch-operator.ts';
+import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS,ROLLUP_PAD_LIMIT_MS,ROLLUP_PAD_TRIES,ROLLUP_QUICK_REFUSAL_MS,ROLLUP_RESEND_GRACE_MS,slotOf,type RollupEpochSpend,type RollupTransport} from '../src/rollup/epoch-operator.ts';
 import {headCommitment} from '../src/rollup/epoch-snapshot.ts';
 import {readEpochBatchTx} from '../src/rollup/external.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
 import {rollupSpecOf} from '../src/rollup/service.ts';
+import {EngineStore} from '../src/storage.ts';
 import type {StockNativeReceipt,StockWireRequest} from '../src/stock/transport.ts';
 import {epochHarness,rejection} from './fixtures/epoch.ts';
 import {executeVmBinary,offlineNativeFixture} from './fixtures/native.ts';
@@ -93,11 +94,23 @@ async function world(epochLen:number){
   return {arkTx:base64.encode(signed.toPSBT()),checkpoints};
  };
  const stub={prove:async()=>proof};
- const options={directory:dir,epochLen,hash,leaves,token,serverKey:server,emulatorKey:emulator,exitDelay,checkpoint,transport,signDeposits,batchWaitMs:0,joinWaitMs:0,
+ /** Builds real padding slots against the root the operator names; `prove` can be made slow or made to fail a number of times. */
+ const padMaker=(behave:{afterMs?:number;failures?:number}={})=>{
+  const made:{kind:string;rCur:{epoch:number;root:bigint}}[]=[];
+  let left=behave.failures??0;
+  return {made,heal:()=>{left=0;},make:async(kind:'spend'|'join',anchor:{rPrev:bigint;rCur:{epoch:number;root:bigint}})=>{
+   const built=await epochPaddingTransfer(hash,{rPrev:anchor.rPrev,rCur:anchor.rCur,self:payer,width:kind==='join'?2:1});
+   made.push({kind,rCur:anchor.rCur});
+   return {slot:built.slot,publics:built.witness.publicSignals as unknown as Spend['publics'],ciphertext:built.ciphertext,
+    prove:async()=>{if(behave.afterMs)await new Promise(r=>setTimeout(r,behave.afterMs));if(left-->0)throw new Error('pad prover down');return proof;}};
+  }};
+ };
+ // Record comparisons read slots by place, so the tests that pin them keep queue order; the drawn order has its own tests.
+ const options={directory:dir,epochLen,hash,leaves,token,serverKey:server,emulatorKey:emulator,exitDelay,checkpoint,transport,signDeposits,batchWaitMs:0,joinWaitMs:0,order:<T>(units:T[][])=>units,
   pin:{version:1 as const,network:'local-stock' as const,descriptorProfileId:sha('rollup-epoch-test'),programsHash:sha(leaves.batchRecover),artifactsHash:sha('stub'),checkpointHash:sha(checkpoint.script),genesisTxid:parent.id,serverKey:hex.encode(server),emulatorKey:hex.encode(emulator)},
   genesis:{version:1 as const,head:{txid:parent.id,vout:0,value:100_330,sourceTxHex:hex.encode(parent.toBytes())},reserves:{},batches:0},
   clientKey:{spend:{},join:{},recover:{}},prover:{spend:stub,join:stub,recover:stub},verify:async()=>true};
- return {dir,landed,coin,coinOf,cash,program:userTree.pkScript.subarray(2),feeTo,feeView,fee,shield,transport,signDeposits,open:async(t:TestContext,overrides:Partial<Parameters<typeof openRollupEpochOperator>[0]>={})=>{const op=await openRollupEpochOperator({...options,...overrides});t.after(()=>op.close());return op;}};
+ return {dir,landed,coin,coinOf,cash,program:userTree.pkScript.subarray(2),feeTo,feeView,fee,shield,transport,signDeposits,padMaker,open:async(t:TestContext,overrides:Partial<Parameters<typeof openRollupEpochOperator>[0]>={})=>{const op=await openRollupEpochOperator({...options,...overrides});t.after(()=>op.close());return op;}};
 }
 type World=Awaited<ReturnType<typeof world>>;
 type Operator=Awaited<ReturnType<typeof openRollupEpochOperator>>;
@@ -360,6 +373,243 @@ test('the padding queue is empty immediately after the rotating batch is accepte
  assert.deepEqual(seen,[[false,6],[true,0]],'the queue was already empty while the epoch\'s last batch was being proved');
  assert.deepEqual([op.padding('spend'),op.padding('join'),drops.flatMap(([ids])=>ids).length],[0,0,6]);
  for(const [,reason] of drops)assert.match(reason,/rotation/);
+});
+
+test('a batch with one payment builds the nine padding slots it needs, all naming the payment\'s root',async t=>{
+ const w=await world(64),maker=w.padMaker(),op=await w.open(t,{makePad:maker.make});
+ const mine=fastSpend(op.state),root=op.state.latestRoot();
+ await op.submit(mine);
+ assert.ok('txid' in (await op.tick())!);
+ const record=recordAt(w,0);
+ assert.deepEqual([record.slots.length,maker.made.length],[BATCH_SLOTS,BATCH_SLOTS-1]);
+ assert.deepEqual([...new Set(record.slots.map(s=>s.rCur!.root))],[String(root)],'one root across the whole batch');
+ assert.deepEqual([...new Set(maker.made.map(m=>m.kind))],['spend']);
+ assert.equal(op.padding(),0,'nothing is kept in stock');
+});
+
+test('the places of a batch are drawn',async t=>{
+ const w=await world(64),op=await w.open(t,{makePad:w.padMaker().make,order:undefined});
+ const places=new Set<number>();
+ for(let n=0;n<30;n++){
+  const mine=fastSpend(op.state);
+  await op.submit(mine);
+  assert.ok('txid' in (await op.tick())!,`batch ${n}`);
+  places.add(recordAt(w,n).slots.findIndex(s=>s.nullifiers[0]===String(mine.slot.nullifiers[0])));
+ }
+ assert.ok(!places.has(-1),'every batch carried its payment');
+ assert.ok(places.size>1,`the payment sat in ${places.size} different place(s) over 30 batches`);
+});
+
+test('padding slots draw the age of the root they name',async t=>{
+ const w=await world(64),op=await w.open(t,{makePad:w.padMaker().make});
+ const first={epoch:0,root:op.state.latestRoot()};
+ let older=0;
+ for(let n=0;n<6;n++){
+  const newest=String(op.state.latestRoot());
+  // Every payment opens on the pool's first root, so from batch 1 on the ages the padding draws from are not all 0.
+  await op.submit(spendOf(deposit(op.state,0n,{},first)));
+  assert.ok('txid' in (await op.tick())!,`batch ${n}`);
+  older+=recordAt(w,n).slots.filter(s=>s.ciphertext&&s.rCur!.root!==newest).length;
+ }
+ // With 45 draws from pools that hold the payments' age from batch 1 on, none landing on an older root has a chance below 10^-6.
+ assert.ok(older>0,`${older} padding slots named a root older than the newest`);
+});
+
+test('a padding slot never names a root the batch could no longer open against',async t=>{
+ const w=await world(2),op=await w.open(t,{makePad:w.padMaker().make});
+ const seen=[{epoch:op.state.epoch,root:op.state.latestRoot()}];
+ for(let n=0;n<8;n++){
+  const opens=op.state.epoch+(op.state.rotatesNext()?1:0),oldest=seen.findLast(r=>r.epoch>=opens-1)!;
+  // Epoch 2 of this pool is batches 4 and 5, so by then the ages these payments leave behind point at roots no batch may name.
+  await op.submit(spendOf(deposit(op.state,0n,{},oldest)));
+  assert.ok('txid' in (await op.tick())!,`batch ${n}: the batch lands, so apply accepted every root its padding named`);
+  for(const slot of recordAt(w,n).slots)assert.ok(seen.some(r=>r.epoch===slot.rCur!.epoch&&String(r.root)===slot.rCur!.root)&&slot.rCur!.epoch>=opens-1,
+   `batch ${n}: every slot names a root of a live epoch this pool accepted`);
+  seen.unshift({epoch:op.state.epoch,root:op.state.latestRoot()});
+ }
+});
+
+test('the first batch after a reopening still pads the root its payment names',async t=>{
+ const w=await world(64),op=await w.open(t,{makePad:w.padMaker().make});
+ const first={epoch:0,root:op.state.latestRoot()};
+ await op.submit(fastSpend(op.state));
+ assert.ok('txid' in (await op.tick())!,'batch 0 moves the root');
+ op.close();
+ const again=await w.open(t,{makePad:w.padMaker().make});
+ await again.submit(spendOf(deposit(again.state,0n,{},first)));
+ assert.ok('txid' in (await again.tick())!,'batch 1 lands');
+ const named=recordAt(w,1).slots.filter(s=>s.rCur!.root===String(first.root));
+ assert.ok(named.length>1,`${named.length} slot(s) name the root the payment names`);
+ again.close();
+});
+
+test('a batch the journal stores only at the second try is one landing, so padding goes on naming the newest root',async t=>{
+ const w=await world(64),op=await w.open(t,{makePad:w.padMaker().make}),{save}=EngineStore.prototype;let saves=0;
+ // A batch is stored as sent, as accepted and as landed; the third write fails once.
+ t.mock.method(EngineStore.prototype,'save',function(this:EngineStore,value:unknown){if(++saves===3)throw new Error('disk full');save.call(this,value);});
+ await op.submit(fastSpend(op.state));
+ assert.match(await blocked(op),/disk full/);
+ assert.equal(await landsAs(op),0);
+ for(let n=0;n<BATCH_SLOTS;n++)await op.submit(fastSpend(op.state));
+ assert.equal(await landsAs(op),1);
+ const newest=String(op.state.latestRoot());
+ await op.submit(fastSpend(op.state));
+ assert.equal(await landsAs(op),2);
+ assert.deepEqual([...new Set(recordAt(w,2).slots.map(s=>s.rCur!.root))],[newest],'no payment has named an older one');
+});
+
+test('a batch keeps no padding across a landing, and builds its own instead',async t=>{
+ const w=await world(64),maker=w.padMaker(),op=await w.open(t,{makePad:maker.make});
+ op.addPadding(padsFor(op.state,'spend',BATCH_SLOTS-1));
+ // A full batch takes no padding, so the slots put aside keep the root they were proved against while it lands.
+ for(const s of Array.from({length:BATCH_SLOTS},()=>fastSpend(op.state)))await op.submit(s);
+ assert.ok('txid' in (await op.tick())!,'the full batch lands');
+ assert.equal(op.padding(),0,'the landing left nothing aside');
+ await op.submit(fastSpend(op.state));
+ assert.ok('txid' in (await op.tick())!,'the lone payment lands');
+ assert.equal(maker.made.length,BATCH_SLOTS-1,'the batch built all nine of its own slots');
+ assert.equal([...new Set(recordAt(w,1).slots.map(s=>s.rCur!.root))].length,1,'every slot of that batch names one root');
+});
+
+test('the pads of an undone batch are proved once and carry its retry',async t=>{
+ const w=await world(64),maker=w.padMaker();
+ let fail=true;
+ // The stand-in pads are proved within one turn of the event loop, so this batch proof fails after the last of them.
+ const stub={prove:async()=>{if(fail){fail=false;await new Promise(r=>setTimeout(r,50));throw new Error('prover down');}return proof;}};
+ const op=await w.open(t,{makePad:maker.make,prover:{spend:stub,join:stub,recover:stub}});
+ await op.submit(fastSpend(op.state));
+ await assert.rejects(op.tick(),/prover down/);
+ assert.equal(op.padding('spend'),BATCH_SLOTS-1,'every proved pad of the undone batch is kept');
+ assert.ok('txid' in (await op.tick())!,'the retry lands');
+ assert.deepEqual([maker.made.length,op.padding()],[BATCH_SLOTS-1,0],'it proved no pad twice and kept none');
+ assert.equal([...new Set(recordAt(w,0).slots.map(s=>s.rCur!.root))].length,1,'every slot of that batch names one root');
+});
+
+test('a kept slot that names a payment\'s root is taken before the others, and a root without one gets a slot built',async t=>{
+ const w=await world(64),maker=w.padMaker(),op=await w.open(t,{makePad:maker.make}),roots:{epoch:number;root:bigint}[]=[];
+ for(let n=0;n<2;n++){
+  roots.push({epoch:0,root:op.state.latestRoot()});
+  await op.submit(fastSpend(op.state));
+  assert.ok('txid' in (await op.tick())!,`batch ${n}`);
+ }
+ const naming=(rCur:{epoch:number;root:bigint})=>spendOf(deposit(op.state,0n,{},rCur)),built=maker.made.length;
+ op.addPadding([...padsFor(op.state,'spend',BATCH_SLOTS-3),{...naming(roots[0]!),receivedAt:Infinity}]);
+ for(const root of roots)await op.submit(naming(root));
+ assert.ok('txid' in (await op.tick())!);
+ const named=recordAt(w,2).slots.map(s=>s.rCur!.root);
+ assert.deepEqual(roots.map(r=>named.filter(n=>n===String(r.root)).length),[2,2]);
+ assert.equal(maker.made.length-built,1,'only the root without a kept slot had one built');
+ const before=maker.made.length;op.addPadding([{...naming(roots[0]!),receivedAt:Infinity}]);
+ for(let n=0;n<BATCH_SLOTS-1;n++)await op.submit(naming(roots[n%2]!));
+ assert.ok('txid' in (await op.tick())!);
+ assert.equal(maker.made.length-before,0,'the kept slot fills the one place left, though the other root has none');
+});
+
+test('kept slots stay kept when a batch cannot be put together',async t=>{
+ const w=await world(64),maker=w.padMaker();let fault='';
+ const op=await w.open(t,{makePad:(...args)=>{if(fault==='pad')throw new Error(fault);return maker.make(...args);},order:units=>{if(fault==='order')throw new Error(fault);return units;}});
+ op.addPadding(padsFor(op.state,'spend',3));await op.submit(fastSpend(op.state));
+ for(fault of ['pad','order']){await assert.rejects(op.tick(),new RegExp(fault));assert.equal(op.padding('spend'),3,fault);}
+ fault='';assert.ok('txid' in (await op.tick())!,'and the next try lands');
+});
+
+test('a padding proof that comes long after the batch proof still lands the batch, and one that fails twice is proved again',async t=>{
+ for(const [label,behave] of [['late',{afterMs:150}],['refused twice',{failures:2}]] as const){
+  const w=await world(64),op=await w.open(t,{makePad:w.padMaker(behave).make});
+  await op.submit(fastSpend(op.state));
+  const tick=await op.tick();
+  assert.ok(tick&&'txid' in tick,`${label}: ${JSON.stringify(tick)}`);
+  assert.equal(recordAt(w,0).slots.length,BATCH_SLOTS,label);
+ }
+});
+
+test('a batch whose own proof failed starts no further padding proof, and its retry proves only what is missing',async t=>{
+ const w=await world(64),maker=w.padMaker();
+ let fail=true,started=0;
+ const stub={prove:async()=>{if(fail){fail=false;throw new Error('prover down');}return proof;}};
+ const makePad=async(...args:Parameters<typeof maker.make>)=>{const pad=await maker.make(...args);return {...pad,prove:async()=>{started++;await new Promise(r=>setTimeout(r,20));return pad.prove();}};};
+ const op=await w.open(t,{makePad,prover:{spend:stub,join:stub,recover:stub}});
+ await op.submit(fastSpend(op.state));
+ await assert.rejects(op.tick(),/prover down/);
+ assert.deepEqual([started,op.padding('spend')],[1,1],'the one that was running ends and is kept');
+ assert.ok('txid' in (await op.tick())!,'the retry lands');
+ assert.equal(started,BATCH_SLOTS-1);
+});
+
+test('padding that takes too long ends the turn of its batch, and what was proved shortens the next one',async t=>{
+ let clock=1_000_000;
+ const w=await world(64),maker=w.padMaker(),step=ROLLUP_PAD_LIMIT_MS/4;
+ const makePad=async(...args:Parameters<typeof maker.make>)=>{const pad=await maker.make(...args);return {...pad,prove:async()=>{clock+=step;return pad.prove();}};};
+ const op=await w.open(t,{makePad,now:()=>clock}),mine=fastSpend(op.state);
+ await op.submit(mine);
+ await assert.rejects(op.tick(),/padding was not proved within 15 minutes/);
+ assert.deepEqual([op.pendingIds(),op.padding('spend'),op.state.batchCount],[[mine.id],4,0],'the payment waits, and four slots are ready');
+ await assert.rejects(op.tick(),/padding was not proved/);
+ assert.equal(op.padding('spend'),8);
+ assert.ok('txid' in (await op.tick())!);
+});
+
+test('a batch that only a later tick finds landed counts its payments\' ages too',async t=>{
+ const w=await world(64),found=new Map<string,StockNativeReceipt>();let lose=false;
+ const transport:RollupTransport={...w.transport,lookup:async request=>found.get(request.arkTx),
+  submit:async(request,first)=>{const receipt=await w.transport.submit(request,first);if(!lose)return receipt;found.set(request.arkTx,receipt);throw new Error('proxy timeout');}};
+ const op=await w.open(t,{transport,makePad:w.padMaker().make}),first={epoch:0,root:op.state.latestRoot()};
+ await op.submit(fastSpend(op.state));
+ assert.ok('txid' in (await op.tick())!,'batch 0 moves the root');
+ lose=true;
+ for(let n=0;n<BATCH_SLOTS-1;n++)await op.submit(spendOf(deposit(op.state,0n,{},first)));
+ assert.match(await blocked(op),/proxy timeout/);
+ lose=false;
+ assert.equal(await landsAs(op),1,'the next tick finds it landed');
+ const newest=String(op.state.latestRoot());
+ await op.submit(fastSpend(op.state));
+ assert.equal(await landsAs(op),2);
+ // Nine of the eleven ages to draw from are those of batch 1: eight draws that all miss them have a chance near 10^-6.
+ assert.ok(recordAt(w,2).slots.some(s=>s.rCur!.root!==newest));
+});
+
+test('a padding proof that keeps failing undoes the batch, leaves its payments queued in order, and the next batch lands',async t=>{
+ const w=await world(64),drops:string[][]=[],maker=w.padMaker({failures:ROLLUP_PAD_TRIES});
+ const op=await w.open(t,{makePad:maker.make,onDrop:ids=>drops.push(ids),order:units=>[...units].reverse()});
+ const first=fastSpend(op.state),second=fastSpend(op.state),commitment=op.state.commitment();
+ await op.submit(first);await op.submit(second);
+ await assert.rejects(op.tick(),/pad prover down/);
+ assert.deepEqual([op.pendingIds(),op.state.commitment(),op.state.batchCount,drops],[[first.id,second.id],commitment,0,[]],'the state is where it was and the queue keeps its order');
+ maker.heal();
+ assert.ok('txid' in (await op.tick())!);
+ assert.deepEqual(recordAt(w,0).slots.filter(s=>[first,second].some(c=>String(c.slot.nullifiers[0])===s.nullifiers[0])).length,2);
+});
+
+test('a kind whose batch fails does not lead the next tick, so the other kinds still land',async t=>{
+ const w=await world(64),maker=w.padMaker();
+ const makePad=async(kind:'spend'|'join',anchor:{rPrev:bigint;rCur:{epoch:number;root:bigint}})=>{
+  const pad=await maker.make(kind,anchor);
+  return kind==='join'?{...pad,prove:async():Promise<SnarkProof>=>{throw new Error('pad prover down');}}:pad;
+ };
+ const op=await w.open(t,{makePad});
+ await op.submit(fastSpend(op.state));
+ assert.ok('txid' in (await op.tick())!,'the first payment lands, so the join kind leads next');
+ await op.submit(joinSpend(op.state));
+ await assert.rejects(op.tick(),/pad prover down/);
+ const later=fastSpend(op.state);
+ await op.submit(later);
+ const tick=await op.tick();
+ assert.ok(tick&&'txid' in tick,`the payment behind the failing join lands: ${JSON.stringify(tick)}`);
+ assert.ok(recordAt(w,1).slots.some(s=>s.nullifiers[0]===String(later.slot.nullifiers[0])));
+});
+
+test('a deposit still signs the input it was given after the places are drawn',async t=>{
+ // A reversed order, so no deposit can keep the place the queue gave it and pass by luck.
+ const w=await world(64),op=await w.open(t,{makePad:w.padMaker().make,order:units=>[...units].reverse()});
+ for(const count of [1,2,3]){
+  const n=op.status().archive.batches,sats=(i:number)=>BigInt(1000+n*10+i);
+  const deposits=Array.from({length:count},(_,i)=>spendOf(deposit(op.state,sats(i)),{coin:w.cash(sats(i))}));
+  for(const d of deposits)await op.submit(d);
+  const tick=await op.tick();
+  assert.ok(tick&&'txid' in tick,`${count} deposit(s): ${JSON.stringify(tick)}`);
+  const carried=new Set(recordAt(w,n).slots.map(s=>s.nullifiers[0]));
+  assert.deepEqual(deposits.map(d=>carried.has(String(d.slot.nullifiers[0]))),Array(count).fill(true),`${count} deposit(s) signed and landed`);
+ }
 });
 
 test('an epoch-ending batch whose proof fails is undone with the pads it took, and lands on the next tick',async t=>{
@@ -804,7 +1054,7 @@ test('a follow of another transaction leaves a kept plan alone, and the tick dro
  const {w,op}=await abandonedLate(t),a=await w.open(t,{directory:mkdtempSync(join(tmpdir(),'rollup-epoch-other-'))});
  await land(a,'spend',[fastSpend(a.state)]);
  assert.deepEqual(await op.follow({...landedTx(w,1),at:1}),{batch:0,txid:landedTx(w,1).tx.id});
- assert.deepEqual([chainOnly(recordAt(w,0)),kept(w)],[true,1]);
+ assert.deepEqual([chainOnly(recordAt(w,0)),kept(w),op.undecided()?.size],[true,1,0],'its head is spent, so it can no longer land');
  assert.deepEqual([await op.tick(),kept(w)],[undefined,0]);
 });
 
@@ -868,6 +1118,19 @@ test('a kept plan that failed to read once is read again, so a later follow stil
  assert.deepEqual([body(recordAt(w,0)),warn.mock.calls.length],[body(expected),1]);
 });
 
+test('while a kept plan cannot be read, what may still land is unknown, until the head it could spend is gone',async t=>{
+ const {w,op,mine}=await abandonedLate(t),path=join(w.dir,'abandoned',`${landedTx(w,0).tx.id}.json`),text=readFileSync(path,'utf8'),plan=JSON.parse(text);
+ t.mock.method(console,'warn',()=>{});
+ for(const broken of ['{"version":1,"req',JSON.stringify({...plan,record:{}}),JSON.stringify({...plan,record:{slots:[null]}}),JSON.stringify({...plan,record:{...plan.record,slots:[]}}),JSON.stringify({...plan,record:{...plan.record,slots:plan.record.slots.slice(1)}})]){
+  writeFileSync(path,broken);assert.equal(op.undecided(),undefined,broken.slice(0,20));
+ }
+ writeFileSync(path,text);assert.ok(op.undecided()!.has(String(mine.publics[0])),'readable again');
+ writeFileSync(path,'');
+ const other=await w.open(t,{directory:mkdtempSync(join(tmpdir(),'rollup-epoch-other-'))});
+ await land(other,'spend',[fastSpend(other.state)]);await op.follow({...landedTx(w,1),at:1});
+ assert.deepEqual([op.undecided(),kept(w)],[new Set(),1],'the file stays for a person to read, and no longer matters');
+});
+
 test('a batch the network keeps refusing is abandoned: its deposit is dropped, the rest is rebuilt and lands, and the kept plan goes once the head moves',async t=>{
  let clock=1_000_000,submits=0,flaky=1;
  const w=await world(64),drops:[string[],string][]=[];
@@ -922,12 +1185,13 @@ test('an abandoned batch that lands late is adopted after a restart, head and re
  let op=await w.open(t,{transport,now:()=>clock});
  const mine=await queue(op);
  assert.match(await blocked(op),/proxy timeout/);
+ const may=()=>op.undecided()?.has(String(mine.publics[0]));assert.ok(may(),'its plan has no outcome yet');
  for(const reason of [/already knows/,/abandoned/]){clock+=ROLLUP_RESEND_GRACE_MS;assert.match(await blocked(op),reason);}
  op.close();op=await w.open(t,{transport,now:()=>clock});
- assert.deepEqual([await op.tick(),kept(w)],[undefined,1],'a kept plan the network does not show stays kept');
+ assert.deepEqual([await op.tick(),kept(w),may()],[undefined,1,true],'a kept plan the network does not show stays kept, and may still land');
  net.indexed=true;
  assert.deepEqual(await op.tick(),{txid:net.landed!.receipt.txid,batch:0});
- assert.deepEqual([kept(w),stateAt(op)],[0,headAt(op)]);
+ assert.deepEqual([kept(w),stateAt(op),may()],[0,headAt(op),false]);
  assert.ok(carried(w.dir,0,mine));
  assert.deepEqual([...new Set(net.sent)],[net.landed!.arkTx],'only one transaction is ever built on the head');
 });

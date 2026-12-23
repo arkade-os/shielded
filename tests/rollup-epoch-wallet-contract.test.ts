@@ -149,7 +149,9 @@ test('a wallet deposits, syncs and spends on the fast path across two rotations 
 
 test('a zero-deposit self-spend, the smoke driver\'s idle step, settles with no coin and leaves the wallet no note or entry',async()=>{
  const w=await world(),[record]=(await w.api<EpochBatchPage>(`/batches?from=${w.idle.batch}&limit=1`)).batches;
- assert.deepEqual([w.idle.batch,record!.kind,record!.slots.length,record!.slots[0]!.nullifiers,record!.slots[0]!.publics[3]],[131,'spend',EPOCH_SLOTS.spend,w.idle.slot.nullifiers,'0']);
+ // Its batch draws the places of its slots, so the spend is found by its nullifier.
+ const placed=record!.slots.find(s=>s.nullifiers[0]===(w.idle.slot.nullifiers as string[])[0]);
+ assert.deepEqual([w.idle.batch,record!.kind,record!.slots.length,placed?.nullifiers,placed?.publics[3]],[131,'spend',EPOCH_SLOTS.spend,w.idle.slot.nullifiers,'0']);
  assert.deepEqual(w.alice.history.filter(e=>e.batch>130),[]);
 });
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {BATCH_SLOTS} from '../packages/protocol/src/rollup/constants.ts';
-import {BATCH_WAIT_MS,JOIN_BATCH_WAIT_MS,RESERVE_DEPOSIT_INPUTS,selectRollupBatch,type RollupSpend} from '../src/rollup/batcher.ts';
+import {BATCH_WAIT_MS,chooseRollupUnits,JOIN_BATCH_WAIT_MS,RESERVE_DEPOSIT_INPUTS,selectRollupBatch,shuffleRollupUnits,type RollupSpend} from '../src/rollup/batcher.ts';
 
 let next=0;
 /** `coin` is its own outpoint unless a txid is named, which two slots share to name one coin. */
@@ -64,6 +64,20 @@ test('a coin a skipped unit named is still free for a later unit',()=>{
  assert.deepEqual(ids(selectRollupBatch([waiting,own],10_000,pad)!.spends.slice(0,1)),ids([own]));
  const other=spend({asset:'y',deposit:1n,coin:'d'}),mine=spend({deposit:1n,coin:'d'});
  assert.deepEqual(ids(selectRollupBatch([spend({asset:'x',deposit:1n,coin:true}),other,mine],10_000,pad)!.spends.filter(s=>s.coin)).slice(1),[mine.id]);
+});
+
+test('a drawn order moves whole units, so a group stays together and in order',()=>{
+ const asset=spend({group:[5n,2],asset:'x',deposit:1n,coin:'g'}),carrier=spend({group:[5n,2],deposit:1n,coin:'h'}),trio=[spend({group:[9n,3]}),spend({group:[9n,3]}),spend({group:[9n,3]})];
+ const chosen=chooseRollupUnits([asset,...trio,carrier,...Array.from({length:4},()=>spend())],10_000)!;
+ assert.deepEqual(chosen.slots,9);
+ const groups=[[asset.id,carrier.id],trio.map(s=>s.id)],seen=new Set<string>();
+ for(let round=0;round<200;round++){
+  const order=shuffleRollupUnits(chosen.units).flat(),ids=order.map(s=>s.id);
+  assert.deepEqual(ids.slice().sort(),chosen.units.flat().map(s=>s.id).sort(),`round ${round}: every unit is still there, once`);
+  for(const group of groups)assert.deepEqual(ids.slice(ids.indexOf(group[0]!),ids.indexOf(group[0]!)+group.length),group,`round ${round}`);
+  seen.add(ids.join());
+ }
+ assert.ok(seen.size>1,'the order is not fixed');
 });
 
 test('a deposit cap, set after an over-weight batch, holds back further deposit coins',()=>{

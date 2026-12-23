@@ -1,10 +1,11 @@
+import {randomBytes,randomInt} from 'node:crypto';
 import {existsSync,mkdirSync,readdirSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {Transaction,VtxoScript,type CSVMultisigTapscript} from '@arkade-os/sdk';
 import {base64,hex} from '@scure/base';
-import {ARCHIVE_DEPTH,EPOCH_NULLIFIER_DEPTH,EPOCH_NULLIFIERS,ROLLUP_DOMAIN,ROLLUP_FIELD,RollupRejection,type EpochBatchKind} from '../../packages/protocol/src/rollup/constants.ts';
+import {ARCHIVE_DEPTH,BATCH_SLOTS,EPOCH_NULLIFIER_DEPTH,EPOCH_NULLIFIERS,ROLLUP_DOMAIN,ROLLUP_FIELD,RollupRejection,WINDOW_DEPTH,type EpochBatchKind} from '../../packages/protocol/src/rollup/constants.ts';
 import {carrierFeeOf,depositFeeOf,type DepositFeeSchedule} from '../../packages/protocol/src/rollup/deposit-fee.ts';
-import {anchorOf,EpochState,type EpochSlot} from '../../packages/protocol/src/rollup/epoch.ts';
+import {anchorOf,EpochState,type EpochAnchorRef,type EpochSlot} from '../../packages/protocol/src/rollup/epoch.ts';
 import {blockRootOf,chainOnly} from '../../packages/protocol/src/rollup/epoch-account.ts';
 import {epochBatchInput} from '../../packages/protocol/src/rollup/epoch-circuit.ts';
 import {recordSlotOf,type RollupEpochRecord,type RollupEpochRecordSlot} from '../../packages/protocol/src/rollup/epoch-record.ts';
@@ -13,8 +14,8 @@ import {RollupNullifiers} from '../../packages/protocol/src/rollup/nullifiers.ts
 import {ctDigestOf,openRollupNotes,ROLLUP_RECORD_BYTES,viewEcdh} from '../../packages/protocol/src/rollup/wallet.ts';
 import {openStockJournal,type StockReleasePin} from '../stock/journal.ts';
 import {stockCustomerSigned,stockSignedWeights,verifyStockCustomerSignatures,type StockNativeReceipt,type StockWireRequest} from '../stock/transport.ts';
-import {BATCH_WAIT_MS,JOIN_BATCH_WAIT_MS,selectRollupBatch,type RollupSelection,type RollupSpend} from './batcher.ts';
-import {buildRollupBatchTx,rollupEpochPoolTree,rollupWitness,type RollupCoin,type RollupEpochLeaves} from './covenant.ts';
+import {BATCH_WAIT_MS,chooseRollupUnits,JOIN_BATCH_WAIT_MS,rollupBatchLegs,shuffleRollupUnits,type RollupSpend} from './batcher.ts';
+import {buildRollupBatchTx,rollupEpochPoolTree,rollupWitness,type RollupCoin,type RollupEpochLeaves,type SnarkProof} from './covenant.ts';
 import {encodeEpochNfArchive,epochNfArchivePath,readEpochNfArchive} from './epoch-archive-file.ts';
 import {encodeEpochSnapshot,headCommitment,readEpochSnapshot,writeSnapshot} from './epoch-snapshot.ts';
 import {readEpochBatchTx,spentCoins} from './external.ts';
@@ -57,6 +58,10 @@ export interface RollupEpochOperatorOptions {
  depositFee?:{schedule:DepositFeeSchedule;owner:bigint;viewSecret:Uint8Array};
  /** Told which admitted spends left without a batch, and why, so their owners can rebuild them. */
  onDrop?(ids:string[],reason:string):void;
+ /** Builds one padding slot of this kind against the root it is told to name, giving the slot at once and its proof on demand. */
+ makePad?(kind:'spend'|'join',anchor:{rPrev:bigint;rCur:EpochAnchorRef}):Promise<RollupPadding>;
+ /** The order a batch's places go in; the default draws one. */
+ order?(units:RollupEpochSpend[][]):RollupEpochSpend[][];
  weightLimit?:number;
  now?:()=>number;
  /** The client-proof check; tests replace it to hold a verification open. */
@@ -78,9 +83,18 @@ export const OWN_FOLLOW_GRACE_MS=30*60_000;
 export const ROLLUP_QUICK_REFUSAL_MS=15_000;
 /** How long the first member of a group waits for the rest before the group is dropped. */
 export const ROLLUP_GROUP_WAIT_MS=120_000;
+/** How many of a kind's last payments decide the ages a padding slot's root may have. */
+export const ROLLUP_ROOT_AGES=50;
+/** A padding proof is repeated this many times in all before the batch is undone. */
+export const ROLLUP_PAD_TRIES=3;
+/** After this long a batch starts no further padding proof, so its turn lasts at most this and what the running proof may still take, which is `CHILD_LIMIT_MS` for each of its two programs: what is proved serves the next one, and a renewal, a listing or a follow gets its place. */
+export const ROLLUP_PAD_LIMIT_MS=15*60_000;
 
 /** A spend with `origin` set is a recovery of a note from that archived epoch. */
 export interface RollupEpochSpend extends Omit<RollupSpend,'slot'> {slot:EpochSlot;origin?:number}
+/** A padding slot before its proof: the places it fills are fixed once the batch is applied, so only `prove` is ever repeated. */
+export interface RollupPadding {slot:EpochSlot;publics:RollupSpend['publics'];ciphertext:Uint8Array;prove():Promise<SnarkProof>}
+type MadePadding={spend:RollupEpochSpend;prove():Promise<SnarkProof>};
 interface RollupEpochPlan {version:1;request:StockWireRequest;record:RollupEpochRecord;firstDeposit:number;asset?:string;reserveAmount?:string}
 /** A record's slot as /external supplies it; a slot's publics are the chain's, never the caller's to assert. */
 type FollowedSlot=Omit<RollupEpochRecordSlot,'publics'>&{publics?:string[]};
@@ -125,10 +139,26 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  const indexTxid=(n:number,txid:string)=>{if(batchTxids){txids.length=n;txids.push(txid);saveTxids();}};
  const frozenDir=join(o.directory,'nullifiers');mkdirSync(frozenDir,{recursive:true});
  const frozenPath=(epoch:number)=>epochNfArchivePath(frozenDir,epoch);
+ const padding:Record<EpochBatchKind,RollupEpochSpend[]>={spend:[],join:[],recover:[]};
  let state=EpochState.genesis(o.hash,o.epochLen,false);
  // What /status may advertise: run() applies a batch to `state` before the network accepts it, so only the capture points below move this.
  const acceptedOf=(s:EpochState)=>({acceptedRoot:s.latestRoot(),acceptedPrevNoteRoot:s.prevNoteRoot,acceptedEpoch:s.epoch,acceptedErCount:s.archive.count(),acceptedRsCount:s.recovered.count(),acceptedNullifiers:s.nullifiers.count()});
  let accepted=acceptedOf(state);
+ // The window leaves the accepted batches wrote, newest last. In memory only, so after a restart only the newest is known.
+ const roots:EpochAnchorRef[]=[];
+ // A landing moves the root a fresh padding slot would name, so an operator that can build its own keeps none across it.
+ const remember=()=>{
+  accepted=acceptedOf(state);
+  // A batch the journal could not store at first is applied, and so remembered, a second time.
+  const last=roots.at(-1),newest={epoch:state.epoch,root:state.latestRoot()};
+  if(!last||!sameRef(last,newest))roots.push(newest);
+  if(roots.length>2**WINDOW_DEPTH)roots.shift();
+  if(o.makePad)for(const kind of KINDS)padding[kind]=[];
+ };
+ const sameRef=(a:EpochAnchorRef,b:EpochAnchorRef)=>a.epoch===b.epoch&&a.root===b.root;
+ const ageOf=(ref:EpochAnchorRef)=>{const i=roots.findIndex(r=>sameRef(r,ref));return i<0?roots.length-1:roots.length-1-i;};
+ // The epoch an about-to-run batch opens in, and whether a root is still a window leaf of it: what apply() will accept.
+ const nameable=(ref:EpochAnchorRef)=>{const epoch=state.epoch+(state.rotatesNext()?1:0);return (ref.epoch===epoch||ref.epoch===epoch-1)&&state.windowIndex(ref)>=0;};
  const applyRecord=(s:EpochState,r:RollupEpochRecord)=>s.applyFromChain(r.kind,r.slots.map(sl=>sl.nullifiers.map(BigInt)),BigInt(r.noteBlockRoot));
  const poolCoin=(c:RollupPoolCoin,leaf:Uint8Array):RollupCoin=>({txid:c.txid,vout:c.vout,value:c.value,sourceTx:hex.decode(c.sourceTxHex),tapTree:pool.tree.encode(),leaf:pool.tree.findLeaf(hex.encode(leaf))});
  const headOf=(plan:RollupEpochPlan)=>{const input=Transaction.fromPSBT(base64.decode(plan.request.checkpoints[0]!)).getInput(0);return {txid:hex.encode(input.txid!),vout:input.index!};};
@@ -160,7 +190,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
    if(state.batchCount===archive.batches)applyRecord(state,plan.record);
    const tx=Transaction.fromPSBT(base64.decode(receipt.signedArkTx)),coin=(vout:number)=>({txid:tx.id,vout,value:Number(tx.getOutput(vout).amount),sourceTxHex:hex.encode(tx.toBytes(true,true))});
    const reserves=plan.asset?{...archive.reserves,[plan.asset]:{...coin(1),amount:plan.reserveAmount!}}:archive.reserves;
-   accepted=acceptedOf(state);
+   remember();
    return {...archive,head:coin(0),reserves,batches:archive.batches+1};
   },
  });
@@ -190,7 +220,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   state=resumed()??replay(state);
   if(committed!==undefined&&state.commitment()!==committed)throw new Error(`Replaying ${atOpen.batches} batches gives commitment ${state.commitment()}, but the pool head commits to ${committed}; a batch record is wrong, so the pool does not open.`);
  }catch(error){journal.close();throw error;}
- accepted=acceptedOf(state);
+ remember();
  // ponytail: the set keeps every batch's txid for the process's life and each batch rewrites the whole index; an append-only file, or only batches within the VTXO lifetime, is the upgrade.
  if(batchTxids){
   let text='';
@@ -234,9 +264,14 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
    catch(error){throw new RollupRejection('recover-unarchived',`Recovering a note of epoch ${origin} needs ${frozenPath(epoch)}, which will not load${hint}: ${(error as Error).message}`);}
   }
  };
- const pending:Record<EpochBatchKind,RollupEpochSpend[]>={spend:[],join:[],recover:[]},padding:Record<EpochBatchKind,RollupEpochSpend[]>={spend:[],join:[],recover:[]};
- let inflight:RollupEpochSpend[]=[],inflightPadding:RollupEpochSpend[]=[],inflightKind:EpochBatchKind='spend',busy=false,coinCap:number|undefined;
- // An index into KINDS: after a batch of one kind the next kind leads, so none can starve.
+ const pending:Record<EpochBatchKind,RollupEpochSpend[]>={spend:[],join:[],recover:[]};
+ // The ages of the roots this kind's last payments named; a batch's own payments join them once it lands.
+ const padAges:Record<'spend'|'join',number[]>={spend:[],join:[]};
+ let inflight:RollupEpochSpend[]=[],inflightPadding:RollupEpochSpend[]=[],inflightAges:number[]=[],inflightKind:EpochBatchKind='spend',busy=false,coinCap:number|undefined;
+ const setDown=()=>{inflight=[];inflightPadding=[];inflightAges=[];};
+ /** The batch under way landed, whoever found out. */
+ const arrived=()=>{if(inflightKind!=='recover')padAges[inflightKind]=[...padAges[inflightKind],...inflightAges].slice(-ROLLUP_ROOT_AGES);setDown();};
+ // An index into KINDS: after a batch of one kind lands or fails the next kind leads, so none can starve.
  let lead=0;
  const queued=(q:Record<EpochBatchKind,RollupEpochSpend[]>)=>[...q.spend,...q.join,...q.recover];
  const proven=new WeakSet<RollupEpochSpend>(),checked=new WeakSet<RollupEpochSpend>();
@@ -258,9 +293,9 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  };
  const depositFacts=(s:RollupEpochSpend):RollupDepositFacts=>({txid:s.coin!.txid,vout:s.coin!.vout,value:s.coin!.value,
   script:hex.encode(VtxoScript.decode(s.coin!.tapTree).pkScript),assets:s.coin!.assetAmount?[{assetId:s.asset!,amount:s.coin!.assetAmount}]:[]});
- // selectRollupBatch reads only a slot's groupId and groupSize, which both slot shapes carry.
- const select=(list:RollupEpochSpend[],pad:(count:number)=>RollupEpochSpend[],maxCoins:number|undefined,waitMs:number,lastAt:number)=>
-  selectRollupBatch(list as unknown as RollupSpend[],now(),pad as unknown as (count:number)=>RollupSpend[],maxCoins,waitMs,lastAt) as (Omit<RollupSelection,'spends'>&{spends:RollupEpochSpend[]})|undefined;
+ // chooseRollupUnits reads only a slot's groupId and groupSize, which both slot shapes carry.
+ const choose=(list:RollupEpochSpend[],maxCoins:number|undefined,waitMs:number,lastAt:number)=>
+  chooseRollupUnits(list as unknown as RollupSpend[],now(),maxCoins,waitMs,lastAt) as {units:RollupEpochSpend[][];asset?:string;slots:number}|undefined;
  /** Payouts take outputs from 1, or 2 when an asset leg needs the reserve, one per BTC withdrawal in slot order; a lander's extra outputs sit past them, and a needless reserve only costs the last payout its exemption. */
  const poolPayout=(coin:RollupCoin)=>{
   if(!batchTxids!.has(coin.txid))return false;
@@ -355,6 +390,33 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
  const dropped=(list:Iterable<RollupEpochSpend>,reason:string)=>{const ids=[...list].map(s=>s.id);if(ids.length)o.onDrop?.(ids,reason);};
  // The batch that ends an epoch moves the anchor the next one opens against, so every pad queued before it is stale already.
  const flushPadding=()=>{for(const kind of KINDS){dropped(padding[kind],'An epoch rotation made its anchor stale; prove it again.');padding[kind]=[];}};
+ /** The padding slots a batch still needs: one for each root in `named` while places last, then slots whose root has an
+  * age drawn from `ages`, or the newest where a batch may no longer open against that one. Read from the state before
+  * the batch applies to it. */
+ const buildPadding=async(kind:'spend'|'join',count:number,named:readonly EpochAnchorRef[],ages:readonly number[]):Promise<MadePadding[]>=>{
+  const rPrev=state.nextAnchorRoot(),newest=roots.at(-1)!,made:MadePadding[]=[];
+  for(let i=0;i<count;i++){
+   const at=roots.length-1-(ages.length?ages[randomInt(ages.length)]!:0),want=named[i]??roots[at];
+   const built=await o.makePad!(kind,{rPrev,rCur:want&&nameable(want)?want:newest});
+   // Proofless until provePadding fills it in, which run() checks before any slot reaches a transaction.
+   made.push({spend:{id:'pad-'+randomBytes(8).toString('hex'),slot:built.slot,publics:built.publics,ciphertext:built.ciphertext,receivedAt:Infinity,proof:undefined as unknown as SnarkProof},prove:built.prove});
+  }
+  return made;
+ };
+ /** One padding proof at a time beside the batch proof, for as long as that one is `wanted`; each that lands joins `proved`, so an undone batch keeps it as a spare. */
+ const provePadding=async(made:readonly MadePadding[],proved:RollupEpochSpend[],wanted:()=>boolean)=>{
+  const until=now()+ROLLUP_PAD_LIMIT_MS;
+  for(const pad of made){
+   let failure:unknown;
+   for(let tries=0;tries<ROLLUP_PAD_TRIES;tries++){
+    if(!wanted())return;
+    if(now()>=until)throw new Error(`The padding was not proved within ${ROLLUP_PAD_LIMIT_MS/60_000} minutes.`);
+    try{pad.spend.proof=await pad.prove();failure=undefined;break;}catch(error){failure=error;}
+   }
+   if(failure)throw failure;
+   proved.push(pad.spend);
+  }
+ };
  const run=async(kind:EpochBatchKind):Promise<RollupTick>=>{
   if(state.archive.count()>=2**ARCHIVE_DEPTH)throw new RollupRejection('archive-full','The epoch archive is full, so no batch of any kind can be proved again.');
   const live=(s:RollupEpochSpend)=>kind==='recover'?archived(s.origin!)&&!s.slot.nullifiers.some(nf=>state.recovered.has(nf))
@@ -371,27 +433,46 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
     dropped(drop,`The deposit coin is spent, changed, or expires within ${Math.round(floorMs/3600_000)} hours.`);
    }
   }
-  let taken:RollupEpochSpend[]=[];
-  const pad=(count:number)=>{if(padding[kind].length<count)throw new Error('padding');taken=padding[kind].splice(0,count);return taken;};
-  // selectRollupBatch takes one slot per coin, and signing drops whichever slot the owner did not sign.
+  // A unit takes one slot per coin, and signing drops whichever slot the owner did not sign.
   const ready=pending[kind].filter(s=>selectable(s));
   // A recover batch is one slot wide: it takes no padding and waits for no company.
-  const selection=kind==='recover'?select(ready.slice(0,1),()=>[],undefined,0,lastBatchAt.recover)
-   :select(ready,pad,kind==='spend'?coinCap:undefined,kind==='join'?o.joinWaitMs??JOIN_BATCH_WAIT_MS:o.batchWaitMs??BATCH_WAIT_MS,lastBatchAt[kind]);
-  if(!selection)return undefined;
+  const chosen=kind==='recover'?choose(ready.slice(0,1),undefined,0,lastBatchAt.recover)
+   :choose(ready,kind==='spend'?coinCap:undefined,kind==='join'?o.joinWaitMs??JOIN_BATCH_WAIT_MS:o.batchWaitMs??BATCH_WAIT_MS,lastBatchAt[kind]);
+  if(!chosen)return undefined;
   const taker=await o.transport.spentBy?.(journal.status().archive.head);
-  if(taker){padding[kind].unshift(...taken);return {blocked:`The pool head was spent by ${taker}, a batch this operator did not build. Post that batch's record to /api/rollup/external to continue.`};}
-  const clients=selection.spends.filter(s=>!taken.includes(s)),deposits=selection.spends.filter(s=>s.coin);
-  pending[kind]=pending[kind].filter(s=>!clients.includes(s));inflight=clients;inflightPadding=taken;inflightKind=kind;
+  if(taker)return {blocked:`The pool head was spent by ${taker}, a batch this operator did not build. Post that batch's record to /api/rollup/external to continue.`};
+  const started=now(),clients=chosen.units.flat(),places=kind==='recover'?0:BATCH_SLOTS-chosen.slots;
+  const paid=kind==='recover'?[]:clients.filter(s=>s.slot.rCur).map(s=>s.slot.rCur!).filter((r,i,all)=>all.findIndex(other=>sameRef(other,r))===i);
+  // Every root this batch's payments name gets a slot of its own while places last: the kept one that names it, or one built below.
+  const cover=paid.flatMap(r=>padding[kind].find(s=>sameRef(s.slot.rCur!,r))??[]),named=paid.filter(r=>!cover.some(s=>sameRef(s.slot.rCur!,r)));
+  const spares=[...cover,...padding[kind].filter(s=>!cover.includes(s))].slice(0,o.makePad?Math.min(places,Math.max(cover.length,places-named.length)):places);
+  if(spares.length<places&&!o.makePad)throw new Error('padding');
+  const ages=kind==='recover'?[]:clients.filter(s=>s.slot.rCur).map(s=>ageOf(s.slot.rCur!));
+  let made:MadePadding[]=[];
+  if(places>spares.length){
+   const padded=kind as 'spend'|'join';
+   made=await buildPadding(padded,places-spares.length,named,[...padAges[padded],...ages]);
+  }
+  const spends=(o.order??shuffleRollupUnits)([...chosen.units,...[...spares,...made.map(m=>m.spend)].map(s=>[s])]).flat();
+  const selection={spends,...(chosen.asset?{asset:chosen.asset}:{}),legs:rollupBatchLegs(spends as unknown as RollupSpend[])};
+  const deposits=spends.filter(s=>s.coin);
+  padding[kind]=padding[kind].filter(s=>!spares.includes(s));
+  pending[kind]=pending[kind].filter(s=>!clients.includes(s));inflight=clients;inflightPadding=[...spares];inflightAges=ages;inflightKind=kind;
   const archive=journal.status().archive,reserveCoin=selection.asset?archive.reserves[selection.asset]:undefined;
   let submitted=false,applied=false,evict=false;
   const gate=<T>(build:()=>T):T=>{try{return build();}catch(error){evict=true;throw error;}};
-  const started=now(),oldest=Math.min(...clients.map(s=>s.receivedAt));
+  const oldest=Math.min(...clients.map(s=>s.receivedAt));
   try{
    if(selection.asset&&!reserveCoin)gate(()=>{throw new Error(`No reserve for asset ${selection.asset}.`);});
    const result=gate(()=>{if(kind==='recover')preload(selection.spends[0]!.origin!);return state.apply(kind,selection.spends.map(s=>s.slot));});applied=true;
    if(state.rotatesNext())flushPadding();
-   const proof=await o.prover[kind].prove(epochBatchInput(result.witness),result.publicSignals),proved=now();
+   // Both are awaited, so a padding proof that keeps failing cannot outlive the batch that ordered it.
+   let wanted=true;
+   const [batch,pads]=await Promise.allSettled([o.prover[kind].prove(epochBatchInput(result.witness),result.publicSignals).catch(error=>{wanted=false;throw error;}),provePadding(made,inflightPadding,()=>wanted)]);
+   if(batch.status==='rejected')throw batch.reason;
+   if(pads.status==='rejected')throw pads.reason;
+   const proof=batch.value,proved=now();
+   if(selection.spends.some(s=>!s.proof))throw new Error('A batch slot carries no client proof.');
    const witness=rollupWitness(proof,selection.spends.map(s=>({proof:s.proof,publics:s.publics})));
    const reserve=reserveCoin?{...poolCoin(reserveCoin,pool.reserve),amount:BigInt(reserveCoin.amount)}:undefined;
    const built=gate(()=>buildRollupBatchTx({kind,head:poolCoin(archive.head,kind==='recover'?pool.batchRecover:kind==='join'?pool.batchJoin:pool.batch),...(reserve?{reserve}:{}),deposits:deposits.map(s=>s.coin!),legs:selection.legs,token:o.token,...(selection.asset?{asset:selection.asset}:{}),
@@ -419,26 +500,33 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
    const plan:RollupEpochPlan={version:1,request,record:recordOf(kind,selection.spends,result.blockRoot),firstDeposit,...(reserve?{asset:selection.asset!,reserveAmount:String(reserve.amount+nx)}:{})};
    submitted=true;
    const outcome=await journal.submit('batch-'+archive.batches,plan);
-   inflight=[];inflightPadding=[];if(kind==='spend')coinCap=undefined;
+   arrived();if(kind==='spend')coinCap=undefined;
    return {txid:outcome.receipt.txid,batch:archive.batches,timings:{waitedMs:started-oldest,proveMs:proved-started,publishMs:now()-proved}};
   }catch(error){
    if(submitted&&journal.status().pending)return {blocked:String((error as Error).message)};
    if(applied)state.undoLast();
    padding[kind].unshift(...inflightPadding);if(!evict)pending[kind].unshift(...inflight);else dropped(inflight,'The batch builder refused it: '+(error as Error).message);
-   inflight=[];inflightPadding=[];
+   setDown();
    throw error;
   }
  };
 
- // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read; it is read again each tick, as the error may pass.
- const warned=new Set<string>();
+ // An unreadable plan can never be adopted, and the operator already builds on the head a kept plan spends, so skipping one loses nothing but the file, which stays for a person to read; it is read again each tick, as the error may pass. Each is warned about once, and `unread` holds the head that was current then.
+ const unread=new Map<string,string>();
  const readKept=(name:string)=>{
-  try{const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;return {plan,head:headOf(plan)};}
-  catch(error){if(!warned.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);warned.add(name);return undefined;}
+  try{
+   const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;
+   if(plan.record.slots.length!==(plan.record.kind==='recover'?1:BATCH_SLOTS)||!plan.record.slots.every(s=>typeof s.publics[0]==='string'))throw new Error('its record does not name every statement');
+   return {plan,head:headOf(plan)};
+  }catch(error){
+   if(!unread.has(name)){console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);unread.set(name,journal.status().archive.head.txid);}
+   return undefined;
+  }
  };
+ const keptNames=()=>readdirSync(kept).filter(name=>/^[0-9a-f]{64}\.json$/.test(name));
  /** With `txid`, false says this call could not read that plan. */
  const adopt=async(txid?:string):Promise<RollupTick|false>=>{
-  for(const name of txid?[`${txid}.json`]:readdirSync(kept).filter(name=>/^[0-9a-f]{64}\.json$/.test(name))){
+  for(const name of txid?[`${txid}.json`]:keptNames()){
    const read=readKept(name);
    if(!read){if(txid)return false;continue;}
    const {plan,head}=read,archive=journal.status().archive;
@@ -453,9 +541,23 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
 
  return {
   state,submit,
+  /** Puts proved padding slots aside as spares; the batch that follows takes them of their kind before it builds any. */
   addPadding:(spends:RollupEpochSpend[])=>{for(const s of spends){const kind=kindOf(s);if(kind==='recover'||!s.slot.rCur)throw new Error('Padding is a spend or join slot that names its window leaf.');padding[kind].push(s);}},
   pending:()=>queued(pending).length,
   pendingIds:()=>[...queued(pending),...inflight].map(s=>s.id),
+  /** The statements a batch already sent may still land: the plan without a known outcome, and any abandoned one that spends the current head. Both are on disk, so a restart still knows them. Undefined while a kept plan that may be one of them cannot be read; a file found unreadable under an earlier head is none. */
+  undecided:():Set<string>|undefined=>{
+   const {head}=journal.status().archive,plans=[journal.pendingPlan()];
+   try{
+    for(const name of keptNames()){
+     const read=readKept(name);
+     if(!read&&unread.get(name)===head.txid)return undefined;
+     if(read?.head.txid===head.txid&&read.head.vout===head.vout)plans.push(read.plan);
+    }
+   }catch{return undefined;}
+   return new Set(plans.flatMap(plan=>plan?.record.slots.map(s=>s.publics[0]!)??[]));
+  },
+  /** How many proved spares are waiting: 0 unless a batch was undone, since a batch builds the padding it needs. */
   padding:(kind?:EpochBatchKind)=>kind?padding[kind].length:queued(padding).length,
   status:()=>({...journal.status(),...accepted}),
   /** Follows a batch another prover got accepted from this pool's head; the caller has checked the network accepted `tx`. With `slots` a recovery needs its origin's archive file, and without them (chain-only) it needs none. */
@@ -487,14 +589,14 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
       // Only the plan holds this batch's note records. Without `sent`, reconcile cannot abandon a plan whose transaction landed.
       const was=sent;let r:{receipt?:StockNativeReceipt}={},failed:{error:unknown}|undefined;sent=undefined;
       try{r=await journal.reconcile() as {receipt?:StockNativeReceipt};}catch(error){failed={error};}finally{if(!r.receipt)sent=was;}
-      if(r.receipt){inflight=[];inflightPadding=[];return {batch:archive.batches,txid:r.receipt.txid};}
+      if(r.receipt){arrived();return {batch:archive.batches,txid:r.receipt.txid};}
       waitOrGiveUp('own','it settles from its plan',()=>plan,failed);
       // Kept before the journal lets it go: a crash before this follow writes its record leaves a kept plan the next follow or tick uses.
       keep(plan);
      }
      journal.discard();sent=undefined;
      if(state.batchCount>archive.batches)state.undoLast();
-     padding[inflightKind].unshift(...inflightPadding);pending[inflightKind].unshift(...inflight);inflight=[];inflightPadding=[];
+     padding[inflightKind].unshift(...inflightPadding);pending[inflightKind].unshift(...inflight);setDown();
     }
     if(!givenUp&&existsSync(join(kept,`${tx.id}.json`))){
      let adopted:RollupTick|false,failed:{error:unknown}|undefined;
@@ -535,7 +637,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
     // The indexes are written first; an entry for a batch that did not land is ignored by enrich, or cut at the next open.
     try{if(fillable(record)){bare.set(tx.id,archive.batches);saveBare();}indexTxid(archive.batches,tx.id);archive=await journal.updateArchive(a=>({...a,head:coin(0),reserves:reserveAsset?{...a.reserves,[reserveAsset]:{...coin(1),amount:external.reserveAmount!}}:a.reserves,batches:a.batches+1}));}
     catch(error){state.undoLast();throw error;}
-    lastBatchAt[facts.kind]=now();accepted=acceptedOf(state);batchTxids?.add(tx.id);
+    lastBatchAt[facts.kind]=now();remember();batchTxids?.add(tx.id);
     persist(o.snapshotEvery??SNAPSHOT_EVERY);
     return {batch:archive.batches-1,txid:tx.id};
    }finally{busy=false;}
@@ -580,17 +682,17 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
       const refused=unitsOf(inflight,s=>!!s.coin);
       dropped(refused,'The network kept refusing the batch with this deposit.');
       padding[inflightKind].unshift(...inflightPadding);pending[inflightKind].unshift(...inflight.filter(s=>!refused.has(s)));
-      inflight=[];inflightPadding=[];sent=undefined;
+      setDown();sent=undefined;
       return {blocked:'A submitted batch was abandoned; its plan is kept in case it lands.'};
      }
-     inflight=[];inflightPadding=[];sent=undefined;
+     arrived();sent=undefined;
      if(r.receipt)return {txid:r.receipt.txid,batch};
     }
     const adopted=await adopt();if(adopted)return adopted;
     let short:EpochBatchKind|undefined;
     for(let i=0;i<KINDS.length;i++){
      const kind=KINDS[(lead+i)%KINDS.length]!;
-     try{const ran=await run(kind);if(ran){if('txid' in ran)lead=(lead+i+1)%KINDS.length;return ran;}}catch(error){if((error as Error).message!=='padding')throw error;short??=kind;}
+     try{const ran=await run(kind);if(ran){if('txid' in ran)lead=(lead+i+1)%KINDS.length;return ran;}}catch(error){if((error as Error).message!=='padding'){lead=(lead+i+1)%KINDS.length;throw error;}short??=kind;}
     }
     return short?{blocked:`Not enough padding ${short==='join'?'joins':'spends'}.`}:undefined;
    }finally{persist(o.snapshotEvery??SNAPSHOT_EVERY);busy=false;}
