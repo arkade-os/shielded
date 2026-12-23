@@ -2366,12 +2366,15 @@ mod tests {
     }
 
     fn learned_circuit_file(inner: &Inner) -> PathBuf {
-        let path = inner
-            .data_dir
-            .join("state")
-            .join("state")
-            .join("circuit_timeouts.json");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let directory = inner.data_dir.join("state").join("state");
+        std::fs::create_dir_all(&directory).unwrap();
+        // Arti makes this folder private, and refuses one that others can read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = directory.join("circuit_timeouts.json");
         std::fs::write(&path, "{\"histogram\":[[300,139]],\"current_timeout\":300}").unwrap();
         path
     }
