@@ -1026,7 +1026,7 @@ test('a follow of another transaction leaves a kept plan alone, and the tick dro
  const {w,op}=await abandonedLate(t),a=await w.open(t,{directory:mkdtempSync(join(tmpdir(),'rollup-epoch-other-'))});
  await land(a,'spend',[fastSpend(a.state)]);
  assert.deepEqual(await op.follow({...landedTx(w,1),at:1}),{batch:0,txid:landedTx(w,1).tx.id});
- assert.deepEqual([chainOnly(recordAt(w,0)),kept(w)],[true,1]);
+ assert.deepEqual([chainOnly(recordAt(w,0)),kept(w),op.undecided().size],[true,1,0],'its head is spent, so it can no longer land');
  assert.deepEqual([await op.tick(),kept(w)],[undefined,0]);
 });
 
@@ -1144,12 +1144,13 @@ test('an abandoned batch that lands late is adopted after a restart, head and re
  let op=await w.open(t,{transport,now:()=>clock});
  const mine=await queue(op);
  assert.match(await blocked(op),/proxy timeout/);
+ const may=()=>op.undecided().has(String(mine.publics[0]));assert.ok(may(),'its plan has no outcome yet');
  for(const reason of [/already knows/,/abandoned/]){clock+=ROLLUP_RESEND_GRACE_MS;assert.match(await blocked(op),reason);}
  op.close();op=await w.open(t,{transport,now:()=>clock});
- assert.deepEqual([await op.tick(),kept(w)],[undefined,1],'a kept plan the network does not show stays kept');
+ assert.deepEqual([await op.tick(),kept(w),may()],[undefined,1,true],'a kept plan the network does not show stays kept, and may still land');
  net.indexed=true;
  assert.deepEqual(await op.tick(),{txid:net.landed!.receipt.txid,batch:0});
- assert.deepEqual([kept(w),stateAt(op)],[0,headAt(op)]);
+ assert.deepEqual([kept(w),stateAt(op),may()],[0,headAt(op),false]);
  assert.ok(carried(w.dir,0,mine));
  assert.deepEqual([...new Set(net.sent)],[net.landed!.arkTx],'only one transaction is ever built on the head');
 });

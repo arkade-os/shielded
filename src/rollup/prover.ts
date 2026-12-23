@@ -81,8 +81,9 @@ export function createWitnessProgram(wasm:string,worker=WORKER,fallback=runChild
  * The snarkjs CLI, or its witness step plus the rapidsnark binary when one is configured; both must reproduce the
  * expected public signals. Proving runs in child processes so a batch never stalls the operator's HTTP signing round.
  */
-export function createRollupProver(artifacts:CircuitArtifacts,rapidsnark?:string,run=runChild,witness?:WitnessProgram):RollupProver {
- const calculate=(input:string,output:string)=>witness?witness.calculate(input,output):run(process.execPath,[cli,'wtns','calculate',artifacts.wasm,input,output]);
+export function createRollupProver(artifacts:CircuitArtifacts,rapidsnark?:string,run=runChild,witness?:WitnessProgram,signal?:AbortSignal):RollupProver {
+ const child=(file:string,args:string[])=>run(file,args,undefined,signal);
+ const calculate=(input:string,output:string)=>witness?witness.calculate(input,output):child(process.execPath,[cli,'wtns','calculate',artifacts.wasm,input,output]);
  return {
   prove:(input,expected)=>scratch('rollup-prove-',async file=>{
    await writeFile(file('input.json'),JSON.stringify(toCircuitInput(input)));
@@ -90,8 +91,8 @@ export function createRollupProver(artifacts:CircuitArtifacts,rapidsnark?:string
    try{
     if(rapidsnark){
      await calculate(file('input.json'),file('witness.wtns'));answered=true;
-     await run(rapidsnark,[artifacts.zkey,file('witness.wtns'),file('proof.json'),file('public.json')]);
-    }else await run(process.execPath,[cli,'groth16','fullprove',file('input.json'),artifacts.wasm,artifacts.zkey,file('proof.json'),file('public.json')]);
+     await child(rapidsnark,[artifacts.zkey,file('witness.wtns'),file('proof.json'),file('public.json')]);
+    }else await child(process.execPath,[cli,'groth16','fullprove',file('input.json'),artifacts.wasm,artifacts.zkey,file('proof.json'),file('public.json')]);
     const [proof,publicSignals]=await Promise.all(['proof.json','public.json'].map(async name=>JSON.parse(await readFile(file(name),'utf8'))));
     if(!same(publicSignals,expected))throw new Error('Proof public signals differ from the expected statement.');
     return {pi_a:proof.pi_a,pi_b:proof.pi_b,pi_c:proof.pi_c};

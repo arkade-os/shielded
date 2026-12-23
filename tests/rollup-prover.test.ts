@@ -163,6 +163,13 @@ test('a warm-up computes one witness and proves nothing',async t=>{
  await createRollupProver({wasm:file('circuit.wasm'),zkey:file('circuit.zkey')},'rapidsnark',async()=>{throw new Error('nothing runs');}).warm!(toyInput);
 });
 
+test('every child a proof starts is given the signal that ends its pool',async t=>{
+ const {file}=bench(t),{signal}=new AbortController(),given:boolean[]=[];
+ const run:typeof runChild=async(_f,args,_l,ending)=>{given.push(ending===signal);if(args[1]!=='wtns')throw new Error('far enough');};
+ for(const rapidsnark of [undefined,'rapidsnark'])await assert.rejects(createRollupProver({wasm:file('circuit.wasm'),zkey:file('circuit.zkey')},rapidsnark,run,undefined,signal).prove(toyInput,[9n]),/far enough/);
+ assert.deepEqual(given,[true,true,true],'the whole proof, then a witness step and a proof step');
+});
+
 test('closing a program also ends the command line that stands in for it',async t=>{
  const {file,log}=bench(t);t.mock.method(console,'warn',()=>{});
  let begin!:(signal:AbortSignal)=>void;const running=new Promise<AbortSignal>(resolve=>{begin=resolve;});

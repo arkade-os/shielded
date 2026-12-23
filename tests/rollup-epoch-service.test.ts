@@ -492,6 +492,47 @@ test('a spend the operator still holds stays known past the hour, and its result
  assert.equal(service.spend(spend.id)?.status,'included','and its result can still be read');
 });
 
+test('an old spend outlives a restart while the batch that carries it is unresolved, and its result for an hour after it lands',async t=>{
+ const net=offline(),directory=scratch('rollup-epoch-old-restart-'),service=await ready(net,directory,keySet('epoch'),'64'),{submit}=net.transport;
+ t.after(()=>{net.transport.submit=submit;});
+ net.transport.submit=async()=>{throw new Error('proxy timeout');};
+ const spend=epochSpend(deposit(anchors(service),0n)) as Stored,path=join(directory,'spends',`${spend.id}.json`);
+ await service.submit(spend as never);await until('its batch waits for an answer',()=>net.logs.some(line=>line.includes('proxy timeout')),net);
+ service.close();net.transport.submit=submit;
+ writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path,'utf8')),at:Date.now()-2*3600_000}));
+ const held=net.hold(),again=await reopen(net,directory);
+ await until('the batch is sent again',()=>held.reached,net);
+ assert.deepEqual(again.spend(spend.id),{status:'pending'},'its batch can still land');
+ held.release();await until('it lands',()=>again.spend(spend.id)?.status==='included',net);
+ const result=again.spend(spend.id);again.close();
+ assert.deepEqual((await reopen(net,directory)).spend(spend.id),result,'admitted two hours ago, settled just now');
+});
+
+test('a restart asks what became of a spend that waited over an hour, and forgets a result only an hour after it came',async()=>{
+ const net=offline(),directory=scratch('rollup-epoch-old-records-'),first=await ready(net,directory,keySet('epoch'),'64');
+ const [landed,queued]=[epochSpend(deposit(anchors(first),0n)),epochSpend(deposit(anchors(first),0n))].map(s=>s as Stored) as [Stored,Stored];
+ await first.submit(landed as never);await until('it lands',()=>first.spend(landed.id)?.status==='included',net);
+ const result=first.spend(landed.id);first.close();
+ const store=openSpendStore(join(directory,'spends')),ago=(hours:number)=>Date.now()-hours*3600_000,kept=(id:string)=>existsSync(join(directory,'spends',`${id}.json`));
+ for(const s of [landed,queued])store.save({id:s.id,status:'pending',nullifier:String(s.slot.nullifiers[0]),statement:String(s.publics[0]),from:0,at:ago(2),spend:encodeEpochSpend(s as never)});
+ store.save({id:'recent',status:'included',nullifier:'7',at:ago(3),changed:ago(0.9)});store.save({id:'past',status:'included',nullifier:'7',at:ago(3),changed:ago(1.1)});
+ store.save({id:'garbled',status:'pending',nullifier:'not-a-number',at:ago(2)});
+ const service=await reopen(net,directory);
+ assert.deepEqual(service.spend(landed.id),result,'its batch landed before the pool stopped');
+ assert.deepEqual([service.spend(queued.id)?.status,service.status().pool!.pending],['dropped',0],'it is not queued again an hour after its wallet sent it');
+ assert.match(service.spend(queued.id)!.reason!,/over an hour/);
+ assert.deepEqual(['recent','past','garbled'].map(id=>[service.spend(id)?.status,kept(id)]),[['included',true],[undefined,false],[undefined,false]]);
+});
+
+test('a pool closed while a batch is proved reports nothing more',async()=>{
+ const net=offline(),proving:((error:Error)=>void)[]=[];
+ const service=await ready(net,scratch('rollup-epoch-close-proving-'),keySet('epoch'),'64',{providers:{...net.providers,prover:()=>({prove:()=>new Promise<SnarkProof>((_,reject)=>{proving.push(reject);})})} as never});
+ await service.submit(epochSpend(deposit(anchors(service),0n)));await until('its proofs run',()=>proving.length>0,net);
+ service.close();const lines=net.logs.length;
+ for(const fail of proving)fail(new Error('the proof was ended'));await new Promise(resolve=>setTimeout(resolve,500));
+ assert.deepEqual(net.logs.slice(lines),[]);
+});
+
 test('a pool closed while restore() runs settles no later record either',async t=>{
  const net=offline(),directory=scratch('rollup-epoch-close-later-'),first=await ready(net,directory,keySet('epoch'),'64');
  const landed=epochSpend(deposit(anchors(first),0n)) as Stored;

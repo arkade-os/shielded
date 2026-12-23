@@ -512,9 +512,10 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   try{const plan=JSON.parse(readFileSync(join(kept,name),'utf8')) as RollupEpochPlan;return {plan,head:headOf(plan)};}
   catch(error){if(!warned.has(name))console.warn(`[rollup] Ignoring the abandoned plan ${join(kept,name)}, which cannot be read: ${(error as Error).message}`);warned.add(name);return undefined;}
  };
+ const keptNames=()=>readdirSync(kept).filter(name=>/^[0-9a-f]{64}\.json$/.test(name));
  /** With `txid`, false says this call could not read that plan. */
  const adopt=async(txid?:string):Promise<RollupTick|false>=>{
-  for(const name of txid?[`${txid}.json`]:readdirSync(kept).filter(name=>/^[0-9a-f]{64}\.json$/.test(name))){
+  for(const name of txid?[`${txid}.json`]:keptNames()){
    const read=readKept(name);
    if(!read){if(txid)return false;continue;}
    const {plan,head}=read,archive=journal.status().archive;
@@ -533,6 +534,11 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   addPadding:(spends:RollupEpochSpend[])=>{for(const s of spends){const kind=kindOf(s);if(kind==='recover'||!s.slot.rCur)throw new Error('Padding is a spend or join slot that names its window leaf.');padding[kind].push(s);}},
   pending:()=>queued(pending).length,
   pendingIds:()=>[...queued(pending),...inflight].map(s=>s.id),
+  /** The statements a batch already sent may still land: the plan without a known outcome, and any abandoned one that spends the current head. Both are on disk, so a restart still knows them. */
+  undecided:()=>{
+   const {head}=journal.status().archive,abandoned=keptNames().map(readKept).filter(read=>read?.head.txid===head.txid&&read.head.vout===head.vout).map(read=>read!.plan);
+   return new Set([journal.pendingPlan(),...abandoned].flatMap(plan=>plan?.record.slots.map(s=>s.publics[0]!)??[]));
+  },
   /** How many proved spares are waiting: 0 unless a batch was undone, since a batch builds the padding it needs. */
   padding:(kind?:EpochBatchKind)=>kind?padding[kind].length:queued(padding).length,
   status:()=>({...journal.status(),...accepted}),
