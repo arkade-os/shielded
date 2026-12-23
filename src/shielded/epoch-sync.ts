@@ -30,8 +30,10 @@ export function epochExclusive<T>(account:EpochAccount,job:()=>Promise<T>):Promi
 }
 
 /** Single-flight per account: a skipped scan entry still rotates the account on its own count. */
-export function epochCatchUp(account:EpochAccount,api:PoolApi,onBatch?:EpochOnBatch,onPage?:(cursor:number)=>Promise<void>|void,watched?:()=>Iterable<bigint>,onSyncProgress?:SyncProgressObserver):Promise<number>{
+export function epochCatchUp(account:EpochAccount,api:PoolApi,onBatch?:EpochOnBatch,onPage?:(cursor:number)=>Promise<void>|void,watched?:()=>Iterable<bigint>,onSyncProgress?:SyncProgressObserver,gate?:()=>boolean):Promise<number>{
  return epochExclusive(account,async()=>{
+  // Inside the queue: a caller that waited out another sync decides against what that one applied, not against what it saw before it.
+  if(gate&&!gate())return 0;
   if(isPrivatePoolApi(api))return privateCatchUp(account,api,onBatch,onPage,onSyncProgress);
   const from=account.batchCount;
   reportSyncProgress(onSyncProgress,{stage:'history',from,through:from});

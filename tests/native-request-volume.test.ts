@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import 'fake-indexeddb/auto';
 import {InMemoryContractRepository,InMemoryWalletRepository,RestIndexerProvider,SingleKey,Wallet,type ContractEvent,type SubscriptionResponse,type VirtualCoin} from '@arkade-os/sdk';
 import {hex} from '@scure/base';
+import {SimplePool} from 'nostr-tools';
 import info from './fixtures/ark-info.json' with {type:'json'};
 import {AsyncQueue,IsolatedIndexerProvider} from '../src/native/providers.ts';
 import {createLightningWallet} from '../src/shielded/lightning-wallet.ts';
@@ -70,9 +71,10 @@ test('a received-vtxo event reaches a companion read inside the sync window',asy
   f.announce({scripts:[script],newVtxos:[coin],spentVtxos:[],sweptVtxos:[]});
   await settle();
   assert.ok(f.reads.includes(script),'the event synced its own script');
-  const synced=f.reads.length,vtxos=await wallet.getVtxos();
-  assert.equal(f.reads.length,synced,'the read is served from the window, so the coin can only come from the event');
-  assert.ok(vtxos.some(vtxo=>vtxo.txid===txid),'the coin is readable without waiting out the window');
+  // Paying the wallet's own receive address moves the watermark, so the refilled band costs its own reads; only a read that
+  // cannot serve the coin says where it came from.
+  f.coins.delete(script);
+  assert.ok((await wallet.getVtxos()).some(vtxo=>vtxo.txid===txid),'the coin can only come from the event, and is readable without waiting out the window');
  }finally{await wallet.dispose();f.indexer.retire();}
 });
 
@@ -114,6 +116,14 @@ test('wallet and companion share a concurrent operator info read only within a s
  assert.equal(requests.length,2);
  await shared.getInfo();
  assert.equal(requests.length,3,'a later fee or signer read always reaches the operator');
+});
+
+test('a native relay pool waits half a minute for its first circuit, not the library default',async t=>{
+ const {nativeSwapConfig}=await nativeHost(),waits:number[]=[];
+ t.mock.method(SimplePool.prototype,'destroy',function(this:{maxWaitForConnection:number}){waits.push(this.maxWaitForConnection);});
+ const transport=await nativeSwapConfig().transportFor!({relays:['wss://relay.example'],solverPubkey:'ab'.repeat(32)} as never);
+ transport.close();
+ assert.deepEqual(waits,[30_000]);
 });
 
 test('the native explorer watch polls on the private interval instead of the SDK default',async()=>{
