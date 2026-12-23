@@ -29,6 +29,8 @@ function fetchErrorText(error:unknown){
  const causes:Record<string,string>={
   'Tor connection failed':'The Tor connection failed.',
   'private TLS verification failed':'The service failed secure connection verification.',
+  'private TLS handshake failed':'The service connection failed while it was being secured.',
+  'private TLS connection failed':'The service connection was lost before it was secured.',
   'private HTTP handshake failed':'The service connection failed.',
   'private HTTP request failed; outcome may be unknown':'The service connection was interrupted.',
   'private request timed out; outcome may be unknown':'The service timed out.',

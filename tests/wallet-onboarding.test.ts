@@ -342,3 +342,11 @@ test('the restore warning and an unfinished setup speak of payments in progress,
  assert.ok(source.includes('>If a Lightning or Bitcoin payment is still in progress, keep the data on the device that started it: the phrase alone can’t finish it.</p>'));
  assert.ok(render({pendingSetup:true}).includes('A wallet setup isn’t finished. Finish it with the same passkey or recovery phrase.'));
 });
+
+test('a tester whose wallet never opens can copy the connection log from the opening screen',()=>{
+ const html=render({transport:'tor',setup:false,error:'Tor bootstrap timed out; retry to reconnect.',torHealth:{status:{phase:'error',generation:1},check:'idle'},onCopyDiagnostics:()=>{}});
+ assert.match(html,/>Copy diagnostics</,'the case the log was built for is the one that cannot connect');
+ assert.doesNotMatch(render({transport:'tor',setup:false,torHealth:{status:{phase:'error',generation:1},check:'idle'}}),/>Copy diagnostics</);
+ const native=readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8');
+ assert.match(native,/<WalletOnboarding [^\n]*onCopyDiagnostics=\{copyDiagnostics\}/,'and the native wallet hands it the same copy as its own controls');
+});

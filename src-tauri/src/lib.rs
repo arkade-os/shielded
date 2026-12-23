@@ -43,6 +43,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             transport::native_status,
             transport::native_start,
+            transport::native_wake,
+            transport::native_diagnostics,
+            transport::native_forget_diagnostics,
             transport::native_pause,
             transport::native_scope,
             transport::native_scope_close,

@@ -3,6 +3,9 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "native_status",
             "native_start",
+            "native_wake",
+            "native_diagnostics",
+            "native_forget_diagnostics",
             "native_pause",
             "native_scope",
             "native_scope_close",

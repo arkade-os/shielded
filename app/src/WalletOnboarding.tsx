@@ -26,6 +26,7 @@ export interface WalletOnboardingProps {
  torHealth?:NativeTorHealthState;
  onToggleTor?:()=>void;
  transportBusy?:boolean;
+ onCopyDiagnostics?:()=>void;
  reconnectLabel?:string;
  passkey?:{onCreate:(words:PasskeyWordCount)=>void;onRestore:()=>void};
  passkeyUnavailable?:string;
@@ -75,7 +76,7 @@ export function EngravedShield(){
  </svg></div>;
 }
 
-export default function WalletOnboarding({transport,setup,busy,opening=false,stalled=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,onReload,torHealth,onToggleTor,transportBusy=false,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,onShowPhrase,confirm,children}:WalletOnboardingProps){
+export default function WalletOnboarding({transport,setup,busy,opening=false,stalled=false,phase,error,phrase,onPhraseChange,onCreate,onRestore,onReconnect,onReload,torHealth,onToggleTor,transportBusy=false,onCopyDiagnostics,reconnectLabel,passkey,passkeyUnavailable,pendingSetup=false,unlock,lost,onShowPhrase,confirm,children}:WalletOnboardingProps){
  const [restoring,setRestoring]=useState(false),[confirming,setConfirming]=useState(false),[erasing,setErasing]=useState(false),[privacyPanel,changePrivacyPanel]=useReducer(walletPrivacyPanel,null),id=useId();
  const [passkeyWords,setPasskeyWords]=useState<PasskeyWordCount>(12),[passkeyAction,setPasskeyAction]=useState<'create'|'restore'>(),[passkeyStep,setPasskeyStep]=useState(false),[leftOver,setLeftOver]=useState(false);
  const onTorOpenChange=useCallback((open:boolean)=>changePrivacyPanel({panel:'tor',open}),[]);
@@ -132,7 +133,7 @@ export default function WalletOnboarding({transport,setup,busy,opening=false,sta
    </section>
   </main>
   <footer className="wallet-onboarding-footer">
-   <div className="app-header-status">{native&&!torHealth?<span className="wallet-onboarding-connection">Starting connection</span>:native?<NativeTorHealth health={torHealth} tone="dark" onToggleTor={onToggleTor} transportBusy={transportBusy} open={privacyPanel==='tor'} onOpenChange={onTorOpenChange}/>:<span className="wallet-onboarding-connection">Browser connection</span>}<AppUpdateNotice tone="dark"/></div>
+   <div className="app-header-status">{native&&!torHealth?<span className="wallet-onboarding-connection">Starting connection</span>:native?<NativeTorHealth health={torHealth} tone="dark" onToggleTor={onToggleTor} transportBusy={transportBusy} onCopyDiagnostics={onCopyDiagnostics} open={privacyPanel==='tor'} onOpenChange={onTorOpenChange}/>:<span className="wallet-onboarding-connection">Browser connection</span>}<AppUpdateNotice tone="dark"/></div>
    <details className="wallet-onboarding-privacy" open={privacyPanel==='privacy'} onToggle={event=>changePrivacyPanel({panel:'privacy',open:event.currentTarget.open})} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();changePrivacyPanel({panel:'privacy',open:false});event.currentTarget.querySelector('summary')?.focus();}}}><summary aria-controls={privacyId} aria-expanded={privacyPanel==='privacy'} onClick={event=>{event.preventDefault();changePrivacyPanel({panel:'privacy',open:privacyPanel!=='privacy'});}}>About your privacy<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m5 6 3 3 3-3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg></summary><div className="wallet-onboarding-privacy-menu" id={privacyId} aria-label="About your privacy" role="region" tabIndex={0}><p>{tor?'Wallet traffic uses Tor. Repeated identifiers and timing can still reveal links.':direct?'Tor is off. Your IP address and DNS lookups are exposed. Direct connections have no Tor circuit isolation.':native?'Your connection is still starting.':'This wallet uses your browser’s network connection. It does not start Tor. Your browser and network determine your network privacy.'} Deposits into and withdrawals from the private pool are public.</p></div></details>
   </footer>
   {children}

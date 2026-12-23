@@ -54,7 +54,7 @@ export const nativeLnurlFetch:typeof fetch=scopedFetch('lnurl');
 export const nativeClaimFetch:typeof fetch=scopedFetch('pool-sync');
 export const nativeReleaseFetch:typeof fetch=scopedFetch('release');
 export const nativeNetwork={
- status:():Promise<NativeStatus>=>connection().status(),start:(mode:NativeMode='tor'):Promise<NativeStatus>=>connection().start(mode),pause:(warm=false):Promise<NativeStatus>=>connection().pause(warm),
+ status:():Promise<NativeStatus>=>connection().status(),start:(mode:NativeMode='tor',fresh=false):Promise<NativeStatus>=>connection().start(mode,fresh),pause:(warm=false):Promise<NativeStatus>=>connection().pause(warm),
  hostMode:():Promise<NativeMode>=>connection().hostMode(),
  subscribe:(fn:(status:NativeStatus)=>void)=>connection().subscribe(fn),
  async check(signal:AbortSignal):Promise<void>{

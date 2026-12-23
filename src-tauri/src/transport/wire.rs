@@ -102,8 +102,21 @@ async fn connect_http(
     let stream = TlsConnector::from(tls)
         .connect(name, stream)
         .await
-        .map_err(|_| "private TLS verification failed")?;
+        .map_err(tls_failure)?;
     HttpConnection::new(stream).await
+}
+
+/// Only a refused certificate is a verification failure. A handshake that died on a socket the
+/// system cut is not, and calling it one sends a tester after the wrong cause.
+fn tls_failure(error: std::io::Error) -> String {
+    match error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        Some(rustls::Error::InvalidCertificate(_)) => "private TLS verification failed".into(),
+        Some(_) => "private TLS handshake failed".into(),
+        None => "private TLS connection failed".into(),
+    }
 }
 
 fn encoded(response: &Response<Incoming>) -> bool {
@@ -706,5 +719,26 @@ mod tests {
         drop(response);
         drop(driver);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn only_a_refused_certificate_is_reported_as_a_verification_failure() {
+        let wrapped = |error: rustls::Error| {
+            tls_failure(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        };
+        assert_eq!(
+            wrapped(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Expired
+            )),
+            "private TLS verification failed"
+        );
+        assert_eq!(
+            wrapped(rustls::Error::DecryptError),
+            "private TLS handshake failed"
+        );
+        assert_eq!(
+            tls_failure(std::io::ErrorKind::ConnectionReset.into()),
+            "private TLS connection failed"
+        );
     }
 }
