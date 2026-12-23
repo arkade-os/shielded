@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {setImmediate} from 'node:timers/promises';
 import test from 'node:test';
-import {NATIVE_WAKE_GAP_MS,NativeBridge,SseDecoder,encode64,watchNativeWake,type NativeBackend,type NativeEvent,type NativeStatus} from '../src/native/transport.ts';
+import {NATIVE_WAKE_GAP_MS,NativeBridge,SseDecoder,encode64,watchNativeWake,type NativeBackend,type NativeConnection,type NativeEvent,type NativeStatus,type NativeWakeCause} from '../src/native/transport.ts';
 import {NativePolicy} from '../src/native/policy.ts';
 import {rateLimitRemainingMs,reportRateLimit,retryAfterMs} from '../src/shielded/network-privacy.ts';
 
@@ -665,5 +666,35 @@ test('a page hidden while the device slept reports the gap when it comes back, a
  assert.deepEqual(causes,['timer'],'so the sleep is reported once the page is back');
  t.mock.timers.tick(1_000);
  assert.deepEqual(causes,['timer']);
+ stop();
+});
+
+test('a phone that changes network ends its sockets, and a speed estimate does not',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:21_000_000});
+ const network=offline(t,true);
+ const listeners=new Set<()=>void>();
+ const link={type:'wifi',addEventListener:(name:string,fn:()=>void)=>{if(name==='change')listeners.add(fn);},removeEventListener:(_name:string,fn:()=>void)=>{listeners.delete(fn);}} as unknown as NativeConnection&{type:string};
+ const causes:NativeWakeCause[]=[];
+ const stop=watchNativeWake(cause=>causes.push(cause),()=>true,globalThis,link);
+ const emit=()=>{for(const fn of [...listeners])fn();};
+ emit();assert.deepEqual(causes,[],'the same network reporting a new speed is not a change');
+ link.type='cellular';emit();assert.deepEqual(causes,['network']);
+ emit();assert.deepEqual(causes,['network'],'and the next event on that network is not another');
+ link.type='wifi';emit();assert.deepEqual(causes,['network','network']);
+ t.mock.timers.tick(1_000);assert.deepEqual(causes,['network','network'],'the change is not also a lost tick');
+ link.type='none';emit();assert.deepEqual(causes,['network','network'],'a handoff with nothing yet to reach is not the wake');
+ link.type='cellular';emit();assert.deepEqual(causes,['network','network','network'],'the network it found is');
+ stop();link.type='wifi';emit();network.emit('online');
+ assert.deepEqual(causes,['network','network','network']);assert.equal(listeners.size,0);
+ const host=readFileSync(new URL('../src-tauri/src/transport/mod.rs',import.meta.url),'utf8');
+ assert.match(host,/Self::Network => "network",/,'the host owns the word the page may send');
+});
+
+test('a page on a platform without navigator.connection still watches the rest',t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:22_000_000});
+ const network=offline(t,true);
+ const causes:NativeWakeCause[]=[];
+ const stop=watchNativeWake(cause=>causes.push(cause),()=>true,globalThis,undefined);
+ network.emit('online');assert.deepEqual(causes,['online']);
  stop();
 });

@@ -10,10 +10,10 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::watch;
 use tor_rtcompat::{
@@ -35,6 +35,16 @@ pub(super) type SocketRuntime = CompoundRuntime<
 
 /// When bytes last arrived on a socket.
 type Heard = Arc<Mutex<Option<Instant>>>;
+
+/// When the dials that are failing began to fail, on the clock a sleeping device cannot stop.
+pub(super) type Failing = Arc<Mutex<Option<SystemTime>>>;
+
+fn failed(failures: &AtomicU32, since: &Failing) {
+    failures.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut at) = since.lock() {
+        at.get_or_insert(SystemTime::now());
+    }
+}
 
 /// A socket that brought bytes this short a time before a cut has as long again to bring more. A
 /// phone that wakes can find bytes from before its sleep, so a dead socket may live this much longer.
@@ -64,6 +74,8 @@ pub(super) fn runtime(
     sockets: Arc<Sockets>,
     log: Arc<Diagnostics>,
     answered: Arc<AtomicBool>,
+    failures: Arc<AtomicU32>,
+    failing: Failing,
 ) -> Result<SocketRuntime, String> {
     let real = PreferredRuntime::current().map_err(|_| "Tor runtime unavailable")?;
     let provider = SocketProvider {
@@ -71,6 +83,8 @@ pub(super) fn runtime(
         sockets,
         log,
         answered,
+        failures,
+        failing,
     };
     Ok(real.with_tcp_provider(provider))
 }
@@ -82,6 +96,10 @@ pub(super) struct SocketProvider {
     log: Arc<Diagnostics>,
     /// Set once a relay answered this client.
     answered: Arc<AtomicBool>,
+    /// Dials that failed or were given up since the last one that opened. A device with no network
+    /// fails every one of them, which is how the host tells an outage from one busy relay.
+    failures: Arc<AtomicU32>,
+    failing: Failing,
 }
 
 pub(super) struct Socket {
@@ -113,6 +131,8 @@ fn cut() -> io::Error {
 /// most needs to see; without this the log holds nothing of it at all.
 struct Dialling<'log> {
     log: &'log Diagnostics,
+    failures: &'log AtomicU32,
+    failing: &'log Failing,
     at: Instant,
     returned: bool,
 }
@@ -120,6 +140,7 @@ struct Dialling<'log> {
 impl Drop for Dialling<'_> {
     fn drop(&mut self) {
         if !self.returned {
+            failed(self.failures, self.failing);
             self.log.relay(self.at.elapsed(), "cancelled");
         }
     }
@@ -216,11 +237,21 @@ impl NetStreamProvider<SocketAddr> for SocketProvider {
             let mut opened = *epoch.borrow();
             let mut dialling = Dialling {
                 log: &self.log,
+                failures: &self.failures,
+                failing: &self.failing,
                 at: Instant::now(),
                 returned: false,
             };
             let inner = NetStreamProvider::<SocketAddr>::connect(&self.real, address, options).await;
             dialling.returned = true;
+            if inner.is_ok() {
+                self.failures.store(0, Ordering::Relaxed);
+                if let Ok(mut at) = self.failing.lock() {
+                    *at = None;
+                }
+            } else {
+                failed(&self.failures, &self.failing);
+            }
             self.log.relay(
                 dialling.at.elapsed(),
                 if inner.is_ok() { "open" } else { "failed" },
@@ -272,11 +303,22 @@ mod tests {
     use futures_util::io::AsyncReadExt;
 
     fn provider(sockets: &Arc<Sockets>, log: &Arc<Diagnostics>) -> SocketProvider {
+        counting(sockets, log, Arc::default(), Arc::default())
+    }
+
+    fn counting(
+        sockets: &Arc<Sockets>,
+        log: &Arc<Diagnostics>,
+        failures: Arc<AtomicU32>,
+        failing: Failing,
+    ) -> SocketProvider {
         SocketProvider {
             real: PreferredRuntime::current().unwrap(),
             sockets: sockets.clone(),
             log: log.clone(),
             answered: Arc::default(),
+            failures,
+            failing,
         }
     }
 
@@ -379,11 +421,47 @@ mod tests {
     #[test]
     fn a_dial_that_never_returned_is_logged_when_it_is_dropped() {
         let log = Diagnostics::new(None);
+        let (failures, failing) = (AtomicU32::new(0), Failing::default());
         drop(Dialling {
             log: &log,
+            failures: &failures,
+            failing: &failing,
             at: Instant::now(),
             returned: false,
         });
         assert!(log.report("bootstrapping", "tor", 1).contains("relay cancelled"));
+        assert_eq!(failures.load(Ordering::Relaxed), 1);
+        assert!(failing.lock().unwrap().is_some(), "a dial given up begins the failing");
+    }
+
+    /// The count the host reads to tell a network that is gone from one relay that is busy.
+    #[tokio::test]
+    async fn failed_dials_are_counted_until_one_opens() {
+        let (sockets, log) = (Sockets::new(), Diagnostics::new(None));
+        let (failures, failing) = (Arc::new(AtomicU32::new(0)), Failing::default());
+        let dialler = counting(&sockets, &log, failures.clone(), failing.clone());
+        let options = tor_rtcompat::TcpConnectOptions::default();
+        let refused = {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap()
+        };
+        for expected in 1..=3 {
+            assert!(
+                NetStreamProvider::<SocketAddr>::connect(&dialler, &refused, &options)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(failures.load(Ordering::Relaxed), expected);
+            assert!(failing.lock().unwrap().is_some());
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepting = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+        NetStreamProvider::<SocketAddr>::connect(&dialler, &address, &options)
+            .await
+            .unwrap();
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+        assert!(failing.lock().unwrap().is_none(), "one dial that opens ends the failing");
+        drop(accepting.await.unwrap());
     }
 }

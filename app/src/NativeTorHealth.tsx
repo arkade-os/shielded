@@ -4,6 +4,9 @@ import type {NativeTorHealthState} from './native-tor-monitor.ts';
 import './native-tor-health.css';
 
 export const initialTorHealth:NativeTorHealthState={status:{phase:'idle',generation:0},check:'idle'};
+export const COPY_SAID_MS=2_000;
+export type CopySaid=''|'copied'|'failed';
+export const copyDiagnosticsState=(copy:()=>void|Promise<void>):Promise<CopySaid>=>Promise.resolve().then(copy).then(()=>'copied' as const,()=>'failed' as const);
 
 export function torPanelPosition(rect:{left:number;top:number;bottom:number},viewport:{width:number;height:number},tone:'light'|'dark'):CSSProperties{
  const edge=16,gap=10,width=Math.min(320,Math.max(0,viewport.width-edge*2)),left=Math.max(edge,Math.min(rect.left,viewport.width-width-edge)),below=Math.max(0,viewport.height-rect.bottom-gap-edge),above=Math.max(0,rect.top-gap-edge);
@@ -17,8 +20,9 @@ export function bindTorPanelDismiss(target:EventTarget,inside:(node:EventTarget|
  return()=>{target.removeEventListener('pointerdown',outside);target.removeEventListener('keydown',key);};
 }
 
-export default function NativeTorHealth({health=initialTorHealth,tone='light',onToggleTor,onReconnect,reconnectBusy=false,problem='',transportBusy=false,open:controlledOpen,onOpenChange,compact=false,onCopyDiagnostics}:{health?:NativeTorHealthState;tone?:'light'|'dark';onToggleTor?:()=>void;onReconnect?:()=>void;reconnectBusy?:boolean;problem?:string;transportBusy?:boolean;open?:boolean;onOpenChange?:(open:boolean)=>void;compact?:boolean;onCopyDiagnostics?:()=>void}){
+export default function NativeTorHealth({health=initialTorHealth,tone='light',onToggleTor,onReconnect,reconnectBusy=false,problem='',transportBusy=false,open:controlledOpen,onOpenChange,compact=false,onCopyDiagnostics}:{health?:NativeTorHealthState;tone?:'light'|'dark';onToggleTor?:()=>void;onReconnect?:()=>void;reconnectBusy?:boolean;problem?:string;transportBusy?:boolean;open?:boolean;onOpenChange?:(open:boolean)=>void;compact?:boolean;onCopyDiagnostics?:()=>void|Promise<void>}){
  const [localOpen,setLocalOpen]=useState(false),[position,setPosition]=useState<CSSProperties>({}),host=useRef<HTMLDivElement>(null),panel=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null),panelId=useId();
+ const [copySaid,setCopySaid]=useState<CopySaid>('');
  const hover=useRef<{open:boolean;timer?:ReturnType<typeof setTimeout>}>({open:false});
  const controlled=controlledOpen!==undefined,open=controlledOpen??localOpen,setOpen=useCallback((value:boolean)=>{if(!controlled)setLocalOpen(value);onOpenChange?.(value);},[controlled,onOpenChange]);
  const {status,check,checkedAt,latencyMs,attempt,retryAt}=health;
@@ -45,6 +49,7 @@ export default function NativeTorHealth({health=initialTorHealth,tone='light',on
  const hoverIn=(event:PointerEvent)=>{if(!compact||event.pointerType!=='mouse')return;clearTimeout(hover.current.timer);if(!open){hover.current.open=true;setPosition(place());setOpen(true);}};
  const hoverOut=(event:PointerEvent)=>{if(!compact||event.pointerType!=='mouse'||!hover.current.open)return;clearTimeout(hover.current.timer);hover.current.timer=setTimeout(()=>{hover.current.open=false;setOpen(false);},250);};
  useEffect(()=>{if(!open)hover.current.open=false;return()=>clearTimeout(hover.current.timer);},[open]);
+ useEffect(()=>{if(!copySaid)return;const timer=setTimeout(()=>setCopySaid(''),COPY_SAID_MS);return()=>clearTimeout(timer);},[copySaid]);
  useLayoutEffect(()=>{
   if(!open)return;
   const update=()=>setPosition(place());
@@ -73,7 +78,7 @@ export default function NativeTorHealth({health=initialTorHealth,tone='light',on
   {problem&&<p className="native-tor-problem">{problem}</p>}
   {onReconnect&&<button className="native-tor-switch native-tor-reconnect" type="button" disabled={transportBusy||reconnectBusy} onClick={()=>{if(!transportBusy&&!reconnectBusy){setOpen(false);onReconnect();}}}><span>Reconnect</span><span className="native-tor-reconnect-hint">{reconnectBusy?'After the payment in progress':direct?'Wallet reopens':'New Tor circuits, wallet reopens'}</span></button>}
   {onToggleTor&&<button className="native-tor-switch" type="button" role="switch" aria-checked={!direct} disabled={transportBusy} onClick={()=>{if(!transportBusy){setOpen(false);onToggleTor();requestAnimationFrame(()=>trigger.current?.focus());}}}><span>Use Tor</span><span className="native-tor-switch-track" aria-hidden="true"/></button>}
-  {onCopyDiagnostics&&<button className="native-tor-switch native-tor-reconnect" type="button" onClick={()=>{setOpen(false);onCopyDiagnostics();}}><span>Copy diagnostics</span><span className="native-tor-reconnect-hint">How long connections took and which failed. No addresses, amounts or times of day.</span></button>}
+  {onCopyDiagnostics&&<button className="native-tor-switch native-tor-reconnect" type="button" onClick={()=>{setCopySaid('');void copyDiagnosticsState(onCopyDiagnostics).then(setCopySaid);}}><span role="status" aria-live="polite">{copySaid==='copied'?'Copied':copySaid==='failed'?'Could not copy':'Copy diagnostics'}</span><span className="native-tor-reconnect-hint">How long connections took and which failed. No addresses, amounts or times of day.</span></button>}
   <p className="native-tor-privacy">{direct?'Your IP address and DNS lookups are exposed. Direct connections have no Tor circuit isolation.':'Separate Tor scopes protect unrelated wallet items. Repeated identifiers and timing can still reveal links. Wallet services may be unavailable even when Tor is connected.'}</p>
  </>;
  const content=<div ref={panel} className="native-tor-panel" id={panelId} role="region" aria-label="Connection details" data-tone={tone} style={position} onPointerEnter={hoverIn} onPointerLeave={hoverOut}>{body}</div>;

@@ -25,6 +25,7 @@ interface ServerState {receivers:LnurlReceiver[];pending?:string;current?:string
 interface ReceiveState {v:1;next:number;payouts:Destination[];servers:Record<string,ServerState>}
 interface LegacyState {v:1;receivers:LnurlReceiver[];pending?:string;payouts:LnurlPayout[]}
 export const WATCH_STARTUP_GRACE_MS=5_000;
+export const CLOSE_WRITE_GRACE_MS=1_500;
 export interface LnurlReceiveConfig {
  identity:Identity;companion:Wallet;journal:LnurlReceiveJournal;owner:string;pool:string;baseUrl?:string;domain?:string;fetch?:FetchImpl;fetchFor?:(signal:AbortSignal)=>FetchImpl;operator?:{serverPubKey:string;exitDelay:{type:'seconds'|'blocks';value:number}};now?:()=>number;
  signal?:AbortSignal;
@@ -102,6 +103,14 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
  const pendingWatches=new Map<string,{promise:Promise<void>;background:boolean;scripts:string[]}>();
  const token=()=>tokenOnce??=deriveSessionTokenForIdentity(config.identity,domain);
  const dataWork=<T>(work:Promise<T>)=>{pendingWrites.add(work);void work.then(()=>pendingWrites.delete(work),()=>pendingWrites.delete(work));return untilStopped(work);};
+ // A close that found data work in flight gives it this long to land: on a slow line a read or a
+ // write of a second is ordinary, and only work that outlasts the grace is worth refusing over.
+ const settling=async()=>{
+  if(!pendingWrites.size)return;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{await Promise.race([Promise.allSettled([...pendingWrites]),new Promise<void>(resolve=>{timer=setTimeout(resolve,CLOSE_WRITE_GRACE_MS);})]);}
+  finally{if(timer)clearTimeout(timer);}
+ };
  const queued=<T,>(fn:()=>Promise<T>):Promise<T>=>{const pending=tail.then(async()=>{
   if(disposed||abort.signal.aborted)throw new Error('Lightning address service is disposed');
   return fn();
@@ -501,7 +510,7 @@ export function createLnurlReceive(config:LnurlReceiveConfig){
   },
   async dispose(){
    disposed=true;if(timer)clearInterval(timer);timer=undefined;offEvents?.();config.signal?.removeEventListener('abort',stop);abort.abort();
-   closing??=(async()=>{await tail;if(pendingWrites.size)throw new Error('Wallet data is still finishing; reopen Shielded and retry the reset.');})().catch(error=>{closing=undefined;throw error;});
+   closing??=(async()=>{await tail;await settling();if(pendingWrites.size)throw new Error('Wallet data is still finishing; reopen Shielded and retry the reset.');})().catch(error=>{closing=undefined;throw error;});
    await closing;
   },
  };

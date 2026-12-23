@@ -21,17 +21,25 @@ export const NATIVE_WAKE_GAP_MS=10_000;
 // the signal. A hidden renderer throttles its own timer to about a minute, so a gap it finds counts
 // only above that and waits for the page to come back, which is also when a cut can be acted on.
 export const NATIVE_HIDDEN_WAKE_GAP_MS=90_000;
-export type NativeWakeCause='online'|'timer';
-export function watchNativeWake(wake:(cause:NativeWakeCause)=>void,visible:()=>boolean,win:EventTarget=globalThis):()=>void {
- let last=Date.now(),hidden=!visible(),lost=false;
+export type NativeWakeCause='online'|'timer'|'network';
+export type NativeConnection=EventTarget&{type?:string};
+// A phone going from Wi-Fi to its mobile network gets no `online` event, and its sockets are gone
+// all the same. Only a change of `type` counts: other platforms report speed estimates through the
+// same event and have no `type` at all.
+export function watchNativeWake(wake:(cause:NativeWakeCause)=>void,visible:()=>boolean,win:EventTarget=globalThis,link:NativeConnection|undefined=(globalThis.navigator as {connection?:NativeConnection}|undefined)?.connection):()=>void {
+ let last=Date.now(),hidden=!visible(),lost=false,kind=link?.type;
  const timer=setInterval(()=>{
   const at=Date.now(),gap=at-last,was=hidden;last=at;hidden=!visible();
   if(gap>=(was||hidden?NATIVE_HIDDEN_WAKE_GAP_MS:NATIVE_WAKE_GAP_MS))lost=true;
   if(lost&&!hidden){lost=false;wake('timer');}
  },1_000);
  const online=()=>{last=Date.now();lost=false;wake('online');};
+ // A handoff reports `none` first and the network it found a moment later; the host's cut has a
+ // quiet window, so the wake belongs to the second report.
+ const changed=()=>{const now=link?.type;if(now===undefined||now===kind)return;kind=now;if(now==='none')return;last=Date.now();lost=false;wake('network');};
  win.addEventListener('online',online);
- return()=>{clearInterval(timer);win.removeEventListener('online',online);};
+ link?.addEventListener('change',changed);
+ return()=>{clearInterval(timer);win.removeEventListener('online',online);link?.removeEventListener('change',changed);};
 }
 
 // Linked by hand rather than with AbortSignal.any: the oldest web views we still declare support for do not have it,

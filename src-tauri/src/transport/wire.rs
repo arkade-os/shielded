@@ -33,7 +33,10 @@ use url::Url;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(180);
 const STREAM_IDLE: Duration = Duration::from_secs(180);
-const UPDATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// A whole download, mirror and GitHub together. A dead one is already ended by `STREAM_IDLE`, so
+/// this only has to be longer than a slow line needs for the whole file, not longer than it may
+/// pause.
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 const UPDATE_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 /// A refusal body is a small error page or the pool's admission JSON, sent with its headers.
 /// A sixth of the 30s idle window that governs the connection it arrives on: several Tor round

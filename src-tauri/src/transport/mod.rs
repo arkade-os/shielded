@@ -44,6 +44,7 @@ pub enum WakeCause {
     Page,
     Online,
     Timer,
+    Network,
 }
 
 impl WakeCause {
@@ -52,6 +53,7 @@ impl WakeCause {
             Self::Page => "page",
             Self::Online => "online",
             Self::Timer => "timer",
+            Self::Network => "network",
         }
     }
 }

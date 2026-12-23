@@ -14,7 +14,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     task::{Context, Poll},
     time::{Duration, Instant, SystemTime},
@@ -118,6 +118,17 @@ const FRESH_DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 const AWAY_CUT: Duration = Duration::from_secs(10);
 /// One return arrives as a host resume, a page timer and an online event; they are one cut.
 const WAKE_QUIET: Duration = Duration::from_secs(5);
+/// Arti books every failed dial on the guard it was for and rests that guard for half a minute or
+/// more, each further failure longer, so an outage leaves minutes of rest behind it while a client
+/// built afterwards carries none. This many failures with none open between them say the network
+/// was gone, not that one relay was busy.
+const RENEW_AFTER_FAILED_DIALS: u32 = 3;
+/// Measured: a new client costs 22 to 33 s before the first answer, while a client whose dials
+/// failed for ten seconds answers again in 1.5 to 11 s by itself. Only a gap that has lasted this
+/// long is worth a new client; below it the wait is the cheaper of the two.
+const RENEW_AFTER_FAILING_FOR: Duration = Duration::from_secs(30);
+/// A network that comes and goes must not rebuild the client each time it flickers.
+const RENEW_QUIET: Duration = Duration::from_secs(60);
 const WARM_PAUSE: Duration = Duration::from_secs(30);
 const DIRECTORY_INITIAL_DELAY: Duration = Duration::from_secs(1);
 const DIRECTORY_RETRY_ATTEMPTS: u32 = 8;
@@ -162,6 +173,11 @@ pub(super) struct Session {
     relay_answered: Arc<AtomicBool>,
     /// The limit the newest client was given.
     circuit_timeout_ms: i32,
+    /// Dials of the current client that failed since the last one that opened.
+    relay_failures: Arc<AtomicU32>,
+    relay_failing: sockets::Failing,
+    /// When the host last built a client of its own accord, on the clock a sleep cannot stop.
+    renewed: Option<SystemTime>,
     /// When the app last went away, on the clock that keeps running while a device sleeps.
     left: Option<SystemTime>,
     /// When the sockets were last ended, so one return cannot end them again while the client is
@@ -504,6 +520,9 @@ impl Inner {
                 circuit_opened: None,
                 relay_answered: Arc::default(),
                 circuit_timeout_ms: CIRCUIT_TIMEOUT_MS,
+                relay_failures: Arc::default(),
+                relay_failing: sockets::Failing::default(),
+                renewed: None,
                 left: None,
                 cut: None,
                 bootstrap_cancel: None,
@@ -667,7 +686,7 @@ impl Inner {
         session.warm_from_generation = None;
     }
 
-    pub fn resumed(&self) -> Result<NativeStatus, String> {
+    pub fn resumed(self: &Arc<Self>) -> Result<NativeStatus, String> {
         let away = {
             let mut session = self.lock()?;
             session.native_foreground = true;
@@ -687,27 +706,61 @@ impl Inner {
         self.status()
     }
 
-    /// Ends every silent socket Arti holds, and all connections kept for reuse. No generation
-    /// moves, so the wallet stays open; direct mode holds no Arti socket to end.
-    pub fn wake(&self, cause: &'static str) -> Result<NativeStatus, String> {
-        let mut session = self.lock()?;
-        let again = session.cut.is_some_and(|cut| {
-            SystemTime::now()
-                .duration_since(cut)
-                .is_ok_and(|quiet| quiet < WAKE_QUIET)
-        });
-        if !again && session.mode == NativeMode::Tor && session.client.is_some() {
-            session.cut = Some(SystemTime::now());
-            self.sockets.cut();
-            let mut idle = 0;
-            for scope in session.scopes.values_mut() {
-                if matches!(scope.context, ConnectionContext::Tor(_)) {
-                    idle += i64::from(scope.http.take().is_some());
-                }
-            }
-            self.log.cut(cause, idle);
+    /// Ends every silent socket Arti holds, and all connections kept for reuse. The wallet stays
+    /// open unless every dial of this client failed while the network was gone, in which case the
+    /// host builds a new one the way a press does; direct mode holds no Arti socket to end.
+    pub fn wake(self: &Arc<Self>, cause: &'static str) -> Result<NativeStatus, String> {
+        let (status, work) = self.wake_prepared(cause)?;
+        if let Some(work) = work {
+            // A sync command has no runtime of its own, as pause and suspend already assume.
+            let _ = tauri::async_runtime::spawn(work.run());
         }
-        Ok(session.status())
+        Ok(status)
+    }
+
+    fn wake_prepared(
+        self: &Arc<Self>,
+        cause: &'static str,
+    ) -> Result<(NativeStatus, Option<StartupWork>), String> {
+        let mode = {
+            let mut session = self.lock()?;
+            let again = session.cut.is_some_and(|cut| {
+                SystemTime::now()
+                    .duration_since(cut)
+                    .is_ok_and(|quiet| quiet < WAKE_QUIET)
+            });
+            if !again && session.mode == NativeMode::Tor && session.client.is_some() {
+                session.cut = Some(SystemTime::now());
+                self.sockets.cut();
+                let mut idle = 0;
+                for scope in session.scopes.values_mut() {
+                    if matches!(scope.context, ConnectionContext::Tor(_)) {
+                        idle += i64::from(scope.http.take().is_some());
+                    }
+                }
+                self.log.cut(cause, idle);
+            }
+            let renew = !again
+                && session.phase == "ready"
+                && session.mode == NativeMode::Tor
+                && session.relay_failures.load(Ordering::Relaxed) >= RENEW_AFTER_FAILED_DIALS
+                && session.failing_for().is_some_and(|for_| for_ >= RENEW_AFTER_FAILING_FOR)
+                && session.renewed.is_none_or(|at| {
+                    SystemTime::now()
+                        .duration_since(at)
+                        .is_ok_and(|quiet| quiet >= RENEW_QUIET)
+                });
+            if !renew {
+                return Ok((session.status(), None));
+            }
+            session.renewed = Some(SystemTime::now());
+            session.mode
+        };
+        self.log.phase("renew", cause);
+        match self.prepare_start(mode, DRAIN_TIMEOUT, false, true)? {
+            PreparedStart::Ready(status) => Ok((status, None)),
+            PreparedStart::Pending { work, .. } => Ok((self.status()?, work)),
+        }
     }
 
     pub fn diagnostics(&self) -> Result<String, String> {
@@ -956,6 +1009,8 @@ impl Inner {
         let started = Instant::now();
         let replacing = existing.is_none();
         let answered = Arc::new(AtomicBool::new(false));
+        let failures = Arc::new(AtomicU32::new(0));
+        let failing = sockets::Failing::default();
         let client = match existing {
             Some(client) => client,
             None => {
@@ -982,6 +1037,8 @@ impl Inner {
                     self.sockets.clone(),
                     self.log.clone(),
                     answered.clone(),
+                    failures.clone(),
+                    failing.clone(),
                 )?)
                     .config(config)
                     .bootstrap_behavior(BootstrapBehavior::Manual)
@@ -999,6 +1056,8 @@ impl Inner {
             if replacing {
                 session.circuit_opened = None;
                 session.relay_answered = answered;
+                session.relay_failures = failures;
+                session.relay_failing = failing;
             }
             client.set_dormant(DormantMode::Normal);
         }
@@ -1325,6 +1384,11 @@ impl Inner {
 }
 
 impl Session {
+    fn failing_for(&self) -> Option<Duration> {
+        let at = (*self.relay_failing.lock().ok()?)?;
+        SystemTime::now().duration_since(at).ok()
+    }
+
     fn complete(&mut self, id: &str) {
         self.cancelled.remove(id);
         if self.completed.insert(id.into()) {
@@ -1787,7 +1851,14 @@ mod tests {
 
     fn unbootstrapped(inner: &Inner) -> Client {
         TorClient::with_runtime(
-            sockets::runtime(inner.sockets.clone(), inner.log.clone(), Arc::default()).unwrap(),
+            sockets::runtime(
+                inner.sockets.clone(),
+                inner.log.clone(),
+                Arc::default(),
+                Arc::default(),
+                Arc::default(),
+            )
+            .unwrap(),
         )
             .config(inner.tor_config(CIRCUIT_TIMEOUT_MS).unwrap())
             .bootstrap_behavior(BootstrapBehavior::Manual)
@@ -2465,8 +2536,14 @@ mod tests {
         assert_eq!(next(), CIRCUIT_TIMEOUT_MS, "the device had no network");
         let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let answered = inner.lock().unwrap().relay_answered.clone();
-        let sockets =
-            sockets::runtime(inner.sockets.clone(), inner.log.clone(), answered).unwrap();
+        let sockets = sockets::runtime(
+            inner.sockets.clone(),
+            inner.log.clone(),
+            answered,
+            Arc::default(),
+            Arc::default(),
+        )
+        .unwrap();
         let _open = tor_rtcompat::NetStreamProvider::<std::net::SocketAddr>::connect(
             &sockets,
             &relay.local_addr().unwrap(),
@@ -2697,6 +2774,112 @@ mod tests {
         inner.resumed().unwrap();
         assert_eq!(inner.sockets.cuts(), 1);
         assert!(inner.lock().unwrap().native_foreground);
+    }
+
+    fn failed_dials(inner: &Arc<Inner>, count: u32) {
+        failing_dials(inner, count, RENEW_AFTER_FAILING_FOR + Duration::from_secs(1));
+    }
+
+    fn failing_dials(inner: &Arc<Inner>, count: u32, failing_for: Duration) {
+        let session = inner.lock().unwrap();
+        session.relay_failures.store(count, Ordering::Relaxed);
+        *session.relay_failing.lock().unwrap() = Some(SystemTime::now() - failing_for);
+    }
+
+    #[tokio::test]
+    async fn a_short_gap_in_the_network_keeps_the_client_it_has() {
+        let inner = ready();
+        failing_dials(
+            &inner,
+            RENEW_AFTER_FAILED_DIALS,
+            RENEW_AFTER_FAILING_FOR - Duration::from_secs(1),
+        );
+        let (status, work) = inner.wake_prepared("online").unwrap();
+        assert_eq!((status.generation, status.phase.as_str()), (1, "ready"));
+        assert!(work.is_none());
+        assert_eq!(inner.sockets.cuts(), 1, "the sockets are ended all the same");
+    }
+
+    /// The case the lab measured: a minute without a network, every dial failed, and the guards
+    /// Arti marked down keep resting long after the network is back. A client built afterwards
+    /// carries none of those rests, so the host builds one without waiting for a press.
+    #[tokio::test]
+    async fn a_network_back_after_failed_dials_gets_a_new_client_without_a_press() {
+        let inner = ready();
+        inner.lock().unwrap().circuit_opened = Some(false);
+        failed_dials(&inner, RENEW_AFTER_FAILED_DIALS);
+        let (status, work) = inner.wake_prepared("online").unwrap();
+        assert_eq!((status.generation, status.phase.as_str()), (2, "bootstrapping"));
+        assert_eq!(inner.sockets.cuts(), 1);
+        assert!(inner.lock().unwrap().client.is_none(), "never two clients");
+        let limit = {
+            let session = inner.lock().unwrap();
+            circuit_timeout_ms(
+                session.circuit_timeout_ms,
+                session.circuit_opened,
+                session.relay_answered.load(Ordering::Relaxed),
+            )
+        };
+        assert_eq!(
+            limit, CIRCUIT_TIMEOUT_MS,
+            "a client that reached no relay must not widen the limit"
+        );
+        assert!(inner.diagnostics().unwrap().contains("online phase renew"));
+        work.unwrap()
+            .run_with_bootstrap(|_, _, _, _| std::future::ready(Ok(())))
+            .await;
+        assert_eq!(inner.status().unwrap().phase, "ready");
+    }
+
+    #[tokio::test]
+    async fn a_wake_after_fewer_failed_dials_only_ends_the_sockets() {
+        let inner = ready();
+        failed_dials(&inner, RENEW_AFTER_FAILED_DIALS - 1);
+        let (status, work) = inner.wake_prepared("timer").unwrap();
+        assert_eq!((status.generation, status.phase.as_str()), (1, "ready"));
+        assert!(work.is_none());
+        assert_eq!(inner.sockets.cuts(), 1);
+    }
+
+    /// A network that flickers arrives as one return after another; each one would otherwise throw
+    /// the client that is still being built away.
+    #[tokio::test]
+    async fn the_host_builds_no_second_client_of_its_own_within_the_quiet_minute() {
+        let inner = ready();
+        failed_dials(&inner, RENEW_AFTER_FAILED_DIALS);
+        assert!(inner.wake_prepared("online").unwrap().1.is_some());
+        let client = unbootstrapped(&inner);
+        {
+            let mut session = inner.lock().unwrap();
+            session.phase = "ready";
+            session.client = Some(client);
+            session.cut = Some(SystemTime::now() - (WAKE_QUIET + Duration::from_secs(1)));
+        }
+        failed_dials(&inner, RENEW_AFTER_FAILED_DIALS);
+        assert!(inner.wake_prepared("online").unwrap().1.is_none());
+        inner.lock().unwrap().renewed =
+            Some(SystemTime::now() - (RENEW_QUIET + Duration::from_secs(1)));
+        inner.lock().unwrap().cut = Some(SystemTime::now() - (WAKE_QUIET + Duration::from_secs(1)));
+        assert!(inner.wake_prepared("online").unwrap().1.is_some());
+    }
+
+    /// A press is the one thing that may rebuild a client the host has not seen fail, so a session
+    /// that is not ready, or not on Tor, is left to the start it is already running.
+    #[tokio::test]
+    async fn only_a_ready_tor_session_builds_a_client_of_its_own() {
+        let inner = ready();
+        failed_dials(&inner, RENEW_AFTER_FAILED_DIALS);
+        inner.lock().unwrap().phase = "bootstrapping";
+        assert!(inner.wake_prepared("resume").unwrap().1.is_none());
+        {
+            let mut session = inner.lock().unwrap();
+            session.phase = "ready";
+            session.mode = NativeMode::Direct;
+            // Otherwise the quiet window of the cut above, and not the mode, is what refuses.
+            session.cut = None;
+        }
+        assert!(inner.wake_prepared("resume").unwrap().1.is_none());
+        assert_eq!(inner.lock().unwrap().generation, 1);
     }
 
     #[tokio::test]
@@ -2933,6 +3116,27 @@ mod tests {
             assert!(left.contains(words), "{words} is missing in {left}");
         }
         assert!(!left.contains("cancelled"), "{left}");
+    }
+
+    #[test]
+    fn an_outage_writes_one_failed_dial_and_counts_the_rest() {
+        let log = Diagnostics::new(None);
+        log.relay(Duration::from_millis(40), "open");
+        for _ in 0..200 {
+            log.relay(Duration::from_millis(5), "failed");
+        }
+        log.relay(Duration::from_millis(5), "cancelled");
+        log.relay(Duration::from_millis(40), "open");
+        let report = log.report("ready", "tor", 1);
+        assert_eq!(report.matches("relay failed").count(), 1, "{report}");
+        assert_eq!(report.matches("relay cancelled").count(), 0, "{report}");
+        assert_eq!(report.matches("relay open").count(), 2, "{report}");
+        // A dial whose line is left out still has to carry the minute's counts into the log.
+        log.pretend_a_minute_passed_with(0);
+        log.relay(Duration::from_millis(5), "open");
+        let counted = log.report("ready", "tor", 1);
+        assert!(counted.contains("counters relay-failed 0ms 201"), "{counted}");
+        assert_eq!(counted.matches("relay open").count(), 2, "{counted}");
     }
 
     /// The minute's counts are written by whichever entry comes after it. A wallet wiped at that

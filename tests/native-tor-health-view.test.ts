@@ -10,7 +10,7 @@ import {sheets,walletSource,withTokens} from './fixtures/styles.ts';
 import {readErrorText} from '../app/src/shielded-page.ts';
 
 registerHooks({load:(url,context,next)=>url.endsWith('.css')?{format:'module',source:'export {}',shortCircuit:true}:next(url,context)});
-const {default:NativeTorHealth,torPanelPosition}=await import('../app/src/NativeTorHealth.tsx');
+const {default:NativeTorHealth,torPanelPosition,copyDiagnosticsState}=await import('../app/src/NativeTorHealth.tsx');
 const render=(health:NativeTorHealthState,transportBusy=false)=>renderToStaticMarkup(createElement(NativeTorHealth,{health,transportBusy,onToggleTor:()=>{}}));
 
 test('the native connection panel paints above the wallet surface',()=>{
@@ -148,4 +148,18 @@ test('every secure-connection failure the host can name has words for the person
   const text=readErrorText(new FetchError('Network request failed: GET '+url,{url,method:'GET',cause}));
   assert.match(text,/Wallet data may be out of date\. \S/,`${cause} reaches a person without a reason`);
  }
+});
+
+test('the copy button says whether it copied, keeps the panel open, and says it out loud',async()=>{
+ assert.equal(await copyDiagnosticsState(()=>{}),'copied');
+ assert.equal(await copyDiagnosticsState(async()=>{}),'copied');
+ assert.equal(await copyDiagnosticsState(()=>Promise.reject(new Error('clipboard refused'))),'failed');
+ assert.equal(await copyDiagnosticsState(()=>{throw new Error('clipboard refused');}),'failed');
+ const html=renderToStaticMarkup(createElement(NativeTorHealth,{health:{status:{phase:'ready',generation:1},check:'ok'},onCopyDiagnostics:()=>{}}));
+ assert.match(html,/<span role="status" aria-live="polite">Copy diagnostics<\/span>/);
+ const source=readFileSync(new URL('../app/src/NativeTorHealth.tsx',import.meta.url),'utf8');
+ assert.match(source,/onClick=\{\(\)=>\{setCopySaid\(''\);void copyDiagnosticsState\(onCopyDiagnostics\)\.then\(setCopySaid\);\}\}/,'the press no longer closes the panel it reports into');
+ assert.match(source,/copySaid==='copied'\?'Copied':copySaid==='failed'\?'Could not copy':'Copy diagnostics'/);
+ assert.match(source,/setTimeout\(\(\)=>setCopySaid\(''\),COPY_SAID_MS\)/);
+ assert.match(readFileSync(new URL('../app/src/NativeWallet.tsx',import.meta.url),'utf8'),/const copyDiagnostics=useCallback\(async\(\)=>\{(?:(?!catch)[\s\S])*?\},\[\]\);/,'a copy that failed reaches the button instead of being swallowed');
 });

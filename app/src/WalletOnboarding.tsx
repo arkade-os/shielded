@@ -26,7 +26,7 @@ export interface WalletOnboardingProps {
  torHealth?:NativeTorHealthState;
  onToggleTor?:()=>void;
  transportBusy?:boolean;
- onCopyDiagnostics?:()=>void;
+ onCopyDiagnostics?:()=>void|Promise<void>;
  reconnectLabel?:string;
  passkey?:{onCreate:(words:PasskeyWordCount)=>void;onRestore:()=>void};
  passkeyUnavailable?:string;

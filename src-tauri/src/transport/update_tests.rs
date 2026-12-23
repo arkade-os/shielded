@@ -93,7 +93,14 @@ fn ready() -> Arc<Inner> {
     .build()
     .unwrap();
     let client = TorClient::with_runtime(
-        super::sockets::runtime(inner.sockets.clone(), inner.log.clone(), Arc::default()).unwrap(),
+        super::sockets::runtime(
+            inner.sockets.clone(),
+            inner.log.clone(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        )
+        .unwrap(),
     )
         .config(config)
         .bootstrap_behavior(BootstrapBehavior::Manual)
@@ -932,4 +939,79 @@ async fn release_scopes_only_allow_the_pinned_metadata_endpoint() {
                 .is_err()
         );
     }
+}
+
+/// A phone on a slow line needs far longer than half an hour for a whole package, and the next try
+/// starts from zero, so the whole download is given three hours.
+#[tokio::test(start_paused = true)]
+async fn a_download_that_brings_a_piece_every_two_minutes_finishes_after_forty() {
+    let package = vec![b'p'; 20];
+    let inner = ready();
+    let lease = register(&inner, "update-slow");
+    let destination = Staging::new();
+    let (client, server) = tokio::io::duplex(4096);
+    let peer = tokio::spawn(async move {
+        let mut peer = BufReader::new(server);
+        headers(&mut peer).await;
+        peer.get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+            .await
+            .unwrap();
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            peer.get_mut().write_all(b"p").await.unwrap();
+        }
+    });
+    let started = tokio::time::Instant::now();
+    let mut client = Some(client);
+    download_with(
+        &lease,
+        &asset(&package),
+        &github(),
+        &mut destination.create().await,
+        &|_| {},
+        |checked| {
+            let stream = lease.test_stream(client.take().unwrap());
+            async move { send_http(stream, http_request(checked)?).await }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(40 * 60));
+    assert_eq!(std::fs::read(&destination.0).unwrap(), package);
+    peer.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_download_that_stops_is_ended_by_the_idle_limit() {
+    let inner = ready();
+    let lease = register(&inner, "update-stalled");
+    let destination = Staging::new();
+    let (client, server) = tokio::io::duplex(4096);
+    let peer = tokio::spawn(async move {
+        let mut peer = BufReader::new(server);
+        headers(&mut peer).await;
+        peer.get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\np")
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    });
+    let started = tokio::time::Instant::now();
+    let mut client = Some(client);
+    let failure = download_with(
+        &lease,
+        &asset(&vec![b'p'; 20]),
+        &github(),
+        &mut destination.create().await,
+        &|_| {},
+        |checked| {
+            let stream = lease.test_stream(client.take().unwrap());
+            async move { send_http(stream, http_request(checked)?).await }
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10 * 60), "{failure}");
+    peer.abort();
 }

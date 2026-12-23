@@ -3,7 +3,7 @@ import {test,type TestContext} from 'node:test';
 import {setImmediate as flush} from 'node:timers/promises';
 import {MnemonicIdentity,SingleKey,type CreateContractParams,type Wallet} from '@arkade-os/sdk';
 import {bech32m,hex} from '@scure/base';
-import {CHECK_EVERY_MS,HD_REFUSED,METHODS_NOT_WITHDRAWN,METHODS_REFUSED,RECOVERY_BATCH,RECOVERY_GAP,ROTATE_AFTER_MS,SEALED_RECOVERY,createLnurlReceive,privateReceiveNotice,receiveBranch,receiveDestination,type LnurlPayout} from '../src/shielded/lnurl-receive.ts';
+import {CHECK_EVERY_MS,CLOSE_WRITE_GRACE_MS,HD_REFUSED,METHODS_NOT_WITHDRAWN,METHODS_REFUSED,RECOVERY_BATCH,RECOVERY_GAP,ROTATE_AFTER_MS,SEALED_RECOVERY,createLnurlReceive,privateReceiveNotice,receiveBranch,receiveDestination,type LnurlPayout} from '../src/shielded/lnurl-receive.ts';
 import {deferred} from './fixtures/deferred.ts';
 
 const mnemonic='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -278,13 +278,13 @@ test('a page cancellation inherited by the address service prevents registration
  assert.equal(f.requests.length,0);assert.equal(f.watched.length,0);assert.equal(f.scans(),0);
 });
 
-test('disposing an address activation reports blocked payout registration without hanging',async()=>{
+test('disposing an address activation reports blocked payout registration after a bounded wait',async()=>{
  const f=setup();let entered!:()=>void,signal:AbortSignal|undefined;const waiting=new Promise<void>(resolve=>{entered=resolve;}),never=new Promise<void>(()=>{});
  const service=createLnurlReceive({...f.config,onPayouts:async(_rows,next)=>{signal=next;entered();await never;}}),activation=service.ensureUnified();
  await waiting;
  let timer:ReturnType<typeof setTimeout>|undefined;
  try{
-  await assert.rejects(Promise.race([service.dispose(),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error('dispose waited for payout registration')),250);})]),/still finishing/);
+  await assert.rejects(Promise.race([service.dispose(),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error('dispose waited for payout registration')),CLOSE_WRITE_GRACE_MS+250);})]),/still finishing/);
   await assert.rejects(activation,/disposed/);
    assert.equal(signal?.aborted,true);
  }finally{if(timer)clearTimeout(timer);}
@@ -298,7 +298,7 @@ test('a payout registration rejected after disposal is already handled',async()=
  await assert.rejects(activation,/disposed/);
 });
 
-test('disposing during a blocked contract watch does not wait for the IndexedDB operation',async()=>{
+test('disposing during a blocked contract watch waits only the close grace for the IndexedDB operation',async()=>{
  const f=setup();let entered!:()=>void,release!:()=>void,finished!:()=>void,saves=0;
  const waiting=new Promise<void>(resolve=>{entered=resolve;}),late=new Promise<void>(resolve=>{release=resolve;}),done=new Promise<void>(resolve=>{finished=resolve;});
  const save=f.config.journal.saveReceiveState;
@@ -311,7 +311,7 @@ test('disposing during a blocked contract watch does not wait for the IndexedDB 
  await waiting;
  let timer:ReturnType<typeof setTimeout>|undefined;
  try{
-  await assert.rejects(Promise.race([service.dispose(),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error('dispose waited for contract creation')),250);})]),/still finishing/);
+  await assert.rejects(Promise.race([service.dispose(),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error('dispose waited for contract creation')),CLOSE_WRITE_GRACE_MS+250);})]),/still finishing/);
   await assert.rejects(activation,/disposed/);
   const savesAtDisposal=saves;release();await done;await new Promise(resolve=>setImmediate(resolve));
   assert.equal(saves,savesAtDisposal);assert.equal(f.registered.length,0);assert.equal(f.bound().length,0);
@@ -1416,4 +1416,15 @@ test('a recover that rejects with a method error has already saved the alias',as
  assert.equal(await f.service.current(),undefined);
  await assert.rejects(f.service.recover(),{message:METHODS_REFUSED});
  assert.equal((await f.service.current())?.handle,'alice');
+});
+
+test('a close on a slow line waits for the write it found in flight instead of talking about a reset',async()=>{
+ const f=setup();let entered!:()=>void,land!:()=>void;
+ const waiting=new Promise<void>(resolve=>{entered=resolve;}),slow=new Promise<void>(resolve=>{land=resolve;});
+ (f.config.companion as unknown as {getContractManager:()=>Promise<unknown>}).getContractManager=async()=>{entered();await slow;return {createContract:async()=>{},onContractEvent:()=>()=>{}};};
+ const service=createLnurlReceive(f.config),activation=service.ensureUnified();
+ await waiting;
+ setTimeout(land,CLOSE_WRITE_GRACE_MS/3);
+ await service.dispose();
+ await assert.rejects(activation,/disposed/);
 });

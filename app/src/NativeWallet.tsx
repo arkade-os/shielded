@@ -397,13 +397,11 @@ export default function NativeWallet(){
   }).catch(cause=>{const closed=paused!==undefined&&attempt.current===paused;if(!closed&&(active.current!==current||attempt.current!==mine))return;fail(cause);void pause();if(closed)retryLater();});
    },[open,pause,pageForeground]);
  // The host's log holds no wallet data, so the page only adds what it alone knows about the device.
- const copyDiagnostics=useCallback(()=>{
-  void (async()=>{
-   const report=await invoke<string>('native_diagnostics');
-   const engine=/(?:Chrome|AppleWebKit)\/[\d.]+/.exec(navigator.userAgent)?.[0]??'webview unknown';
-   const platform=typeof __NATIVE_PLATFORM__==='string'?__NATIVE_PLATFORM__:'unknown';
-   await writeWalletClipboard(`${installedBuild()??'Build unknown'} · ${platform} · ${engine}\n${report}`);
-  })().catch(()=>{});
+ const copyDiagnostics=useCallback(async()=>{
+  const report=await invoke<string>('native_diagnostics');
+  const engine=/(?:Chrome|AppleWebKit)\/[\d.]+/.exec(navigator.userAgent)?.[0]??'webview unknown';
+  const platform=typeof __NATIVE_PLATFORM__==='string'?__NATIVE_PLATFORM__:'unknown';
+  await writeWalletClipboard(`${installedBuild()??'Build unknown'} · ${platform} · ${engine}\n${report}`);
  },[]);
  const reconnect=useCallback(()=>{
   if(transition.current||creating.current||setupOperation.current)return;

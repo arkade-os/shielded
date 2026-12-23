@@ -118,6 +118,7 @@ struct Counters {
     failures: u64,
     slow: u64,
     relays: u64,
+    relay_failures: u64,
     cuts: u64,
 }
 
@@ -132,6 +133,7 @@ struct State {
     counted: Instant,
     foreground: bool,
     relay_ms: Option<u64>,
+    relay_opened: Option<bool>,
     circuit_ms: i32,
     cleared: Option<Instant>,
 }
@@ -179,6 +181,7 @@ impl Diagnostics {
                 counted: Instant::now(),
                 foreground: true,
                 relay_ms: None,
+                relay_opened: None,
                 circuit_ms: 0,
                 cleared: None,
             }),
@@ -200,6 +203,10 @@ impl Diagnostics {
             return;
         }
         self.push(&mut state, purpose, step, result, duration, value);
+        self.counted(&mut state);
+    }
+
+    fn counted(&self, state: &mut State) {
         if state.counted.elapsed() < COUNTERS_EVERY {
             return;
         }
@@ -211,11 +218,12 @@ impl Diagnostics {
             ("failed", counters.failures),
             ("slow", counters.slow),
             ("relays", counters.relays),
+            ("relay-failed", counters.relay_failures),
             ("cuts", counters.cuts),
         ] {
-            self.push(&mut state, "host", Step::Counters, result, Duration::ZERO, count as i64);
+            self.push(state, "host", Step::Counters, result, Duration::ZERO, count as i64);
         }
-        self.write(&state);
+        self.write(state);
     }
 
     fn push(
@@ -280,6 +288,7 @@ impl Diagnostics {
         state.previous = String::new();
         state.counters = Counters::default();
         state.relay_ms = None;
+        state.relay_opened = None;
         state.cleared = Some(Instant::now());
         let Some(path) = &self.file else {
             return Ok(());
@@ -336,16 +345,24 @@ impl Diagnostics {
     }
 
     pub(super) fn relay(&self, duration: Duration, result: &'static str) {
-        if let Some(mut state) = self.state.lock().ok().filter(|state| !state.left_behind(duration)) {
-            state.counters.relays += 1;
-            if result == "open" {
-                // The first one, not the latest: it is the number the head holds against the limit.
-                state.relay_ms.get_or_insert(duration.as_millis() as u64);
-            }
+        let open = result == "open";
+        let Some(mut state) = self.state.lock().ok().filter(|state| !state.left_behind(duration))
+        else {
+            return;
+        };
+        state.counters.relays += 1;
+        if open {
+            // The first one, not the latest: it is the number the head holds against the limit.
+            state.relay_ms.get_or_insert(duration.as_millis() as u64);
+        } else {
+            state.counters.relay_failures += 1;
         }
-        if duration >= SLOW || result != "open" {
-            self.record("relay", Step::Relay, result, duration, 0);
+        // An outage dials hundreds of times and every one of them fails, which would push
+        // everything else out of the log, so only the turn from one kind to the other is written.
+        if state.relay_opened.replace(open) != Some(open) || (open && duration >= SLOW) {
+            self.push(&mut state, "relay", Step::Relay, result, duration, 0);
         }
+        self.counted(&mut state);
     }
 
     pub(super) fn connect(&self, purpose: &'static str, duration: Duration, result: &'static str) {
