@@ -105,7 +105,8 @@ function record(step, item, { from, to, limit = LIMIT, outcome, ...more }) {
   const end = to ?? now(), during = events.slice(first).filter(event => event.t >= from && event.t <= end);
   const said = during.map(event => [seconds(event.t - from), [event.connection, event.title, event.balance, event.live, event.sheet && `in the sheet: ${event.sheet}`].filter(Boolean).join(' · ')]).filter(([, text], index, list) => text !== list[index - 1]?.[1]);
   const stall = Math.max(0, ...stalls.filter(item => item.t >= from && item.t <= end).map(item => item.ms));
-  const row = { step, item, start: new Date(from).toISOString(), end: new Date(end).toISOString(), seconds: to === undefined ? null : seconds(to - from), outcome: outcome ?? (to === undefined ? `not within ${limit} s` : 'ok'), ...more, ...(stall && { silent: seconds(stall) }), said: said.slice(-25) };
+  const errors = [...new Set(during.flatMap(event => [event.connection, ...event.live.split(' | ')]).filter(text => PROBLEM.test(text)).map(text => text.slice(0, 160)))];
+  const row = { step, item, start: new Date(from).toISOString(), end: new Date(end).toISOString(), seconds: to === undefined ? null : seconds(to - from), outcome: outcome ?? (to === undefined ? `not within ${limit} s` : 'ok'), ...more, ...(errors.length && { errors }), ...(stall && { silent: seconds(stall) }), said: said.slice(-25) };
   rows.push(row); save();
   console.log(`${step} | ${item} | ${row.seconds ?? '-'} | ${row.outcome}${more.words ? ` | ${more.words.slice(0, 300)}` : ''}`);
   return row;
@@ -184,16 +185,17 @@ async function refresh(step, item, from, { limit = LIMIT, fromRelease = false } 
     await device.ready(page);
     const spot = await page.run('window.__lab.spot()').catch(() => undefined), mark = now(), dragged = state().dragged;
     if (!spot) {
-      if (await find(/^Close$/i, '[role=dialog]')) { note(`${step}: a sheet was open and is closed first`); await press(/^Close$/i, { root: '[role=dialog]' }).catch(() => {}); }
+      if (await find(/^Close$/i, SHEET)) { note(`${step}: a sheet was open and is closed first`); await press(/^Close$/i, { root: SHEET }).catch(() => {}); }
       await sleep(1000);
       continue;
     }
+    // With a mouse a pull selects the words under it, and the next one would drag them. One click takes the selection away. Step 4 shows what happens without it.
+    if (platform === 'windows' && !fromRelease) await device.tap(page, spot);
     await device.pull(page, spot);
     pulls++;
     const began = await waitFor(event => event.pull, mark, (now() - mark) / 1000 + 2);
     if (!began) {
       if (state().dragged > dragged) note(`${step}: pull ${pulls} dragged the selected words and did not refresh`);
-      // With a mouse, one click takes a selection away.
       if (platform === 'windows') await device.tap(page, spot);
       await sleep(1000);
       continue;
@@ -214,18 +216,31 @@ async function choose() {
   if (await find(/^(Continue|Next)$/i)) await press(/^(Continue|Next)$/i);
   return t;
 }
-async function receive(step, from, both) {
+const TABS = '[role=tablist]', SHEET = '[role=dialog]';
+async function openReceive() {
   await press(/^Receive$/i, { root: 'nav[aria-label="Wallet navigation"]' });
-  if (!await find(/^(Shielded|Private)\b/i, '[role=tablist]')) await press(/^Other ways to receive/i, { limit: 5 }).catch(() => {});
+  if (!await find(/^(Shielded|Private)\b/i, TABS)) await press(/^Other ways to receive/i, { limit: 5 }).catch(() => {});
+}
+/** Opens Receive and waits for the addresses. Soon after a start it opens on another address and stays there, so the Lightning tab is pressed. */
+async function receive(step, from, { both, each } = {}) {
+  let looked = now();
+  await openReceive();
   if (both) {
-    await press(/^(Shielded|Private)\b/i, { root: '[role=tablist]' });
+    await press(/^(Shielded|Private)\b/i, { root: TABS });
     await reach(step, 'shielded address shows', event => event.shielded, from);
   }
-  // Soon after a start the sheet opens on another address and stays there, so the tab is pressed.
-  await press(/^(Unified|Lightning)\b/i, { root: '[role=tablist]' });
-  await reach(step, 'Lightning address shows', event => event.lightning, from);
+  await press(/^(Unified|Lightning)\b/i, { root: TABS });
+  await reach(step, 'Lightning address shows', event => event.lightning, from, { each: async () => {
+    await each?.();
+    if (now() - looked < 3000) return;
+    looked = now();
+    // The page can open the wallet again by itself, and the sheet is gone then.
+    if (!isHome(state()) || await find(/^Close$/i, SHEET)) return;
+    note(`${step}: ${seconds(now() - from)} s after the start the Receive sheet is gone, so it is opened again`);
+    try { await openReceive(); await press(/^(Unified|Lightning)\b/i, { root: TABS }); } catch (error) { note(`${step}: ${error.message}`); }
+  } });
   await shot(`${step} receive`);
-  await press(/^Close$/i);
+  if (await find(/^Close$/i, SHEET)) await press(/^Close$/i, { root: SHEET });
 }
 
 async function firstStart(step) {
@@ -239,7 +254,7 @@ async function firstStart(step) {
     await press(/^Use Tor$/i);
     cause = (await press(/^Turn off Tor and reconnect$/i)).t;
   }
-  await reach(step, 'a wallet can be created', event => event.create === 'ready', cause);
+  await reach(step, 'a wallet can be created', event => event.create === 'ready' && (mode === 'tor' || /direct/i.test(event.connection)), cause);
   await reach(step, 'says connected', connected, cause);
   await shot(`${step} connected`);
 }
@@ -247,7 +262,7 @@ async function firstStart(step) {
 async function newWallet(step) {
   const { t } = await press(/^Create (a )?(new )?wallet$/i, { limit: 60 });
   await reach(step, 'balance shows', isHome, t, { each: choose });
-  await receive(step, t, true);
+  await receive(step, t, { both: true });
   await reach(step, 'up to date', upToDate, t);
   await reach(step, 'says connected', connected, t);
   await shot(`${step} home`);
@@ -276,7 +291,7 @@ async function coldRestarts(step) {
       if (name !== offer) { offer = name; since = now(); } else if (name && now() - since > 10_000 && pressed.length < 3) { await press(OFFER); pressed.push(name); since = now(); }
     };
     await paints(step, from);
-    if (await reach(step, 'balance shows', isHome, from, { each })) await receive(step, from, false);
+    if (await reach(step, 'balance shows', isHome, from, { each })) await receive(step, from, { each });
     await reach(step, 'says connected', connected, from, { each });
     const fresh = await reach(step, 'up to date', upToDate, from, { each });
     if (!fresh && await reconnect(step)) pressed.push('Reconnect in the connection panel');
@@ -294,13 +309,15 @@ async function pulls(step) {
 }
 
 async function away(step) {
-  for (const [name, time] of [['60 s', 60], ['5 min', 300]]) {
+  for (const [name, time, others] of [['60 s', 60], ['5 min', 300], ...(platform === 'android' ? [['60 s in other apps', 60, true]] : [])]) {
     await settle(step);
     const before = await device.alive();
     await device.away();
+    // Android freezes an app soon after two others were in front of it, and not while only the home screen is.
+    if (others) await device.others();
     await sleep(time * 1000);
     if (before !== await device.alive()) note(`${step} ${name}: the system ended the app meanwhile`);
-    else note(`${step} ${name}: at the end the system had ${await device.frozen(before) ? 'frozen the app' : 'the app still running'}`);
+    else note(`${step} ${name}: at the end the system had ${await device.frozen(before)}`);
     const from = now();
     if (before !== await device.alive()) { page.drop(); first = events.length; doc = seen = 0; }
     await device.back();
@@ -319,7 +336,7 @@ async function networkGone(step) {
       if (spot) await device.pull(page, spot);
     }
     await watch(gone + time * 1000 - 5000);
-    record(step, `${name}: while it is gone`, { from: gone, outcome: 'says', words: (await look()).text, picture: await shot(`${step} ${name} gone`) });
+    record(step, `${name}: while it is gone`, { from: gone, outcome: 'says', words: `${state().connection} · ${state().live || 'nothing else about it'}`, picture: await shot(`${step} ${name} gone`) });
     await watch(gone + time * 1000);
     const from = now();
     await device.network(true);
@@ -355,14 +372,7 @@ async function diagnostics(step) {
   if (!await find(DIAL)) await settle(step);
   await press(DIAL);
   await sleep(500);
-  if (!await find(/^Copy diagnostics\b/i)) {
-    note(`${step}: this version has no "Copy diagnostics"`);
-    await press(DIAL);
-    await press(/^Receive$/i, { root: 'nav[aria-label="Wallet navigation"]' });
-    await press(/^Copy (address|payment link)$/i);
-    await sleep(1500);
-    return note(`${step}: a copied address comes back as "${await pasted()}"`);
-  }
+  if (!await find(/^Copy diagnostics\b/i)) return note(`${step}: this version has no "Copy diagnostics"`);
   const { t } = await press(/^Copy diagnostics\b/i);
   await sleep(1500);
   const text = await pasted();

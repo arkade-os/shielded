@@ -44,12 +44,10 @@ export function phone(kept, note) {
 
   return {
     shell,
-    emulator: (...words) => raw(['emu', ...words]).then(text => text.replace(/\s+/g, ' ')),
     async prepare() {
       // Only the lab's own shell becomes root, for the delay on the line. The app runs as it always does.
-      await raw(['root']).catch(error => note(`root: ${error.output}`));
-      await sleep(3000);
-      await raw(['wait-for-device']);
+      for (let i = 0; i < 6 && await shell('id -u').catch(() => '') !== '0'; i++) { await raw(['root']).catch(() => {}); await sleep(3000); await raw(['wait-for-device']); }
+      if (await shell('id -u') !== '0') note('the lab is not root, so it cannot slow the line down');
       await raw(['install', '-r', join(kept, 'app.apk')], { timeout: 300_000 });
       activity = (await shell(`cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${name}`)).split('\n').pop().trim();
       note(`Android ${await shell('getprop ro.build.version.release')}, WebView ${(await shell('dumpsys webviewupdate | grep -m1 "Current WebView package"')).replace(/^.*?:\s*/, '')}, ${await shell('uname -r')}`);
@@ -83,7 +81,8 @@ export function phone(kept, note) {
       }
       return undefined;
     },
-    frozen: async pid => (await shell(`cat /sys/fs/cgroup/uid_*/pid_${pid}/cgroup.freeze`).catch(() => '')) === '1',
+    async others() { for (const app of ['android.settings.SETTINGS', 'android.intent.action.DIAL']) { await shell(`am start -a ${app}`).catch(error => note(`${app} did not open: ${error.output}`)); await sleep(3000); } },
+    frozen: async pid => ({ 0: 'the app still running', 1: 'frozen the app' })[await shell(`cat /sys/fs/cgroup$(grep ^0:: /proc/${pid}/cgroup | cut -d: -f3)/cgroup.freeze`).catch(() => '')] ?? 'the app in a state the lab cannot read',
     /** Every packet the phone sends leaves `extra` ms later, on Wi-Fi and on mobile data, so every round trip takes that much longer. */
     delay: extra => shell(['eth0', 'wlan0'].map(line => extra ? `tc qdisc replace dev ${line} root netem delay ${extra}ms limit 10000` : `tc qdisc del dev ${line} root`).join('; ')),
     // Not on the page: the round trip the system measures on every open connection of the phone, and the time Tor allows a circuit, as it saved it.
@@ -152,7 +151,7 @@ export function pc(kept, note) {
     picture: async page => Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' }, 30_000)).data, 'base64'),
     network: on => firewall(on),
     online: async () => true,
-    frozen: async () => false,
+    frozen: async () => 'the app still running',
     learned: () => readFile(join(process.env.APPDATA, 'io.arkade.shielded', 'tor', 'state', 'state', 'circuit_timeouts.json'), 'utf8').catch(() => ''),
     crashes: async () => '',
     async why() {

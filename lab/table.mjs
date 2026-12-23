@@ -27,5 +27,7 @@ for (const platform of new Set(jobs.map(job => job.platform))) for (const mode o
 }
 const missed = jobs.flatMap(job => job.rows.filter(row => row.outcome !== 'ok').map(row => `- ${job.name}: ${row.step}, ${row.item}: ${text(row.outcome)}${row.words ? `. On the screen: ${text(row.words).slice(0, 260)}` : ''}${row.picture ? ` (${text(row.picture)})` : ''}`));
 if (missed.length) console.log(`\n## What did not get there, and what the page says without a network\n\n${missed.join('\n')}`);
+const errors = jobs.flatMap(job => job.rows.filter(row => row.errors).map(row => `- ${job.name}: ${row.step}, ${row.item}: ${row.errors.map(text).join('; ')}`));
+if (errors.length) console.log(`\n## Errors shown on the way\n\n${errors.join('\n')}`);
 const notes = jobs.flatMap(job => job.notes.map(({ at, text: said }) => `- ${job.name} at ${at} s: ${text(said).slice(0, 400)}`));
 if (notes.length) console.log(`\n<details><summary>Notes</summary>\n\n${notes.join('\n')}\n\n</details>`);
