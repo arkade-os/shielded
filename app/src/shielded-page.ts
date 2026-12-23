@@ -168,7 +168,8 @@ function retryablePageError(error:unknown){
  if(!(error instanceof Error))return false;
  const status=(error as Error&{status?:number}).status;
  if(status!==undefined)return status===408||status===429||status>=500;
- return isRetryableProviderError(error)||rateLimitHolding()||/^The pool did not answer \((?:5\d\d|network error)\)\.$/.test(error.message);
+ // A sealed read whose three relay attempts brought nothing is as transient as a 5xx; outcome-unknown stays final, since the pool may have run it.
+ return isRetryableProviderError(error)||rateLimitHolding()||rejected(error,'unavailable')||/^The pool did not answer \((?:5\d\d|network error)\)\.$/.test(error.message);
 }
 export async function retryPageRead<T>(read:()=>Promise<T>,signal:AbortSignal,options:PageRetry={}):Promise<T|undefined>{
  // Unbounded by default: the startup readers are single-flight on a 60 s-capped ladder, so their load is already paced.

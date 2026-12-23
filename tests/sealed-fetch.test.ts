@@ -1,22 +1,26 @@
 import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {setFlagsFromString} from 'node:v8';
+import {runInNewContext} from 'node:vm';
 import {base64} from '@scure/base';
 import {finalizeEvent,generateSecretKey,type Event} from 'nostr-tools/pure';
 import {addressOf,NOSTR_ANSWER_KIND,NOSTR_REQUEST_KIND,readRequest,statusEvent} from '../packages/protocol/src/nostr-carrier.ts';
 import {createOhttpGateway,type OhttpOpen} from '../src/rollup/ohttp-gateway.ts';
 import {generateOhttpKey,loadOhttpKey} from '../src/rollup/ohttp-keys.ts';
 import {startNostrCarrier} from '../src/rollup/nostr-carrier.ts';
-import {createSealedFetch,SealedFetchError} from '../src/shielded/sealed-fetch.ts';
+import {rateLimitRemainingMs} from '../src/shielded/network-privacy.ts';
+import {createSealedFetch,LANE_HOST_READS,LANE_IN_FLIGHT,LANE_POOL,LANE_READS,SealedFetchError} from '../src/shielded/sealed-fetch.ts';
 import {createNostrBus} from './fixtures/nostr-bus.ts';
 
-const A='wss://a.example',B='wss://b.example',C='wss://c.example',D='wss://d.example';
+const A='wss://a.example',B='wss://b.example',C='wss://c.example',D='wss://d.example',READS=31;
 const ARK='https://ark.example/v1/info',POOL='https://pool.example',LOOPBACK='http://127.0.0.1:9',SPEND={method:'POST',headers:{'content-type':'application/json'},body:'{"id":"ab"}'};
 const until=async(ok:()=>boolean)=>{for(let i=0;i<500&&!ok();i++)await sleep(10);assert.ok(ok(),'the condition never held');};
 const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const holding=(reply=()=>Response.json({ok:true}))=>{let release=()=>{};const held=new Promise<Response>(resolve=>{release=()=>resolve(reply());});return {held,release};};
 const failsWith=(code:SealedFetchError['code'])=>(error:unknown)=>error instanceof SealedFetchError&&error.code===code;
 const timers=()=>process.getActiveResourcesInfo().filter(type=>type==='Timeout').length;
+setFlagsFromString('--expose-gc');const collect=runInNewContext('gc') as ()=>void;
 // The bus delivers on zero-delay timers; firing them in place keeps a relay hop from costing mocked time, so only the waits move the clock.
 const flush=async(t:TestContext)=>{for(let i=0;i<8;i++){t.mock.timers.tick(0);await settle();}};
 const advance=async(t:TestContext,ms:number)=>{await flush(t);for(let at=0;at<ms;at+=1000){t.mock.timers.tick(1000);await flush(t);}};
@@ -28,10 +32,10 @@ const finish=async<T>(t:TestContext,pending:Promise<T>)=>{
 };
 const FORBIDDEN=['accept-charset','accept-encoding','access-control-request-headers','access-control-request-method','connection','content-length','cookie','cookie2','date','dnt','expect','host','keep-alive','origin','referer','set-cookie','te','trailer','transfer-encoding','upgrade','via'];
 
-type Rig={relays?:string[];reply?:()=>Response|Promise<Response>;gateway?:Partial<Parameters<typeof createOhttpGateway>[0]>;open?:OhttpOpen}&Pick<Parameters<typeof createSealedFetch>[0],'pick'|'timeoutMs'|'getTimeoutMs'|'attempts'|'random'|'authorized'>;
+type Rig={relays?:string[];reply?:(url:string)=>Response|Promise<Response>;gateway?:Partial<Parameters<typeof createOhttpGateway>[0]>;open?:OhttpOpen}&Pick<Parameters<typeof createSealedFetch>[0],'pick'|'timeoutMs'|'getTimeoutMs'|'attempts'|'random'|'authorized'>;
 async function rig(t:TestContext,{relays=[A,B],reply=()=>Response.json({ok:true}),gateway={},open,...options}:Rig={}){
  const key=(await loadOhttpKey((await generateOhttpKey()).env))!,calls:{url:string;init:RequestInit}[]=[],bus=createNostrBus();
- const upstream=(async(url:string,init:RequestInit)=>{calls.push({url,init});return reply();}) as unknown as typeof fetch;
+ const upstream=(async(url:string,init:RequestInit)=>{calls.push({url,init});return reply(url);}) as unknown as typeof fetch;
  const router=createOhttpGateway({key,upstreams:[{origin:'https://ark.example',prefix:'/v1/'}],poolOrigin:POOL,poolLoopback:LOOPBACK,gatewayToken:'token',fetch:upstream,...gateway});
  const carrier=startNostrCarrier({open:open??router.open,secret:key.nostrSecret,relays,pool:bus.pool});t.after(()=>carrier.close());await settle();
  const sends=t.mock.method(bus.pool,'publish'),sealedFetch=createSealedFetch({config:key.config,gateway:key.nostrPublic,origin:POOL,relays,pool:bus.pool,random:()=>0,...options});t.after(()=>sealedFetch.close());
@@ -176,6 +180,38 @@ test('a relay that did not acknowledge is benched for 5 minutes, and an acknowle
  r=0.99;await fetches([A]);
 });
 
+test('a relay that cannot be reached is put aside, though its subscription closes',{timeout:10_000},async t=>{
+ let clock=0;t.mock.method(performance,'now',()=>clock);
+ const g=await rig(t,{relays:[A,B,C],pick:1,gateway:{rate:1000},random:()=>0});
+ const fetches=async(...to:string[][])=>{const before=g.sentTo().length;assert.equal((await g.fetch(ARK)).status,200);assert.deepEqual(g.sentTo().slice(before),to);};
+ g.bus.relay(A).unreachable=true;
+ await fetches([A],[B]);
+ clock=299_999;await fetches([B]);
+});
+
+test('a relay that takes events but turns subscriptions away is put aside for 5 minutes, and one that was only cut is not',{timeout:10_000},async t=>{
+ let clock=0;t.mock.method(performance,'now',()=>clock);
+ const g=await rig(t,{relays:[A,B,C],pick:1,gateway:{rate:1000},random:()=>0});
+ const fetches=async(...to:string[][])=>{const before=g.sentTo().length;assert.equal((await g.fetch(ARK)).status,200);assert.deepEqual(g.sentTo().slice(before),to);};
+ g.bus.relay(A).turnsAway='auth-required: log in first';
+ await fetches([A],[B]);
+ clock=299_999;await fetches([B]);
+ assert.deepEqual([...g.fetch.refusals()],[[A,'auth-required: log in first']]);
+ clock=300_000;g.bus.relay(A).turnsAway=undefined;await fetches([A]);
+ g.bus.relay(A).deliver=false;const pending=fetches([A],[B]),sent=g.sentTo().length;await until(()=>g.sentTo().length>sent);
+ g.bus.drop(A);await pending;
+ void g.fetch(ARK).catch(()=>{});await until(()=>g.sentTo().length===sent+3);
+ assert.deepEqual(g.sentTo().at(-1),[A]);
+});
+
+test('an attempt whose last relay is cut while its publish is out ends there, not at its deadline',{timeout:10_000},async t=>{
+ const gate=holding(),g=await rig(t,{relays:[A],pick:1,getTimeoutMs:60_000,attempts:1});
+ Object.assign(g.bus.relay(A),{timesOut:true,deliver:false,okGate:gate.held});
+ const pending=g.fetch(ARK);await until(()=>g.sentTo().length===1);
+ g.bus.drop(A);gate.release();
+ await assert.rejects(pending,failsWith('unavailable'));
+});
+
 test('a round whose OK is still out when another relay brings the answer hedges nothing after the fetch',async t=>{
  const gate=holding(),g=await rig(t,{relays:[A,B,C],pick:1});g.bus.relay(A).refusesButDelivers=true;Object.assign(g.bus.relay(B),{timesOut:true,deliver:false,okGate:gate.held});
  assert.equal((await g.fetch(ARK)).status,200);assert.deepEqual(g.sentTo(),[[A],[B]],'A delivered as it refused, and B was still out at the answer');
@@ -256,6 +292,31 @@ test('a relay\'s OK with no message, or with any JSON for one, has taken the eve
  }
 });
 
+test('the client seals a request where WebCrypto has no X25519, as an older webview has none',async t=>{
+ const g=await rig(t,{relays:[A],pick:1});g.bus.relay(A).accept=false;
+ const named=(args:unknown[])=>args.some(arg=>(arg as {name?:string;algorithm?:{name?:string}})?.name==='X25519'||(arg as {algorithm?:{name?:string}})?.algorithm?.name==='X25519');
+ let asked=0;
+ for(const name of ['importKey','generateKey','deriveBits','deriveKey','exportKey'] as const){
+  const real=crypto.subtle[name] as (...args:unknown[])=>unknown;
+  t.mock.method(crypto.subtle,name,function(this:SubtleCrypto,...args:unknown[]){
+   if(!named(args))return real.apply(this,args);
+   asked++;return Promise.reject(new DOMException('Unrecognized algorithm name','NotSupportedError'));
+  });
+ }
+ await assert.rejects(g.fetch(ARK),failsWith('unavailable'),'it sealed and only the refusing relay ended it');
+ assert.deepEqual([asked,g.bus.attempted.length>0],[0,true],'the sealed bytes reached a relay without one call for the curve');
+});
+
+test('every small request is sealed to one size',async t=>{
+ const g=await rig(t,{relays:[A],pick:1});
+ const sizes=new Set<number>();
+ for(const [path,init] of [['/api/rollup/status',undefined],['/api/rollup/spends',{method:'POST',headers:{'content-type':'application/json'},body:'x'.repeat(1956)}],['/api/rollup/deposits',{method:'POST',headers:{'content-type':'application/json'},body:'x'.repeat(2440)}],[ARK,{method:'POST',headers:{'content-type':'application/json'},body:'x'.repeat(2974)}]] as const){
+  assert.equal((await g.fetch(path,init)).status,200,path);
+  sizes.add(base64.decode(g.sent().at(-1)!.content).length);
+ }
+ assert.deepEqual([...sizes],[3255],'everything up to an Arkade send of two coins seals to one size');
+});
+
 test('a request too large for one event is refused before publishing',async t=>{
  const g=await rig(t),before=g.bus.openSubscriptions();
  for(const size of [32<<10,40<<10,6<<20])await assert.rejects(g.fetch('/api/rollup/spends',{method:'POST',body:new Uint8Array(size)}),failsWith('too-large'),`${size} bytes`);
@@ -273,6 +334,281 @@ test('close() refuses new fetches and stops one in flight before its next attemp
  assert.deepEqual(g.sentTo(),[[A]],'nothing went out after close()');
 });
 
+test('a read that is done leaves nothing of itself behind',async t=>{
+ const g=await rig(t,{relays:[A,B],gateway:{rate:100_000,maxInFlight:256}}),left:WeakRef<object>[]=[];
+ // A plain wrapper, not t.mock.method, which would keep every event it recorded.
+ const mocked=g.bus.pool.publish as typeof g.bus.pool.publish&{mock:{resetCalls():void}},publish=mocked.bind(g.bus.pool);
+ g.bus.pool.publish=(urls,event)=>{left.push(new WeakRef(event));return publish(urls,event);};
+ for(let i=0;i<6;i++)await (await g.fetch(ARK)).arrayBuffer();
+ assert.equal(left.length,6);
+ g.bus.published.length=0;g.bus.attempted.length=0;mocked.mock.resetCalls();
+ await sleep(20);collect();collect();
+ assert.deepEqual(left.map(ref=>ref.deref()===undefined),Array.from(left,()=>true),'a request that ended is still held');
+});
+
+test('close() ends a read waiting out a host\'s cooling-off period',async t=>{
+ const HOLD='https://cooling.example';
+ const g=await rig(t,{relays:[A,B],gateway:{upstreams:[{origin:HOLD,prefix:'/v1/'}]},reply:()=>new Response('{"error":"slow down"}',{status:429,headers:{'retry-after':'20','content-type':'application/json'}})});
+ assert.equal((await g.fetch(HOLD+'/v1/info')).status,429);
+ assert.ok(rateLimitRemainingMs(HOLD)>10_000,'the host is held back');
+ const held=g.fetch(HOLD+'/v1/info');await sleep(20);
+ const at=performance.now();g.fetch.close();
+ await assert.rejects(held,failsWith('unavailable'));
+ assert.ok(performance.now()-at<3000,`it ended ${Math.round(performance.now()-at)} ms after close()`);
+});
+
+test('a read whose relays are cut starts its next attempt at once, on relays they do not hold',async t=>{
+ const g=await rig(t,{relays:[A,B,C,D],pick:1,getTimeoutMs:60_000});
+ const pending=g.fetch(ARK);await until(()=>g.requests().length===1);
+ g.bus.relay(A).deliver=false;const at=performance.now();g.bus.drop(A);
+ await until(()=>g.sentTo().length===2);const started=performance.now()-at;
+ assert.equal((await pending).status,200);
+ assert.ok(started<3000,`the next attempt started ${Math.round(started)} ms after the cut`);
+ assert.deepEqual(g.sentTo(),[[A],[B]]);
+});
+
+test('a read whose relay is cut while its OK is still out starts its next attempt at once',async t=>{
+ const gate=holding(),g=await rig(t,{relays:[A,B],pick:1,getTimeoutMs:60_000});
+ Object.assign(g.bus.relay(A),{deliver:false,okGate:gate.held});
+ const pending=g.fetch(ARK);await until(()=>g.sentTo().length===1);
+ g.bus.drop(A);await until(()=>g.sentTo().length===2);gate.release();
+ assert.equal((await pending).status,200);
+ assert.deepEqual(g.sentTo(),[[A],[B]]);
+});
+
+test('a submission a relay may have taken is never sent a second time when its relays are cut',async t=>{
+ const {held}=holding(),g=await rig(t,{relays:[A,B],pick:1,timeoutMs:60_000,reply:()=>held});
+ Object.assign(g.bus.relay(A),{timesOut:true});g.bus.relay(B).unreachable=true;
+ const pending=g.fetch('/api/rollup/spends',SPEND);await until(()=>g.calls.length===1);
+ const at=performance.now();g.bus.drop(A);
+ await assert.rejects(pending,failsWith('outcome-unknown'));
+ assert.ok(performance.now()-at<3000,`it ended ${Math.round(performance.now()-at)} ms after the cut`);
+ assert.deepEqual([g.sentTo(),g.calls.length],[[[A],[B]],1],'nothing went out past the round that may have carried it');
+});
+
+test('a submission a relay took is never sent a second time when its relays are cut, and it ends at once',async t=>{
+ const {held}=holding(),g=await rig(t,{relays:[A,B,C,D],pick:1,timeoutMs:60_000,reply:()=>held});
+ const pending=g.fetch('/api/rollup/spends',SPEND);await until(()=>g.calls.length===1);
+ const at=performance.now();g.bus.drop(A);
+ await assert.rejects(pending,failsWith('outcome-unknown'));
+ assert.ok(performance.now()-at<3000,`it ended ${Math.round(performance.now()-at)} ms after the cut`);
+ assert.deepEqual([g.sentTo(),g.calls.length],[[[A]],1],'the sealing a relay took went out once and the pool ran it once');
+});
+
+test('a submission whose OK is still out when its relay is cut is never sent a second time either',async t=>{
+ const upstream=holding(),gate=holding(),g=await rig(t,{relays:[A,B,C,D],pick:1,timeoutMs:60_000,reply:()=>upstream.held});
+ g.bus.relay(A).okGate=gate.held;
+ const pending=g.fetch('/api/rollup/spends',SPEND);await until(()=>g.calls.length===1);
+ g.bus.drop(A);await sleep(50);gate.release();
+ await assert.rejects(pending,failsWith('outcome-unknown'));
+ assert.deepEqual([g.sentTo(),g.calls.length],[[[A]],1],'a round still out is a round that may have carried it');
+});
+
+test('close() ends a read, a published submission and one sleeping after a status at once',async t=>{
+ let replies=0;const {held}=holding(),g=await rig(t,{relays:[A,B,C,D],pick:1,gateway:{maxInFlight:1},reply:()=>++replies===1?held:Response.json({ok:true})});
+ const first=g.fetch('/api/rollup/spends',SPEND);await until(()=>g.calls.length===1);
+ const sleeping=g.fetch('/api/rollup/spends',SPEND);await until(()=>g.statuses().length===1);
+ g.bus.relay(C).deliver=false;const read=g.fetch(ARK);await until(()=>g.sentTo().length===3);
+ const at=performance.now();g.fetch.close();
+ await assert.rejects(first,failsWith('outcome-unknown'));await assert.rejects(sleeping,failsWith('outcome-unknown'));await assert.rejects(read,failsWith('unavailable'));
+ assert.ok(performance.now()-at<500,`they ended after ${Math.round(performance.now()-at)} ms`);
+});
+
+test('a read lives through a short gap with no relay it can reach',async t=>{
+ const g=await rig(t,{relays:[A,B,C,D]});for(const url of [A,B,C,D])g.bus.relay(url).unreachable=true;
+ const back=setTimeout(()=>{for(const url of [A,B,C,D])g.bus.relay(url).unreachable=false;},300);t.after(()=>clearTimeout(back));
+ const at=performance.now();
+ assert.equal((await g.fetch(ARK)).status,200,'it was still trying when the relays came back');
+ assert.ok(performance.now()-at<3000,`it took ${Math.round(performance.now()-at)} ms`);
+});
+
+test('with no network at all three attempts end well under 3 s',async t=>{
+ const g=await rig(t,{relays:[A,B,C,D]});for(const url of [A,B,C,D])g.bus.relay(url).unreachable=true;
+ const at=performance.now();await assert.rejects(g.fetch(ARK),failsWith('unavailable'));
+ assert.ok(performance.now()-at<3000,`it took ${Math.round(performance.now()-at)} ms`);
+});
+
+test('a request holds one subscription per relay, whatever its attempts',async t=>{
+ const g=await rig(t,{relays:[A],pick:1,getTimeoutMs:150}),before=g.bus.openSubscriptions();g.bus.relay(A).deliver=false;
+ const pending=assert.rejects(g.fetch(ARK),failsWith('unavailable'));
+ await until(()=>g.requests().length===3);
+ assert.equal(g.bus.openSubscriptions()-before,1,'the attempts before this one gave up their place');
+ await pending;
+});
+
+test(`${READS} reads and a submission at once: never more than ${LANE_IN_FLIGHT} are under way, the submission waits for none of them, and relays that allow 19 subscriptions answer them all`,async t=>{
+ let busiest=0,open=0,release=()=>{};const held=new Promise<void>(resolve=>{release=resolve;});
+ const hosts=['https://one.example','https://two.example','https://three.example'];
+ const reply=()=>{open++;busiest=Math.max(busiest,open);return held.then(()=>{open--;return Response.json({ok:true});});};
+ const g=await rig(t,{relays:[A,B],gateway:{rate:1000,maxInFlight:256,upstreams:hosts.map(origin=>({origin,prefix:'/v1/'}))},reply});
+ for(const url of [A,B])g.bus.relay(url).subLimit=19;
+ const reads=Array.from({length:READS},(_,i)=>g.fetch(hosts[i%hosts.length]+'/v1/info'));
+ const spend=g.fetch('/api/rollup/spends',SPEND);
+ await until(()=>g.calls.some(call=>call.url.endsWith('/spends')));for(let i=0;i<5;i++)await settle();
+ assert.equal(g.calls.filter(call=>!call.url.endsWith('/spends')).length,LANE_READS-LANE_POOL,'the rest of the reads wait their turn');
+ release();
+ const answers=await Promise.all([...reads,spend]);
+ assert.deepEqual([...new Set(answers.map(answer=>answer.status))],[200],'every one of them was answered');
+ assert.ok(busiest<=LANE_IN_FLIGHT,`${busiest} were under way at once`);
+});
+
+test(`${READS} reads through relays that allow 19 subscriptions are answered when the gateway comes back`,async t=>{
+ let release=()=>{};const held=new Promise<void>(resolve=>{release=resolve;});
+ const g=await rig(t,{relays:[A,B],getTimeoutMs:1500,gateway:{rate:1000,maxInFlight:256},reply:async()=>{await held;return Response.json({ok:true});}});
+ for(const url of [A,B])g.bus.relay(url).subLimit=19;
+ const reads=Array.from({length:READS},()=>g.fetch(ARK));
+ setTimeout(release,2000);
+ assert.deepEqual([...new Set((await Promise.all(reads)).map(answer=>answer.status))],[200]);
+});
+
+test('each subscription of a request is closed once, however many attempts take the same relay',async t=>{
+ const g=await rig(t,{relays:[A],pick:1,getTimeoutMs:150}),closes:number[]=[];
+ const subscribe=g.bus.pool.subscribeMany.bind(g.bus.pool);
+ // nostr-tools lowers its count of open work on every close, so a second one would take it below zero.
+ g.bus.pool.subscribeMany=(urls,filter,params)=>{const sub=subscribe(urls,filter,params),at=closes.push(0)-1;return {close:()=>{closes[at]!++;sub.close();}};};
+ g.bus.relay(A).deliver=false;
+ await assert.rejects(g.fetch(ARK),failsWith('unavailable'));
+ assert.deepEqual(closes,[1,1,1],'three attempts, each subscription closed once');
+ g.bus.relay(A).turnsAway='rate-limited: too many subscriptions';
+ await assert.rejects(g.fetch(ARK),failsWith('unavailable'));
+ assert.deepEqual(closes.slice(3),[0,0,0],'and one the relay ended is not closed again');
+});
+
+test('a relay that answers late keeps its place, and one that says nothing loses it',async t=>{
+ const late=await rig(t,{relays:[A,B],pick:1});Object.assign(late.bus.relay(A),{timesOut:true,delayMs:30});late.bus.relay(B).deliver=false;
+ assert.equal((await late.fetch(ARK)).status,200);
+ assert.equal((await late.fetch(ARK)).status,200);
+ assert.deepEqual(late.sentTo().slice(2),[[A],[B]],'A delivered, so the next read went to it again');
+ const mute=await rig(t,{relays:[A,B],pick:1});Object.assign(mute.bus.relay(A),{timesOut:true,deliver:false});
+ assert.equal((await mute.fetch(ARK)).status,200);
+ assert.equal((await mute.fetch(ARK)).status,200);
+ assert.deepEqual(mute.sentTo(),[[A],[B],[B]],'A said nothing at all, so it was put aside');
+});
+
+test('the last reason a relay gave for turning an event away is kept',async t=>{
+ const g=await rig(t,{relays:[A,B],pick:1});Object.assign(g.bus.relay(A),{accept:false,refusal:'invalid: event creation date is too far off'});
+ assert.equal((await g.fetch(ARK)).status,200);
+ assert.deepEqual([...g.fetch.refusals()],[[A,'invalid: event creation date is too far off']]);
+});
+
+test('close() ends a request waiting its turn on the lane, and it never goes out',async t=>{
+ const g=await rig(t,{relays:[A],pick:1,getTimeoutMs:60_000});g.bus.relay(A).deliver=false;
+ const reads=Array.from({length:LANE_HOST_READS},()=>g.fetch(ARK).catch(()=>{}));
+ await until(()=>g.requests().length===LANE_HOST_READS);
+ const queued=g.fetch(ARK),at=performance.now();
+ g.fetch.close();
+ await assert.rejects(queued,failsWith('unavailable'));
+ assert.ok(performance.now()-at<3000,`it ended after ${Math.round(performance.now()-at)} ms`);
+ assert.equal(g.requests().length,LANE_HOST_READS,'the one that waited never published');
+ await Promise.all(reads);
+});
+
+test('reads that hang on one host hold back neither a submission nor a read of another',async t=>{
+ const SLOW='https://slow.example';
+ const g=await rig(t,{relays:[A,B],timeoutMs:60_000,getTimeoutMs:60_000,gateway:{rate:100_000,maxInFlight:256,upstreams:[{origin:SLOW,prefix:'/v1/'}]},
+  reply:url=>url.startsWith(SLOW)?new Promise<Response>(()=>{}):Response.json({ok:true})});
+ const stuck=Array.from({length:LANE_IN_FLIGHT+5},()=>g.fetch(SLOW+'/v1/info').catch(()=>{}));
+ await until(()=>g.calls.length===LANE_HOST_READS);for(let i=0;i<5;i++)await settle();
+ assert.equal(g.calls.length,LANE_HOST_READS,'one host takes only its share of the read places');
+ const at=performance.now(),poll=g.fetch('/api/rollup/spends/ab'),sign=g.fetch('/api/rollup/spends/ab/sign',SPEND);
+ assert.deepEqual([(await poll).status,(await sign).status],[200,200]);
+ assert.ok(performance.now()-at<1000,`the poll and the signature took ${Math.round(performance.now()-at)} ms`);
+ g.fetch.close();await Promise.all(stuck);
+});
+
+test('an abort reaches a request waiting its turn, and the place it never took stays free',async t=>{
+ const g=await rig(t,{relays:[A],pick:1,getTimeoutMs:60_000});g.bus.relay(A).deliver=false;
+ const stops=Array.from({length:LANE_HOST_READS},()=>new AbortController());
+ const reads=stops.map(stop=>g.fetch(ARK,{signal:stop.signal}).catch(()=>{}));
+ await until(()=>g.requests().length===LANE_HOST_READS);
+ const gone=new AbortController(),reason=new Error('stopped'),queued=g.fetch(ARK,{signal:gone.signal});
+ await settle();gone.abort(reason);
+ await assert.rejects(queued,error=>error===reason);
+ assert.equal(g.requests().length,LANE_HOST_READS,'the one that waited never published');
+ const next=g.fetch(ARK).catch(()=>{});stops[0]!.abort(reason);
+ await until(()=>g.requests().length===LANE_HOST_READS+1);
+ g.fetch.close();await Promise.all([...reads,next]);
+});
+
+test('a relay that answered keeps its place while an untried one is free',async t=>{
+ const gate=holding(),g=await rig(t,{relays:[A,B,C],pick:1,random:()=>0});
+ Object.assign(g.bus.relay(A),{timesOut:true,okGate:gate.held});
+ assert.equal((await g.fetch(ARK)).status,200);
+ assert.deepEqual(g.sentTo(),[[A]],'A brought the answer before its OK settled');
+ gate.release();await settle();
+ assert.equal((await g.fetch(ARK)).status,200);
+ assert.deepEqual(g.sentTo()[1],[A],'A answered, so it kept its place though its OK never came');
+});
+
+test('reads that hang on more than one host still leave the pool its places',async t=>{
+ const SLOW=['https://slow-one.example','https://slow-two.example'];
+ const g=await rig(t,{relays:[A,B],timeoutMs:60_000,getTimeoutMs:60_000,gateway:{rate:100_000,maxInFlight:256,upstreams:SLOW.map(origin=>({origin,prefix:'/v1/'}))},
+  reply:url=>url.startsWith(LOOPBACK)?Response.json({ok:true}):new Promise<Response>(()=>{})});
+ const stuck=SLOW.flatMap(origin=>Array.from({length:LANE_READS},()=>g.fetch(origin+'/v1/info').catch(()=>{})));
+ await until(()=>g.calls.length===LANE_READS-LANE_POOL);for(let i=0;i<5;i++)await settle();
+ assert.equal(g.calls.length,LANE_READS-LANE_POOL,'reads of other hosts take only their share');
+ assert.equal((await g.fetch('/api/rollup/spends/ab')).status,200);
+ g.fetch.close();await Promise.all(stuck);
+});
+
+test('submissions that hang elsewhere still leave the pool its places',async t=>{
+ const SLOW='https://slow-posts.example';
+ const g=await rig(t,{relays:[A,B],timeoutMs:60_000,getTimeoutMs:60_000,gateway:{rate:100_000,maxInFlight:256,upstreams:[{origin:SLOW,prefix:'/v1/'}]},
+  reply:url=>url.startsWith(LOOPBACK)?Response.json({ok:true}):new Promise<Response>(()=>{})});
+ const stuck=Array.from({length:LANE_IN_FLIGHT+5},()=>g.fetch(SLOW+'/v1/script/subscribe',SPEND).catch(()=>{}));
+ await until(()=>g.calls.length>=LANE_IN_FLIGHT-LANE_POOL);for(let i=0;i<5;i++)await settle();
+ assert.equal(g.calls.length,LANE_IN_FLIGHT-LANE_POOL,'submissions to other hosts take only their share');
+ const poll=g.fetch('/api/rollup/spends/ab'),sign=g.fetch('/api/rollup/spends/ab/sign',SPEND);
+ assert.deepEqual([(await poll).status,(await sign).status],[200,200]);
+ g.fetch.close();await Promise.all(stuck);
+});
+
+test('a 429 that comes back through the lane holds the reads to that host, and the pool\'s own admission limit does not',async t=>{
+ const HELD='https://held.example',ADMIT='https://admit.example';
+ for(const [origin,body] of [[ADMIT,'{"code":"admission-rate-limit"}'],[HELD,'{"error":"slow down"}']] as const){
+  const g=await rig(t,{gateway:{upstreams:[{origin,prefix:'/v1/'}]},reply:()=>new Response(body,{status:429,headers:{'retry-after':'1','content-type':'application/json'}})});
+  assert.equal((await g.fetch(origin+'/v1/info')).status,429,origin);
+ }
+ assert.equal(rateLimitRemainingMs(ADMIT),0,'the pool keeps its own, sharper cooldown for that one');
+ assert.ok(rateLimitRemainingMs(HELD)>0,'an edge refusal holds the host back');
+});
+
+test('a refusal that arrives while reads wait their turn holds them back too',async t=>{
+ const QUEUED='https://queued.example';let refusals=0;
+ const g=await rig(t,{relays:[A,B],gateway:{rate:100_000,maxInFlight:256,upstreams:[{origin:QUEUED,prefix:'/v1/'}]},
+  reply:()=>{refusals++;return new Response('{"error":"slow down"}',{status:429,headers:{'retry-after':'3','content-type':'application/json'}});}});
+ const reads=Array.from({length:LANE_HOST_READS*3},()=>g.fetch(QUEUED+'/v1/info').catch(()=>{}));
+ await until(()=>refusals>0);await sleep(300);
+ assert.ok(refusals<=LANE_HOST_READS,`${refusals} reads reached a host that had already refused`);
+ g.fetch.close();await Promise.all(reads);
+});
+
+test('a read under way when its host refuses another waits that out before its next attempt, and a late answer still ends it',async t=>{
+ for(const late of [false,true]){
+  const BUSY=`https://busy-${late}.example`,first=holding();let calls=0;
+  const g=await rig(t,{relays:[A,B],pick:1,getTimeoutMs:200,gateway:{rate:1000,upstreams:[{origin:BUSY,prefix:'/v1/'}]},
+   reply:()=>++calls===1?first.held:calls===2?new Response('{"error":"slow down"}',{status:429,headers:{'retry-after':'1','content-type':'application/json'}}):Response.json({ok:true})});
+  const pending=g.fetch(BUSY+'/v1/info');await until(()=>calls===1);
+  assert.equal((await g.fetch(BUSY+'/v1/info')).status,429);
+  await sleep(400);assert.equal(calls,2,'its first attempt is over, and the next one waits');
+  if(late)first.release();
+  assert.equal((await pending).status,200);
+  assert.deepEqual([calls,rateLimitRemainingMs(BUSY)>0],late?[2,true]:[3,false]);
+ }
+});
+
+test('a read that waits out its host between two attempts gives up its place meanwhile',async t=>{
+ const BUSY='https://busy.example',IDLE=['https://idle-one.example','https://idle-two.example'];let calls=0;
+ const g=await rig(t,{relays:[A,B],pick:1,getTimeoutMs:60_000,gateway:{rate:1000,maxInFlight:256,upstreams:[BUSY,...IDLE].map(origin=>({origin,prefix:'/v1/'}))},
+  reply:()=>++calls===2?new Response('{"error":"slow down"}',{status:429,headers:{'retry-after':'60','content-type':'application/json'}}):new Promise<Response>(()=>{})});
+ const waits=g.fetch(BUSY+'/v1/info').catch(()=>{});await until(()=>calls===1);
+ assert.equal((await g.fetch(BUSY+'/v1/info')).status,429);
+ g.bus.relay(A).unreachable=true;g.bus.drop(A);
+ const others=Array.from({length:LANE_READS-LANE_POOL},(_,i)=>g.fetch(IDLE[i%2]+'/v1/info').catch(()=>{}));
+ await until(()=>calls===2+others.length);
+ g.fetch.close();await Promise.all([waits,...others]);
+});
+
 test('a POST that went out ends outcome-unknown when its attempts run out, where a GET ends unavailable',async t=>{
  const g=await rig(t);for(const url of [A,B])g.bus.relay(url).unreachable=true;
  await assert.rejects(g.fetch('/api/rollup/spends',SPEND),failsWith('outcome-unknown'));await assert.rejects(g.fetch(ARK),failsWith('unavailable'));
@@ -284,8 +620,9 @@ test('close() ends a POST that went out as outcome-unknown, and one that never d
  t.mock.method(g.bus.pool,'publish',(urls:string[],event:Event)=>{const sent=publish(urls,event);g.fetch.close();return sent;});
  await assert.rejects(g.fetch('/api/rollup/spends',SPEND),failsWith('outcome-unknown'));await assert.rejects(g.fetch('/api/rollup/spends',SPEND),failsWith('unavailable'));
  assert.equal(g.sentTo().length,1,'neither its second attempt nor the second POST went out');
- const fresh=await rig(t),sealing=fresh.fetch('/api/rollup/spends',SPEND);fresh.fetch.close();
+ const fresh=await rig(t),sealing=fresh.fetch('/api/rollup/spends',SPEND),at=performance.now();fresh.fetch.close();
  await assert.rejects(sealing,failsWith('unavailable'));assert.equal(fresh.sentTo().length,0,'closed while it sealed, it never went out');
+ assert.ok(performance.now()-at<3000,`it ended ${Math.round(performance.now()-at)} ms after close()`);
 });
 
 test('a sealed fetch with no relay, a relay that is not a ws:// or wss:// URL, or a pick, attempt count or timeout under one, is refused when it is made',async()=>{

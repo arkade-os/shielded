@@ -2,16 +2,18 @@ import {matchFilter,matchFilters,type Filter} from 'nostr-tools/filter';
 import {verifyEvent,type Event} from 'nostr-tools/pure';
 import type {CarrierPool,RelayPool} from '../../src/rollup/nostr-carrier.ts';
 
-/** An in-memory relay network shaped like nostr-tools' pool: each URL is a channel, and a relay misbehaves as its options say. `unfiltered` makes it deliver everything. `stores` keeps what it delivers and hands a new subscription what matches, since included, except under limit:0, which `ignoresLimit` disregards. `okGate` holds back a pool publish's OK or rejection until it settles, never its delivery. `attempted` holds every event a relay was handed, refused ones included. */
+/** An in-memory relay network shaped like nostr-tools' pool: each URL is a channel, and a relay misbehaves as its options say. `unfiltered` makes it deliver everything. `stores` keeps what it delivers and hands a new subscription what matches, since included, except under limit:0, which `ignoresLimit` disregards. `okGate` holds back a pool publish's OK or rejection until it settles, never its delivery. `attempted` holds every event a relay was handed, refused ones included. `subLimit` takes a subscription past that many on the connection but sends it nothing, as a relay does that answers with a NOTICE the library ignores. `turnsAway` ends every new pool subscription with that reason, and takes events all the same. */
 export function createNostrBus(){
  type Sub={url:string;filters:Filter[];onevent:(event:Event)=>void;onclose:(reason:string)=>void};
- const relays=new Map<string,{accept:boolean;refusal?:string;deliver:boolean;delayMs:number;okGate?:Promise<unknown>;unfiltered:boolean;unreachable:boolean;timesOut:boolean;refusesButDelivers:boolean;claimsUnreachable:boolean;stores:boolean;ignoresLimit:boolean}>(),live=new Set<Sub>(),links=new Map<string,{alive:boolean}>(),published:Event[]=[],attempted:{url:string;event:Event}[]=[],stored=new Map<string,Event[]>(),unhandled:Error[]=[];
+ const relays=new Map<string,{accept:boolean;refusal?:string;deliver:boolean;delayMs:number;okGate?:Promise<unknown>;unfiltered:boolean;unreachable:boolean;timesOut:boolean;refusesButDelivers:boolean;claimsUnreachable:boolean;stores:boolean;ignoresLimit:boolean;subLimit:number;turnsAway?:string}>(),live=new Set<Sub>(),links=new Map<string,{alive:boolean}>(),published:Event[]=[],attempted:{url:string;event:Event}[]=[],stored=new Map<string,Event[]>(),unhandled:Error[]=[];
  const relay=(url:string)=>{
-  if(!relays.has(url))relays.set(url,{accept:true,deliver:true,delayMs:0,unfiltered:false,unreachable:false,timesOut:false,refusesButDelivers:false,claimsUnreachable:false,stores:false,ignoresLimit:false});
+  if(!relays.has(url))relays.set(url,{accept:true,deliver:true,delayMs:0,unfiltered:false,unreachable:false,timesOut:false,refusesButDelivers:false,claimsUnreachable:false,stores:false,ignoresLimit:false,subLimit:Number.POSITIVE_INFINITY});
   return relays.get(url)!;
  };
  const join=(sub:Sub)=>{
-  live.add(sub);const {stores,ignoresLimit,delayMs}=relay(sub.url);
+  const {stores,ignoresLimit,delayMs,subLimit}=relay(sub.url);
+  if([...live].filter(other=>other.url===sub.url).length>=subLimit)return;
+  live.add(sub);
   const kept=(stores?stored.get(sub.url)??[]:[]).filter(event=>sub.filters.some(filter=>(ignoresLimit||filter.limit!==0)&&matchFilter(filter,event)));
   if(kept.length)setTimeout(()=>{for(const event of kept)if(live.has(sub))sub.onevent(JSON.parse(JSON.stringify(event)));},delayMs);
  };
@@ -42,7 +44,7 @@ export function createNostrBus(){
    const subs:Sub[]=slots.map((url,i)=>({url,filters:[filter],
     onevent:event=>{if(!seen.has(event.id)){seen.add(event.id);params.onevent?.(event);}},
     onclose:reason=>{if(reasons[i])return;reasons[i]={url,reason};if(++closed===slots.length)params.onclose?.(reasons);}}));
-   for(const sub of subs){if(relay(sub.url).unreachable)queueMicrotask(()=>sub.onclose('connection failed'));else join(sub);}
+   for(const sub of subs){const {unreachable,turnsAway}=relay(sub.url),reason=unreachable?'connection failed':turnsAway;if(reason)queueMicrotask(()=>sub.onclose(reason));else join(sub);}
    return {close:()=>{for(const sub of subs)if(live.delete(sub))sub.onclose('closed by caller');}};
   },
   publish:(urls,event)=>urls.map(async url=>{

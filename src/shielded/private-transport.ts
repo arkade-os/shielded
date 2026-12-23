@@ -9,9 +9,12 @@ import {journalledRoute,makeNativeMutationJournal,reconcileJournal,type JournalW
 import {NativePolicy} from '../native/policy.ts';
 import {IsolatedIndexerProvider,IsolatedOnchainProvider} from '../native/providers.ts';
 import type {CarrierPool} from '../rollup/nostr-carrier.ts';
+import {laneSockets} from './lane-socket.ts';
 import {CARD_KIND,LNURL_BASE,PRIVATE_ONCHAIN_POLL_MS,RENDEZVOUS_WAIT_MS,markPrivateFetch,markPrivatePoolPage,markSealedFetch} from './network-privacy.ts';
 import {createSealedFetch,SealedFetchError} from './sealed-fetch.ts';
 
+// A browser reports an unreachable relay in well under this; Tor's first circuit needs longer, and gets its own.
+export const PRIVATE_CONNECT_MS=3000;
 export const PRIVATE_PAGE=12;
 export const PRIVATE_GRACE_MS=900_000;
 export const PRIVATE_SHIELD_COINS=20;
@@ -54,7 +57,8 @@ export function installPrivateTransport(config:PrivateTransportConfig):PrivateTr
  const relays=config.relays??NOSTR_RELAYS,pinned=new Set(relays.map(normalizeURL)),policy=new NativePolicy(config.poolOrigin),{poolOrigin}=policy,pageOrigin=new URL(config.pageOrigin).origin;
  const journal=makeNativeMutationJournal(config.storage??globalThis.localStorage,{graceMs:PRIVATE_GRACE_MS});
  policy.registerLnurl(config.lnurl??LNURL_BASE);
- const sealedFetch=createSealedFetch({config:config.config,gateway:config.gateway,origin:poolOrigin,relays,authorized:url=>policy.authorizes(url),pool:new AbstractSimplePool({verifyEvent,maxWaitForConnection:3000,websocketImplementation:Original})});
+ const lane=laneSockets(Original,PRIVATE_CONNECT_MS);
+ const sealedFetch=createSealedFetch({config:config.config,gateway:config.gateway,origin:poolOrigin,relays,authorized:url=>policy.authorizes(url),pool:new AbstractSimplePool({verifyEvent,maxWaitForConnection:PRIVATE_CONNECT_MS,websocketImplementation:lane.Socket})});
  const Guarded=class extends Original {constructor(url:string|URL,protocols?:string|string[]){const u=normalizeURL(String(url));if(!pinned.has(u))throw new Error('Private networking does not permit a WebSocket to '+url);super(u,protocols);}};
  // Express routes ignore case, so these checks do; the release list matches exactly, as its handler does. Order matters: a pool API path is sealed at the pinned origin even when the page is served from it, and a proving path on the page origin goes direct even when it is not.
  const route=(url:URL,method:string)=>{
@@ -88,7 +92,8 @@ export function installPrivateTransport(config:PrivateTransportConfig):PrivateTr
    return {arkProvider:new CachingOperatorProvider(new RestArkProvider(arkUrl),0),indexerProvider:new IsolatedIndexerProvider(indexerUrl,undefined,undefined,undefined,0),onchainProvider:network=>{const url=ESPLORA_URL[network];policy.registerEsplora(url);return new IsolatedOnchainProvider(url,PRIVATE_ONCHAIN_POLL_MS);}};
   },
   rfqPool:()=>rendezvousPool(privateFetch,poolOrigin),
-  close(){sealedFetch.close();if(installed===transport)installed=undefined;},
+  // After the pool, so the sockets it still knows about are closed by it and only the ones it forgot are left to the set.
+  close(){sealedFetch.close();lane.closeAll();if(installed===transport)installed=undefined;},
  };
  const define=(name:string,value:unknown)=>Object.defineProperty(target,name,{value,writable:false,configurable:false});
  define('fetch',privateFetch);define('EventSource',refused('EventSource'));define('WebSocket',Guarded);define('XMLHttpRequest',refused('XMLHttpRequest'));
