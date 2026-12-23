@@ -21,14 +21,14 @@ export function recentPoolStatus(status:RollupPoolStatus,origin:string,networkPr
  const read=statusReads.get(status);
  if(!read||read.origin!==origin||read.private!==networkPrivacy)return false;
  const age=Date.now()-read.at;
- return age>=0&&age<15_000;
+ return age>=0&&age<60_000;
 }
 export const HELD_NOTES='Some of your notes are held by an earlier payment or wallet task, so this amount is not available right now. Check Activity before you try again.';
 export const UNCHECKED_NOTES='Payments from the pool wait until it has checked this wallet\'s notes.';
 export const noteCapped=(max:bigint,balance:bigint,notes:number)=>max>0n&&max<balance&&notes>3;
 export const privateLimitLine=(limit:string,capped:boolean)=>capped?`You can send up to ${limit} privately in one payment.`:`Up to ${limit} available privately.`;
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
-const READ_TIMEOUT_MS=60_000,WRITE_BODY_TIMEOUT_MS=15_000;
+const READ_TIMEOUT_MS=60_000,READ_TIMEOUT_BATCHES=50,WRITE_BODY_TIMEOUT_MS=15_000;
 /** A write's answer body, read within 15 s of its headers. A body still arriving then is cancelled through its own reader (json() would lock the stream against cancel) and throws, as an unreadable body does. */
 async function writeBody(response:Response):Promise<any>{
  const reader=response.body?.getReader();if(!reader)return response.json();
@@ -51,6 +51,8 @@ export const POOL_NOT_ADMITTING=new Set(['The rollup pool is starting.','The rol
 export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetch=fetch,pauseMs=1000,origin='',beforeRequest?:()=>void,onSyncProgress?:SyncProgressObserver):Promise<T>{
  const key=new URL(origin||globalThis.location?.origin||'http://localhost').origin;
  const progressRequest:SyncRequest|undefined=body!==undefined?undefined:path==='/status'?'status':/^\/(?:batches|scan)(?:\?|$)/.test(path)?'history':undefined;
+ // A batch page runs to ~0.5 MB per 50 batches, so the bound grows with the page: on a line that carries 100 in rather more than a minute, one minute would abort every attempt half-read.
+ const readMs=READ_TIMEOUT_MS*Math.max(1,Math.ceil((/^\/batches\?/.test(path)?Number(/[?&]limit=(\d+)/.exec(path)?.[1])||0:0)/READ_TIMEOUT_BATCHES));
  const privateMutation=body!==undefined&&isPrivateFetch(fetcher);
  const admission=body!==undefined&&!/^\/spends\/[^/]+\/sign(?:\?|$)/.test(path);
  const request:RequestInit={method:body===undefined?'GET':'POST',cache:'no-store',headers:body===undefined?{}:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})};
@@ -63,10 +65,9 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
   }
   if(progressRequest)reportSyncProgress(onSyncProgress,{stage:'request',request:progressRequest,attempt:attempt+1});
   beforeRequest?.();
-  const statusAt=progressRequest==='status'?Date.now():undefined;
   let response:Response|undefined,json:any;
-  // A batch page runs to ~0.5 MB, hence a minute; a POST gets no bound, since aborting it could resend a spend the pool is still admitting.
-  const read=body===undefined?new AbortController():undefined,timer=read&&setTimeout(()=>read.abort(new Error(`The pool did not answer within ${READ_TIMEOUT_MS/1000} s.`)),READ_TIMEOUT_MS);
+  // A POST gets no bound, since aborting it could resend a spend the pool is still admitting.
+  const read=body===undefined?new AbortController():undefined,timer=read&&setTimeout(()=>read.abort(new Error(`The pool did not answer within ${readMs/1000} s.`)),readMs);
   try{
    response=await fetcher(origin+'/api/rollup'+path,read?{...request,signal:read.signal}:request);
    // An unreadable GET is read again; an admitted POST is not resent (the pool refuses a duplicate id), its caller polls it by id.
@@ -83,7 +84,8 @@ export async function rollupApi<T>(path:string,body?:unknown,fetcher:typeof fetc
     if(!privateMutation&&attempt<4)continue;
    }
    if(!response.ok)throw Object.assign(new PoolRequestError(metadata.error??`The pool answered ${response.status}.`,response.status),typeof metadata.code==='string'?{code:metadata.code}:{},typeof metadata.instance==='string'?{instance:metadata.instance}:{});
-   if(statusAt!==undefined&&json?.phase==='ready')statusReads.set(json,{origin,private:isPrivateFetch(fetcher),at:statusAt});
+   // From the answer, not the request: on a slow line a status would otherwise be old the moment it arrives.
+   if(progressRequest==='status'&&json?.phase==='ready')statusReads.set(json,{origin,private:isPrivateFetch(fetcher),at:Date.now()});
    return json as T;
   }
   // A sealed 502 (an oversize page or a dead pool) and a sealed unavailable (its three relay attempts spent, caught above) would only repeat, so each gets one try.

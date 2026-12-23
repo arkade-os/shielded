@@ -407,3 +407,20 @@ test('a write whose answer body is complete JSON but never closes is still unrea
  const {error}=await pending as {error:{lost?:boolean;message:string;status?:number}};assert.ok(error);
  assert.deepEqual([n,error.lost,error.message,error.status],[5,true,'The pool did not answer (503).',503]);
 });
+
+test('a batch page gets a minute of read time for every 50 batches it asks for',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const aborted:string[]=[];
+ const fetcher=(async(_url:string,init?:RequestInit)=>new Promise<Response>((_resolve,reject)=>{
+  init?.signal?.addEventListener('abort',()=>{const reason=init.signal!.reason as Error;aborted.push(reason.message);reject(reason);});
+ })) as unknown as typeof fetch;
+ // A pause longer than the ticks below, so each page is given up on once and never asked again here.
+ void outcome(rollupApi('/batches?from=0&limit=50',undefined,fetcher,600_000,'https://page.test'));
+ void outcome(rollupApi('/batches?from=0&limit=100',undefined,fetcher,600_000,'https://page.test'));
+ await flush();
+ t.mock.timers.tick(59_999);await flush();assert.deepEqual(aborted,[]);
+ t.mock.timers.tick(1);await flush();assert.deepEqual(aborted,['The pool did not answer within 60 s.'],'fifty batches keep the minute');
+ t.mock.timers.tick(59_999);await flush();assert.equal(aborted.length,1);
+ t.mock.timers.tick(1);await flush();
+ assert.deepEqual(aborted,['The pool did not answer within 60 s.','The pool did not answer within 120 s.'],'a hundred get two, so a line that carries one page in a minute is not aborted half way');
+});
