@@ -33,7 +33,7 @@ async fn ready() -> Arc<Inner> {
         std::env::temp_dir().join(format!("shielded-http-test-{}", uuid::Uuid::new_v4())),
     ));
     assert_eq!(
-        inner.start(NativeMode::Direct).await.unwrap().phase,
+        inner.start(NativeMode::Direct, false).await.unwrap().phase,
         "ready"
     );
     inner

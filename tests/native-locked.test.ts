@@ -193,8 +193,9 @@ test('the way out writes the plain secret before clearing the locked one',async(
  use({locked:made.entropy,failClear:true});
  await restoreOverLock(()=>createSecret(PLAIN));assert.equal(await open(),PLAIN,'a stale lock left behind loses to the restored wallet');
  const native=src('NativeWallet.tsx');
- assert.match(native,/restore\?restoreOverLock\(\(\)=>createSecret\(value\)\):createSecret\(value\)/);
+ assert.match(native,/restore\?restoreOverLock\(\(\)=>createSecret\(value\)\)\.then\(\(\)=>\{void forgetDiagnostics\(\)\.catch/);
  assert.equal(native.match(/clearSecret/g)?.length,3,'secret_clear stays the wallet reset, never the way out');
+ assert.match(native,/const clearSecret=async\(\)=>\{await invoke<void>\('plugin:shielded-platform\|secret_clear'\);await forgetDiagnostics\(\);\}/,'a wallet that leaves the device takes the host log with it');
 });
 
 test('a way out whose write failed gives way to the locked wallet at its next unlock',async()=>{

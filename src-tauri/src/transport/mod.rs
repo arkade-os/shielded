@@ -1,7 +1,9 @@
+mod diagnostics;
 mod direct;
 mod policy;
 mod routes;
 mod session;
+mod sockets;
 mod update;
 mod wire;
 
@@ -23,6 +25,35 @@ pub enum NativeMode {
     #[default]
     Tor,
     Direct,
+}
+
+impl NativeMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tor => "tor",
+            Self::Direct => "direct",
+        }
+    }
+}
+
+/// Why the page asked. A closed list, so the log can never hold a word the page chose.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WakeCause {
+    #[default]
+    Page,
+    Online,
+    Timer,
+}
+
+impl WakeCause {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Page => "page",
+            Self::Online => "online",
+            Self::Timer => "timer",
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -124,10 +155,19 @@ impl PrivacyTransport {
         self.inner.prewarm()
     }
     pub async fn start(&self) -> Result<NativeStatus, String> {
-        self.start_mode(NativeMode::Tor).await
+        self.start_mode(NativeMode::Tor, false).await
     }
-    pub async fn start_mode(&self, mode: NativeMode) -> Result<NativeStatus, String> {
-        self.inner.start(mode).await
+    pub async fn start_mode(&self, mode: NativeMode, fresh: bool) -> Result<NativeStatus, String> {
+        self.inner.start(mode, fresh).await
+    }
+    pub fn wake(&self, cause: WakeCause) -> Result<NativeStatus, String> {
+        self.inner.wake(cause.name())
+    }
+    pub fn diagnostics(&self) -> Result<String, String> {
+        self.inner.diagnostics()
+    }
+    pub fn forget_diagnostics(&self) -> Result<(), String> {
+        self.inner.forget_diagnostics()
     }
     pub fn scope(&self, generation: u64, purpose: &str) -> Result<NativeHandle, String> {
         self.inner.scope(generation, purpose)
@@ -161,9 +201,46 @@ pub async fn native_start(
     window: WebviewWindow,
     state: State<'_, PrivacyTransport>,
     mode: Option<NativeMode>,
+    fresh: Option<bool>,
 ) -> Result<NativeStatus, String> {
     crate::ensure_local(&window)?;
-    state.start_mode(mode.unwrap_or_default()).await
+    state
+        .start_mode(mode.unwrap_or_default(), fresh.unwrap_or(false))
+        .await
+}
+
+/// A return after sleep, an app switch or a change of network: the sockets under Arti are dead and
+/// nothing else tells the host so.
+#[tauri::command]
+pub fn native_wake(
+    window: WebviewWindow,
+    state: State<'_, PrivacyTransport>,
+    cause: Option<WakeCause>,
+) -> Result<NativeStatus, String> {
+    crate::ensure_local(&window)?;
+    state.wake(cause.unwrap_or_default())
+}
+
+/// What a tester can copy out of the connection panel. The page adds its own build and system
+/// lines; the host holds no text a person typed, so there is nothing here to redact.
+#[tauri::command]
+pub fn native_diagnostics(
+    window: WebviewWindow,
+    state: State<'_, PrivacyTransport>,
+) -> Result<String, String> {
+    crate::ensure_local(&window)?;
+    state.diagnostics()
+}
+
+/// A wallet that leaves the device takes the connection log with it, whatever mode or phase the
+/// host is in.
+#[tauri::command]
+pub fn native_forget_diagnostics(
+    window: WebviewWindow,
+    state: State<'_, PrivacyTransport>,
+) -> Result<(), String> {
+    crate::ensure_local(&window)?;
+    state.forget_diagnostics()
 }
 
 #[tauri::command]

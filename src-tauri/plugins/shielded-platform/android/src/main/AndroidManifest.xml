@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Without it the webview reports neither `online` nor navigator.onLine, so a return after a network change is invisible. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- wry asks for CAMERA when the scanner calls getUserMedia; Android denies an undeclared permission without a prompt. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
