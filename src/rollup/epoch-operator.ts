@@ -87,7 +87,7 @@ export const ROLLUP_GROUP_WAIT_MS=120_000;
 export const ROLLUP_ROOT_AGES=50;
 /** A padding proof is repeated this many times in all before the batch is undone. */
 export const ROLLUP_PAD_TRIES=3;
-/** After this long a batch starts no further padding proof, so its turn lasts at most this and one proof's own limit: what is proved serves the next one, and a renewal, a listing or a follow gets its place. */
+/** After this long a batch starts no further padding proof, so its turn lasts at most this and what the running proof may still take, which is `CHILD_LIMIT_MS` for each of its two programs: what is proved serves the next one, and a renewal, a listing or a follow gets its place. */
 export const ROLLUP_PAD_LIMIT_MS=15*60_000;
 
 /** A spend with `origin` set is a recovery of a note from that archived epoch. */

@@ -25,6 +25,7 @@ import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
 import {EPOCH_KEY_FILES,openRollupService,rollupDepositFeeFromEnv,rollupEpochLenOf,rollupEpochPin,rollupGenesisOf,rollupProvingOf,rollupSpecOf,type RollupService} from '../src/rollup/service.ts';
 import {encodeEpochSpend,openSpendStore} from '../src/rollup/spend-store.ts';
 import {batchStatements,signDeposit} from '../src/shielded/pool.ts';
+import {EngineStore} from '../src/storage.ts';
 import {stockJournalFingerprint} from '../src/stock/journal.ts';
 import {stockCustomerSigned,stockSignedWeights,verifyStockCustomerSignatures,type StockNativeReceipt,type StockWireRequest} from '../src/stock/transport.ts';
 import {epochHarness,rejection} from './fixtures/epoch.ts';
@@ -501,20 +502,35 @@ test('a spend the operator still holds stays known past the hour, and its result
  assert.equal(service.spend(spend.id)?.status,'included','and its result can still be read');
 });
 
-test('an old spend outlives a restart while the batch that carries it is unresolved, and its result for an hour after it lands',async t=>{
- const net=offline(),directory=scratch('rollup-epoch-old-restart-'),service=await ready(net,directory,keySet('epoch'),'64'),{submit}=net.transport;
- t.after(()=>{net.transport.submit=submit;});
+/** A pool closed while the batch that carries `spend` had no answer, and that spend was admitted two hours ago. */
+async function oldUnanswered(name:string){
+ const net=offline(),directory=scratch(name),service=await ready(net,directory,keySet('epoch'),'64'),{submit}=net.transport;
  net.transport.submit=async()=>{throw new Error('proxy timeout');};
  const spend=epochSpend(deposit(anchors(service),0n)) as Stored,path=join(directory,'spends',`${spend.id}.json`);
  await service.submit(spend as never);await until('its batch waits for an answer',()=>net.logs.some(line=>line.includes('proxy timeout')),net);
  service.close();net.transport.submit=submit;
  writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path,'utf8')),at:Date.now()-2*3600_000}));
+ return {net,directory,spend};
+}
+test('an old spend outlives a restart while the batch that carries it is unresolved, and its result for an hour after it lands',async()=>{
+ const {net,directory,spend}=await oldUnanswered('rollup-epoch-old-restart-');
  const held=net.hold(),again=await reopen(net,directory);
  await until('the batch is sent again',()=>held.reached,net);
  assert.deepEqual([again.spend(spend.id),again.status().pool!.pending],[{status:'pending'},0],'its batch can still land, and it is not queued for another');
  held.release();await until('it lands',()=>again.spend(spend.id)?.status==='included',net);
  const result=again.spend(spend.id);again.close();
  assert.deepEqual((await reopen(net,directory)).spend(spend.id),result,'admitted two hours ago, settled just now');
+});
+
+test('an old spend whose landing the journal cannot store at first stays pending, and is not taken for one whose note went elsewhere',async t=>{
+ const {net,directory,spend}=await oldUnanswered('rollup-epoch-old-unstored-'),{save}=EngineStore.prototype;let full=true;
+ t.mock.method(EngineStore.prototype,'save',function(this:EngineStore,value:{archive:{batches:number}}){if(full&&value.archive.batches===1)throw new Error('disk full');save.call(this,value);});
+ const again=await reopen(net,directory);
+ await until('the landing cannot be stored',()=>net.logs.some(line=>line.includes('disk full')),net);
+ await new Promise(resolve=>setTimeout(resolve,2500));
+ assert.deepEqual(again.spend(spend.id),{status:'pending'});
+ full=false;await until('it is settled',()=>again.spend(spend.id)?.status!=='pending',net);
+ assert.deepEqual([again.spend(spend.id)?.status,again.spend(spend.id)?.batch],['included',0]);
 });
 
 /** Another operator's batch takes the head of the pool in `directory`, which is closed or has yet to notice. */
@@ -529,13 +545,8 @@ async function rivalBatch(t:TestContext,net:ReturnType<typeof offline>,directory
  assert.ok('txid' in (await rival.tick())!);return net.landed.at(-1)!.id;
 }
 test('an old spend whose batch loses the head after a restart is dropped, and never batched again',async t=>{
- const net=offline(),directory=scratch('rollup-epoch-old-lost-'),service=await ready(net,directory,keySet('epoch'),'64'),{submit}=net.transport,lost=async()=>{throw new Error('proxy timeout');};
- t.after(()=>{net.transport.submit=submit;});
- net.transport.submit=lost;
- const spend=epochSpend(deposit(anchors(service),0n)) as Stored,path=join(directory,'spends',`${spend.id}.json`);
- await service.submit(spend as never);await until('its batch waits for an answer',()=>net.logs.some(line=>line.includes('proxy timeout')),net);
- service.close();writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path,'utf8')),at:Date.now()-2*3600_000}));
- net.transport.submit=submit;const winner=await rivalBatch(t,net,directory);net.transport.submit=lost;
+ const {net,directory,spend}=await oldUnanswered('rollup-epoch-old-lost-'),winner=await rivalBatch(t,net,directory);
+ net.transport.submit=async()=>{throw new Error('proxy timeout');};
  const again=await reopen(net,directory);assert.deepEqual(again.spend(spend.id),{status:'pending'});
  assert.deepEqual(await again.external(winner),{batch:0,txid:winner});
  await until('it is settled',()=>again.spend(spend.id)?.status!=='pending',net);

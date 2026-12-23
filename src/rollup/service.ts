@@ -48,8 +48,6 @@ const SETUP_MEMORY_BYTES=6*1024**3,SETUP_ATTEMPTS=3,SETUP_RETRY_MS=10*60_000;
 // arkd sweeps a pool coin at its batch expiry, so the pool moves to a fresh round well before. A batch inherits its
 // earliest input expiry, so a deposit coin may shorten the head's life, but never below the renewal threshold's reach.
 const RENEW_BEFORE_MS=48*3600_000,RENEW_CHECK_MS=10*60_000,DEPOSIT_FLOOR_MS=24*3600_000,LIST_CHECK_MS=60_000,NOTICE_AFTER_MS=30_000;
-// A ceiling on the batch records one settlement reads, for a pool that batched far faster than the hour a tracked spend lives.
-const CARRIED_SCAN=4096;
 // Batching retries every second but renewal only every RENEW_CHECK_MS, so one blip would read as a stall for most of that gap.
 export const RENEW_NOTICE_AFTER_MS=RENEW_CHECK_MS+NOTICE_AFTER_MS;
 export const rollupNotice=(reasons:readonly (readonly [{message:string;since:number}|undefined,number])[],now:number):string|undefined=>
@@ -240,22 +238,24 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   if(!saveRecord({id,status:n.status==='signing'?'pending':n.status,nullifier:n.nullifier,...(n.statement?{statement:n.statement}:{}),...(n.from!==undefined?{from:n.from}:{}),at:n.at,changed:Date.now(),...(n.batch!==undefined?{batch:n.batch}:{}),...(n.txid?{txid:n.txid}:{}),...(n.reason?{reason:n.reason}:{})})&&n.status==='dropped'&&!removeRecord(id)){warn(id,'pending',`warning: spend ${id} stays pending: neither its drop nor the removal of its record was written, so a restart could re-admit it.`);return;}
   Object.assign(t,patch);entered.set(id,performance.now());
  };
- /** The accepted batch whose record carries this very slot, newest first down to the batch count the spend was admitted at, since no batch below that can hold it. A walk the cap cuts short proves nothing either way. */
- const carriedBy=(statement:string,from:number):{batch:number;txid?:string}|'unproven'|undefined=>{
-  for(let n=live!.operator.status().archive.batches-1,read=0;n>=from;n--,read++){
-   if(read>=CARRIED_SCAN)return 'unproven';
+ /** The accepted batch whose record carries this very slot, newest first down to the batch count the spend was admitted at, since no batch below that can hold it. */
+ const carriedBy=(statement:string,from:number):{batch:number;txid?:string}|undefined=>{
+  for(let n=live!.operator.status().archive.batches-1;n>=from;n--){
    const record=readJson<RollupEpochRecord>(join(o.directory,'operator','batches',`${n}.json`));
    if(record.slots.some(s=>s.publics[0]===statement))return {batch:n,...(record.txid?{txid:record.txid}:{})};
   }
   return undefined;
  };
- /** Settles a pending spend that no queue holds, and tells whether it did. Its own slot in an accepted batch, of whichever epoch, makes it included; a spent note without one means another spend of it landed, or reads as the bare included of old where the slot cannot be proven either way; and where no batch already `sent` can land it, it is dropped for `reason`. It waits while one may, or while a file that would tell cannot be read. */
- const conclude=(id:string,t:{nullifier:string;statement?:string;from?:number},reason='',sent:()=>Set<string>|undefined=()=>undefined):boolean=>{
+ /** Settles a pending spend that no queue holds, and tells whether it did. Its own slot in an accepted batch, of whichever epoch, makes it included. Until then it waits while a batch already `sent` may land it, or while a file that would tell cannot be read. After that a spent note went to another spend, or, for a record of old that names no slot, reads as the bare included; and a note still unspent drops it for `reason`, or leaves it alone where none is given. */
+ const conclude=(id:string,t:{nullifier:string;statement?:string;from?:number},sent:()=>Set<string>|undefined,reason?:string):boolean=>{
+  const {statement,from}=t,named=statement!==undefined&&from!==undefined,spent=landed(live!.operator.state,BigInt(t.nullifier));
   let carried:ReturnType<typeof carriedBy>;
-  try{carried=t.statement&&t.from!==undefined?carriedBy(t.statement,t.from):'unproven';}catch{return false;}
-  if(carried&&carried!=='unproven')settle(id,{status:'included',...carried});
-  else if(landed(live!.operator.state,BigInt(t.nullifier)))settle(id,carried?{status:'included'}:{status:'dropped',reason:'Another spend of this note landed first, so this one can never land.'});
-  else{const may=sent();if(!may||may.has(t.statement??''))return false;settle(id,{status:'dropped',reason});}
+  try{
+   carried=named?carriedBy(statement,from):undefined;
+   // The state holds a landing before the journal does, so a spent note says nothing while a sent batch is open.
+   if(!carried){const may=sent();if(!may||may.has(statement??'')||!spent&&!reason)return false;}
+  }catch{return false;}
+  settle(id,carried?{status:'included',...carried}:spent&&!named?{status:'included'}:{status:'dropped',reason:spent?'Another spend of this note landed first, so this one can never land.':reason!});
   return true;
  };
  /** A deposit coin as the indexer knows it: value, script and asset holdings come from there, never from the client. */
@@ -281,12 +281,12 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    const entry={status:record.status,nullifier:record.nullifier,...(statement?{statement}:{}),...(record.from!==undefined?{from:record.from}:{}),at:record.at,...(record.batch!==undefined?{batch:record.batch}:{}),...(record.txid?{txid:record.txid}:{}),...(record.reason?{reason:record.reason}:{})};
    tracked.set(record.id,entry);entered.set(record.id,performance.now());
    // A landing whose correction to included could not be written is read back from the batches, as included() does.
-   if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){const carried=carriedBy(entry.statement,entry.from);if(carried&&carried!=='unproven'){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
+   if(record.status==='dropped'&&entry.statement&&entry.from!==undefined){const carried=carriedBy(entry.statement,entry.from);if(carried){delete (entry as {reason?:string}).reason;settle(record.id,{status:'included',...carried});}continue;}
    if(record.status!=='pending'||!record.spend)continue;
-   if(old){conclude(record.id,entry,'It waited over an hour and then the pool restarted; build it again.',()=>undecided);continue;}
-   if(conclude(record.id,entry))continue;
+   if(old){conclude(record.id,entry,()=>undecided,'It waited over an hour and then the pool restarted; build it again.');continue;}
+   if(conclude(record.id,entry,()=>undecided))continue;
    try{const {spend}=record,coin=spend.coin?await resolveCoin(spend.coin):undefined;await operator.submit({...decodeEpochSpend(spend as EncodedEpochSpend),...(coin?{coin}:{})});}
-   catch(error){if(!stopped)conclude(record.id,entry,'It could not be re-admitted after the pool restarted: '+(error as Error).message,()=>undecided);}
+   catch(error){if(!stopped)conclude(record.id,entry,()=>undecided,'It could not be re-admitted after the pool restarted: '+(error as Error).message);}
    }catch(error){tracked.delete(record.id);entered.delete(record.id);if(old)removeRecord(record.id);else warn(record.id,'restore',`warning: the record of spend ${record.id} could not be restored (${(error as Error).message}); it is skipped and left on disk.`);}
   }
  }
@@ -413,7 +413,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    // Read from disk, so once a sweep at most, and only when a spend waits outside the queue.
    const undecided=()=>(sent??={set:operator.undecided()}).set;
    for(const [id,t] of tracked){
-    if(t.status==='pending'&&!waiting.has(id)&&!sessions.has(id)&&!conclude(id,t,'The operator dropped this spend before it reached a batch; build it again.',undecided))continue;
+    if(t.status==='pending'&&!waiting.has(id)&&!sessions.has(id)&&!conclude(id,t,undecided,'The operator dropped this spend before it reached a batch; build it again.'))continue;
     const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
