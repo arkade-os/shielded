@@ -15,6 +15,16 @@ A private pool for Bitcoin and Arkade assets on Arkade. Inside the pool, value m
 - Anyone can list an Arkade asset by sending one unit and 330 sats to the pool address; the operator turns it into that asset's reserve.
 - The operator renews the head and reserves in fresh batch swaps, eight reserves per swap, 48 hours before they expire.
 
+## Following the pool
+
+The wallet and the operator read indexed transactions by ID with `@arkade-os/spellbook/txid-reader`. Each operation has its own reader. Concurrent wallets keep separate requests and a later check asks the indexer again.
+
+Before saving a renewal, the operator matches the settlement of the old head and carried reserves to the commitment of the new coins. It reads all their outputs from one transaction, checks their order, scripts, sats, asset IDs and amounts, and compares the state packet with the archived head. A missing head or inconsistent transaction leaves the intent on disk. Recovery still needs the operator's journal and an indexer that eventually reports the spend and its transaction. A competing batch must be replayed before the operator can clear the intent.
+
+The operator still signs each renewal and pays its fee. The pool token, private notes, proof keys and covenant leaves are unchanged. Existing archives and recovery paths need no conversion. Keep the journal and the original operator keys across an upgrade or rollback.
+
+The checked-in package under `vendor/` is the [verified SDK build](https://github.com/arkade-os/ts-sdk/commit/07b40cbb) pinned by the lockfile. Include it in the build context for `npm ci`. The [dedicated vault package](https://github.com/arkade-os/ts-sdk/pull/1411) is the intended home for the reader once published.
+
 ## Bitcoin on Mutinynet
 
 **Receive → Bitcoin** registers one fresh address with the Mutinynet executor. The wallet shows it only after saving the watch. Use the displayed minimum and send once. The executor can charge up to 100 sats. After confirmation the executor boards the coin without an interactive batch. Open the wallet to forward that coin alone to a dedicated child key and shield it. The pool deposit fee also applies. Keep this device's data until the funds are shielded. The phrase derives the keys, but a new device cannot reconstruct all executor registrations.
@@ -121,6 +131,23 @@ npm run test:rollup:epoch-witness
 ```
 
 `npm test` needs the VM binary from `npm run vm:build`; the epoch witness test needs the compiled circuits (`npm run circom && npm run rollup:compile:epoch`).
+
+### Funded renewal on isolated regtest
+
+Run `npm run vm:build` first. Set `SHIELDED_REGTEST_ROOT` to an [arkade-regtest checkout](https://github.com/ArkLabsHQ/arkade-regtest/tree/9a48e981f5f55ce1c023e7904b359b648f5835ad) with a separate project, container prefix and loopback ports in `../.env.regtest`. Start its `ark,emulator` profiles. The test reads `ARKD_PORT`, `EMULATOR_PORT` and `MEMPOOL_WEB_PORT` from that file. Use arkd, signer and wallet v0.9.29, emulator v0.0.10, the default 1% input fee and zero offchain output fee.
+
+Use time-based expiries for this test. The verified profile uses these values in `.env.regtest`.
+
+```dotenv
+ARKD_VTXO_TREE_EXPIRY=604672
+ARKD_UNILATERAL_EXIT_DELAY=86528
+ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=86528
+ARKD_CHECKPOINT_EXIT_DELAY=86528
+ARKD_BOARDING_EXIT_DELAY=7775744
+ARKD_UNROLLED_VTXO_MIN_EXPIRY_MARGIN=1024
+```
+
+`npm run test:rollup:renewal` funds a new wallet from that project's regtest faucet and mines six blocks. It checks the funding checkpoints, 1,000-sat head, 330-sat reserve with ten units, state packet, operator balance change and adoption with a new indexer client. It uses fixture verification keys to build the leaves. Renewal exercises the operator signature and leaves the private note tree untouched. See the [recovery model](spec/tla/README.md#pool-renewal).
 
 ## Deploy
 

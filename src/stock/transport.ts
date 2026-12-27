@@ -3,7 +3,7 @@ import {CSVMultisigTapscript,MultisigTapscript,RestEmulatorProvider,RestIndexerP
 import {TaprootControlBlock} from '@scure/btc-signer/psbt.js';
 import {tapLeafHash} from '@scure/btc-signer/payment.js';
 import {assertStockWeightBudget,type StockNetworkInfo} from './network.ts';
-import {decodeStockIndexerTransaction} from './indexer.ts';
+import {stockTransactions} from './indexer.ts';
 
 export interface StockWireRequest {arkTx:string;checkpoints:string[]}
 export interface StockSignedResponse {signedArkTx:string;signedCheckpointTxs:string[]}
@@ -117,15 +117,15 @@ export function createStockMutinynetTransport(network:StockNetworkInfo,providers
  const emulator=providers.emulator??new RestEmulatorProvider(network.emulatorUrl),indexer=providers.indexer??new RestIndexerProvider(network.indexerUrl??network.arkUrl);
  const lookup=async(request:StockWireRequest):Promise<StockNativeReceipt|undefined>=>{
   const expected=Transaction.fromPSBT(base64.decode(request.arkTx)),checkpoints=request.checkpoints.map(encoded=>Transaction.fromPSBT(base64.decode(encoded)));
-  const raw=(await indexer.getVirtualTxs([expected.id,...checkpoints.map(tx=>tx.id)])).txs.map(decodeStockIndexerTransaction);
-  const ark=raw.find(tx=>tx.id===expected.id);if(!ark||checkpoints.some(tx=>!raw.some(found=>found.id===tx.id)))return;
+  const read=stockTransactions(indexer),[ark,...sources]=await Promise.all([expected,...checkpoints].map(tx=>read(tx.id)));
+  if(!ark||sources.some(tx=>!tx))return;
   const inputs=checkpoints.map(tx=>({txid:hex.encode(tx.getInput(0).txid!),vout:tx.getInput(0).index!}));
   const inputCoins=(await indexer.getVtxos({outpoints:inputs})).vtxos;
   if(inputs.some((input,index)=>!inputCoins.some(coin=>coin.txid===input.txid&&coin.vout===input.vout&&coin.isSpent&&coin.spentBy===checkpoints[index].id&&coin.arkTxId===expected.id)))return;
   const outputs=Array.from({length:expected.outputsLength},(_,vout)=>({txid:expected.id,vout})).filter(({vout})=>expected.getOutput(vout).amount!>0n);
   const outputCoins=(await indexer.getVtxos({outpoints:outputs})).vtxos;
   if(outputs.some(({vout})=>!outputCoins.some(coin=>coin.txid===expected.id&&coin.vout===vout&&coin.value===Number(expected.getOutput(vout).amount!)&&coin.script===hex.encode(expected.getOutput(vout).script!))))return;
-  return verifyStockResponse(request,{signedArkTx:base64.encode(restoreIndexed(ark,expected).toPSBT()),signedCheckpointTxs:checkpoints.map(tx=>base64.encode(restoreIndexed(raw.find(found=>found.id===tx.id)!,tx).toPSBT()))},network);
+  return verifyStockResponse(request,{signedArkTx:base64.encode(restoreIndexed(ark,expected).toPSBT()),signedCheckpointTxs:checkpoints.map((tx,i)=>base64.encode(restoreIndexed(sources[i]!,tx).toPSBT()))},network);
  };
  return {lookup,submit:async(request:StockWireRequest)=>{
   assertStockWeightBudget(network,stockSignedWeights(request,true));

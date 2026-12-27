@@ -19,6 +19,7 @@
     "rollup:setup:epoch-dev": "node --max-old-space-size=8192 tools/rollup-setup.mjs --development-only --single-thread --circuits epoch-spend,epoch-batch-recover --out circuits/rollup/build/keys-epoch-dev",
     "rollup:fixture:epoch-covenant": "node --import tsx tools/rollup-epoch-covenant-fixture.ts",
     "test:rollup:epoch-witness": "node --import tsx tools/rollup-epoch-circuit-witness-smoke.ts",
+    "test:rollup:renewal": "node --experimental-eventsource --import tsx --test tools/rollup-renewal-regtest.ts",
     "test:rollup:epoch-prove": "node --max-old-space-size=16384 --import tsx tools/rollup-epoch-prove-smoke.ts",
     "funding": "node --experimental-eventsource --import tsx tools/stock-funding-wallet.ts",
     "fallback": "node --max-old-space-size=8192 --experimental-eventsource --import tsx tools/rollup-fallback.ts",
@@ -36,6 +37,7 @@
   "dependencies": {
     "@arkade-os/lnurl-client": "0.9.4",
     "@arkade-os/sdk": "0.5.22",
+    "@arkade-os/spellbook": "file:vendor/arkade-os-spellbook-0.1.0-ad971104985a.tgz",
     "@arkade-os/swap": "0.1.24",
     "@arkade-os/swap-legacy": "npm:@arkade-os/swap@0.1.23",
     "@noble/curves": "2.4.0",

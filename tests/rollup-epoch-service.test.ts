@@ -223,6 +223,21 @@ test('the stall across a rotation is measured and the pool resumes',async t=>{
  for(const s of first!.slots)assert.equal(s.anchor,String(anchorOf(hash,final,BigInt(s.rCur!.root))),'every slot opens against epoch 0\'s final root');
 });
 
+test('a renewal stays on disk while the indexer cannot find its prior head',async t=>{
+ const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-missing-');
+ (await ready(net,directory,keys,'64')).close();
+ const {archive:{head:{txid,vout}}}=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8'));
+ const renewal=join(directory,'renewal.json'),pending=JSON.stringify({intentId:'intent-42',head:{txid,vout}});
+ writeFileSync(renewal,pending);
+ const read=net.indexer.getVtxos;
+ net.indexer.getVtxos=async q=>q.outpoints?.some(p=>p.txid===txid&&p.vout===vout)?{vtxos:[]}:read(q);
+ const service=await ready(net,directory,keys);
+ t.after(()=>service.close());
+ await until('the head is missing',()=>net.logs.includes('renewal: The pending renewal head is not indexed yet.'),net);
+ assert.equal(readFileSync(renewal,'utf8'),pending);
+ assert.equal(service.status().pool!.batches,0);
+});
+
 test('a renewal left on disk whose head another batch spent is kept and reported, not cleared',async t=>{
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-moved-');
  (await ready(net,directory,keys,'64')).close();

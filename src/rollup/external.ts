@@ -3,7 +3,7 @@ import {RawWitness} from '@scure/btc-signer';
 import {hex} from '@scure/base';
 import {EPOCH_NULLIFIERS,EPOCH_SLOTS,ROLLUP_FIELD,type EpochBatchKind} from '../../packages/protocol/src/rollup/constants.ts';
 import {ROLLUP_STATE_PACKET,type RollupEpochLeaves} from './covenant.ts';
-import {decodeStockIndexerTransaction} from '../stock/indexer.ts';
+import {stockTransactions} from '../stock/indexer.ts';
 
 const same=(a:Uint8Array,b:Uint8Array)=>hex.encode(a)===hex.encode(b);
 function scriptNum(item:Uint8Array):bigint {
@@ -40,13 +40,14 @@ export interface BatchIndexer {
  getVtxos(opts:{outpoints:{txid:string;vout:number}[]}):Promise<{vtxos:{isSpent?:boolean;arkTxId?:string}[]}>;
  getVirtualTxs(ids:string[]):Promise<{txs:string[]}>;
 }
+
 /** A `next` for `catchUpFromChain` backed by a live indexer: a head's `arkTxId` names the batch that spent it. */
 export function indexerBatchWalker(indexer:BatchIndexer):(head:{txid:string;vout:number})=>Promise<Transaction|undefined>{
+ const read=stockTransactions(indexer);
  return async head=>{
   const [v]=(await indexer.getVtxos({outpoints:[head]})).vtxos;
   if(!v?.isSpent||!v.arkTxId)return undefined;
-  const id=v.arkTxId;
-  return (await indexer.getVirtualTxs([id])).txs.map(decodeStockIndexerTransaction).find(t=>t.id===id);
+  return read(v.arkTxId);
  };
 }
 

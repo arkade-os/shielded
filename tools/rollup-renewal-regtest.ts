@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {cpSync,readFileSync,writeFileSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import test from 'node:test';
+import {setTimeout as wait} from 'node:timers/promises';
+import {parseEnv} from 'node:util';
+import {ArkAddress,asset,EsploraProvider,Extension,RestArkProvider,RestIndexerProvider,SingleKey,Transaction} from '@arkade-os/sdk';
+import {schnorr} from '@noble/curves/secp256k1.js';
+import {base64,hex} from '@scure/base';
+import {EpochState} from '../packages/protocol/src/rollup/epoch.ts';
+import {ROLLUP_STATE_PACKET,rollupEpochPoolTree} from '../src/rollup/covenant.ts';
+import type {RollupArchive} from '../src/rollup/epoch-operator.ts';
+import {spentCoins} from '../src/rollup/external.ts';
+import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
+import {leftoverRenewal,renewedRollupPool,renewRollupPool,rollupPoolPoints} from '../src/rollup/renewal.ts';
+import {rollupSpecOf} from '../src/rollup/service.ts';
+import {openCustomerArkWallet,withArkWallet} from '../src/stock/ark-wallet.ts';
+import {hash,keySet,le32,scratch} from '../tests/fixtures/epoch-service.ts';
+
+// Opt in with an isolated arkade-regtest checkout. Only its faucet funds this ephemeral operator.
+test('an operator renews a pool head and its reserve, then reconstructs them from the indexer',{timeout:150_000},async t=>{
+ const root=process.env.SHIELDED_REGTEST_ROOT;
+ assert(root,'Set SHIELDED_REGTEST_ROOT to a local arkade-regtest checkout.');
+ const envFile=resolve(root,'..','.env.regtest'),env=parseEnv(readFileSync(envFile,'utf8'));
+ assert(env.REGTEST_PROJECT&&env.REGTEST_CONTAINER_PREFIX&&env.REGTEST_PROJECT!=='arkade-regtest','Use a separate regtest project and container prefix.');
+ const local=(port:string)=>{assert.match(port,/^[0-9]{2,5}$/);return 'http://127.0.0.1:'+port;};
+ const arkUrl=local(env.ARKD_PORT!),emulatorUrl=local(env.EMULATOR_PORT!),esplora=new EsploraProvider(local(env.MEMPOOL_WEB_PORT!)+'/api',{forcePolling:true});
+ const info=async(url:string)=>(await fetch(url+'/v1/info',{redirect:'error',signal:AbortSignal.timeout(6000)})).json();
+ const [ar,em]=await Promise.all([info(arkUrl),info(emulatorUrl)]);
+ assert.equal(ar.network,'regtest');
+ const network={network:'regtest',arkUrl,emulatorUrl} as const;
+ const ark=new RestArkProvider(arkUrl),indexer=new RestIndexerProvider(arkUrl);
+ const {fees}=await ark.getInfo();
+ assert.equal(fees.intentFee.offchainInput,'amount * 0.01');
+ assert.equal(fees.intentFee.offchainOutput,'0.0');
+ const identity=SingleKey.fromHex(randomBytes(32).toString('hex')),secret=randomBytes(32);
+ const open=()=>openCustomerArkWallet(identity,network,esplora);
+ const balance=()=>withArkWallet(open,async w=>w.coins.reduce((sum,c)=>sum+c.amount,0));
+ const {wallet}=await open();
+ t.after(()=>{void wallet.dispose().catch(()=>{});});
+ const boarding=await wallet.getBoardingAddress();
+ assert.match(boarding,/^bcrt1/);
+ const cli=(...args:string[])=>execFileSync(process.execPath,[join(root,'regtest.mjs'),...args,'--env',envFile],{cwd:root,env:{...process.env,...env}});
+ cli('faucet',boarding,'0.02','--confirm');
+ cli('mine','5');
+ const confirmed=async()=>(await wallet.getBoardingUtxos()).some(c=>c.status.confirmed&&c.value===2_000_000);
+ for(let i=0;i<60&&!await confirmed();i++)await wait(500);
+ assert(await confirmed(),'The regtest faucet payment is not confirmed in Esplora.');
+ await wallet.settle();
+ const token=(await wallet.assetManager.issue({amount:1n})).assetId,reserve=(await wallet.assetManager.issue({amount:10n})).assetId;
+ const dir=scratch('rollup-renewal-'),spec=join(dir,'spec.json');
+ cpSync(keySet('epoch'),join(dir,'keys'),{recursive:true});
+ writeFileSync(spec,JSON.stringify(rollupSpecOf(token,hex.encode(schnorr.getPublicKey(secret)))));
+ const leaves=await loadRollupEpochLeaves(DEFAULT_VM_BINARY,spec);
+ const server=hex.decode(ar.signerPubkey.slice(2)),delay=Number(ar.unilateralExitDelay);
+ const pool=rollupEpochPoolTree(server,hex.decode(em.signerPubkey.slice(2)),leaves,{type:delay<512?'blocks':'seconds',value:delay});
+ const recipient={address:new ArkAddress(server,pool.tree.pkScript.subarray(2),'tark').encode(),tapTree:pool.tree.encode()};
+ const packet=Uint8Array.from([...le32(EpochState.genesis(hash,64).commitment()),...le32(0n),...le32(0n)]);
+ const txid=await wallet.send({recipients:[
+  {...recipient,amount:1000,assets:[{assetId:token,amount:1n}],extensions:[{type:ROLLUP_STATE_PACKET,payload:packet}]},
+  {...recipient,amount:330,assets:[{assetId:reserve,amount:10n}]},
+ ]});
+ const raw=async(ids:string[])=>(await indexer.getVirtualTxs(ids)).txs.map(r=>Transaction.fromPSBT(base64.decode(r)));
+ const verify=async(id:string)=>{
+  const [tx]=await raw([id]);
+  assert(tx);
+  assert.equal(tx.id,id);
+  const ext=Extension.fromTx(tx);
+  assert.deepEqual(ext.getPacketByType(ROLLUP_STATE_PACKET)!.serialize(),packet);
+  const assets=asset.Packet.fromBytes(ext.getPacketByType(asset.Packet.PACKET_TYPE)!.serialize());
+  for(const [vout,assetId,amount,sats] of [[0,token,1n,1000n],[1,reserve,10n,330n]] as const){
+   const out=tx.getOutput(vout);
+   assert.equal(out.amount,sats);
+   assert.equal(hex.encode(out.script!),hex.encode(pool.tree.pkScript));
+   const group=assets.groups.find(g=>g.assetId?.toString()===assetId);
+   assert.deepEqual(group?.outputs.map(o=>[o.vout,o.amount]),[[vout,amount]]);
+  }
+  return tx;
+ };
+ const tx=await verify(txid),checkpoints=Array.from({length:tx.inputsLength},(_,i)=>hex.encode(tx.getInput(i).txid!));
+ const parents=await raw(checkpoints),inputs=spentCoins(tx,checkpoints.map(id=>parents.find(p=>p.id===id)!));
+ const spent=(await indexer.getVtxos({outpoints:inputs})).vtxos;
+ for(const [i,p] of inputs.entries()){
+  const coin=spent.find(v=>v.txid===p.txid&&v.vout===p.vout);
+  assert(coin?.isSpent);
+  assert.equal(coin.spentBy,checkpoints[i]);
+  assert.equal(coin.arkTxId,txid);
+ }
+ const sourceTxHex=hex.encode(tx.toBytes(true,true)),head={txid,vout:0,value:1000,sourceTxHex};
+ const archive:RollupArchive={version:1,head,reserves:{[reserve]:{txid,vout:1,value:330,amount:'10',sourceTxHex}},batches:0};
+ const before=await balance();
+ const moved=await renewRollupPool({network,identity,operatorSecret:secret,pool:pool.tree,renewLeaf:pool.renew,leaves,token,archive,providers:{wallet:open}});
+ const after=await balance(),fee=before-after;
+ assert.equal(fee,(before+1330)/100);
+ assert.notEqual(moved.head.txid,txid);
+ await verify(moved.head.txid);
+ const old=(await indexer.getVtxos({outpoints:rollupPoolPoints(archive)})).vtxos;
+ assert.equal(old.length,2);
+ for(const coin of old){assert(coin.isSpent);assert.equal(coin.settledBy,moved.commitment);}
+ assert.equal(leftoverRenewal({head},head,old.find(v=>v.vout===0)),'adopt');
+ const restarted=new RestIndexerProvider(arkUrl);
+ await assert.rejects(renewedRollupPool(restarted,pool.tree,token,archive,txid),/settled in the renewal round/);
+ const adopted=await renewedRollupPool(restarted,pool.tree,token,archive,moved.commitment);
+ assert.deepEqual(adopted,{head:moved.head,reserves:moved.reserves});
+ t.diagnostic(JSON.stringify({txid,commitment:moved.commitment,renewed:moved.head.txid,before,after,fee}));
+});

@@ -10,7 +10,7 @@ import info from './fixtures/ark-info.json' with {type:'json'};
 import type {StockNetworkInfo} from '../src/stock/network.ts';
 import {rollupEpochPoolTree,ROLLUP_STATE_PACKET} from '../src/rollup/covenant.ts';
 import {RENEW_NOTICE_AFTER_MS,rollupNotice,rollupNoticeReasons} from '../src/rollup/service.ts';
-import {carriedReserves,flushRollupIntent,fundRollupRenewalFee,isRollupFeeForfeit,leftoverRenewal,MAX_CARRIED,RENEWAL_CHUNK,renewalChunks,renewedRollupPoolCoins,renewRollupPool,rollupFeeEmulator,rollupForfeitsForArkd,rollupPoolPoints,rollupRenewalDigest,rollupRenewalDue,rollupRenewalFee,rollupRenewalSignature} from '../src/rollup/renewal.ts';
+import {carriedReserves,flushRollupIntent,fundRollupRenewalFee,isRollupFeeForfeit,leftoverRenewal,MAX_CARRIED,RENEWAL_CHUNK,renewalChunks,renewedRollupPool,renewedRollupPoolCoins,renewRollupPool,rollupFeeEmulator,rollupForfeitsForArkd,rollupPoolPoints,rollupRenewalDigest,rollupRenewalDue,rollupRenewalFee,rollupRenewalSignature} from '../src/rollup/renewal.ts';
 
 /** What mutinynet's /v1/info advertises under .fees: 0.2% of every VTXO input younger than a day, and nothing else. */
 const FEES={offchainInput:"inputType == 'vtxo' && now() - birth < 86400.0 ? amount * 0.002 : 0.0",offchainOutput:'0.0',onchainInput:'0.0',onchainOutput:'0.0'};
@@ -27,6 +27,55 @@ test('the renewal gate signs the digest the covenant rebuilds',()=>{
  assert.equal(schnorr.verify(rollupRenewalSignature(secret,['02aa'],head),digest,schnorr.getPublicKey(secret)),true);
 });
 
+test('a renewed head and its reserves come from one checked transaction per lookup',async()=>{
+ const token=asset.AssetId.create('cc'.repeat(32),0).toString(),x=asset.AssetId.create('dd'.repeat(32),0).toString();
+ const transfer=(id:string,vout:number,amount:bigint)=>asset.AssetGroup.create(asset.AssetId.fromString(id),null,[asset.AssetInput.create(vout,amount)],[asset.AssetOutput.create(vout,amount)],[]);
+ const packet=asset.Packet.create([transfer(token,0,1n),transfer(x,1,10n)]);
+ const state=(n:number)=>new UnknownPacket(ROLLUP_STATE_PACKET,Uint8Array.of(n));
+ const script=hex.decode(POOL),parent=offlineNativeFixture([{script,amount:3000n},{script,amount:330n}],[packet,state(1)]);
+ const prior=(n:number)=>offlineNativeFixture([{script,amount:3000n}],[state(n)]);
+ const previous=prior(1),commitment='ab'.repeat(32);
+ const txid=parent.id,encoded=base64.encode(parent.toPSBT()),sourceTxHex=hex.encode(parent.toBytes(true,true));
+ const head={txid,vout:0,value:3000,assets:[{assetId:token,amount:1n}],commitmentTxIds:[commitment]};
+ const reserve={txid,vout:1,value:330,assets:[{assetId:x,amount:10n}],commitmentTxIds:[commitment]};
+ const archive={head:{txid:previous.id,vout:0,value:3000,sourceTxHex:hex.encode(previous.toBytes(true,true))},
+  reserves:{[x]:{txid:'ee'.repeat(32),vout:1,value:330,amount:'10',sourceTxHex:''}}};
+ const old=[archive.head,archive.reserves[x]!].map(c=>({...c,settledBy:commitment,isSpent:true}));
+ const calls:string[][]=[];
+ let rows=[encoded];
+ const indexer={getVtxos:async(q:object)=>({vtxos:'outpoints' in q?old:[reserve,head]}),getVirtualTxs:async(ids:string[])=>{calls.push(ids);return {txs:rows};}};
+ const read=(pkScript=script)=>renewedRollupPool(indexer,{pkScript},token,archive,commitment);
+ assert.deepEqual(await read(),{head:{txid,vout:0,value:3000,sourceTxHex},reserves:{[x]:{txid,vout:1,value:330,sourceTxHex,amount:'10'}}});
+ assert.deepEqual(calls,[[txid]]);
+ rows=[encoded,encoded];
+ await assert.rejects(read(),/Duplicate transaction/);
+ rows=[];
+ await assert.rejects(read(),/not indexed yet/);
+ rows=[encoded];
+ await assert.rejects(read(hex.decode(OWN)),/does not match/);
+ old[1]!.settledBy='ff'.repeat(32);
+ await assert.rejects(read(),/settled in the renewal round/);
+ old[1]!.settledBy=commitment;
+ reserve.commitmentTxIds=[];
+ await assert.rejects(read(),/not live in the renewal round/);
+ reserve.commitmentTxIds=[commitment];
+ const different=prior(2);
+ archive.head.sourceTxHex=hex.encode(different.toBytes(true,true));
+ archive.head.txid=old[0]!.txid=different.id;
+ await assert.rejects(read(),/archived state packet/);
+ archive.head.sourceTxHex=hex.encode(previous.toBytes(true,true));
+ archive.head.txid=old[0]!.txid=previous.id;
+ archive.head.value++;
+ await assert.rejects(read(),/archived value/);
+ archive.head.value--;
+ reserve.value++;
+ await assert.rejects(read(),/does not match/);
+ reserve.value--;
+ reserve.assets[0]!.amount=11n;
+ archive.reserves[x]!.amount='11';
+ await assert.rejects(read(),/expected asset in the transaction/);
+});
+
 // L3 observed the renewed head and its reserve at one txid, vouts 0 and 1, in the intent's output order.
 test('the renewed coins are the token head and the reserves that follow it, not whatever holds the asset',()=>{
  const token=asset.AssetId.create('cc'.repeat(32),0).toString(),x=asset.AssetId.create('dd'.repeat(32),0).toString();
@@ -35,6 +84,7 @@ test('the renewed coins are the token head and the reserves that follow it, not 
  const stranger={txid:'cd'.repeat(32),vout:0,value:330,assets:[{assetId:x,amount:1n}]};
  const renewed=renewedRollupPoolCoins(token,[[x,'10000']],[stranger,head,reserve]);
  assert.equal(renewed.head,head);
+ assert.throws(()=>renewedRollupPoolCoins(token,[],[head,head]),/more than one live pool head/);
  assert.deepEqual(renewed.reserves,[{assetId:x,coin:reserve,amount:'10000'}]);
  assert.throws(()=>renewedRollupPoolCoins(token,[[x,'10000']],[head,stranger]),/not indexed yet/,'a stranger at another outpoint is not the reserve');
  assert.throws(()=>renewedRollupPoolCoins(token,[[x,'10000']],[head,{...reserve,assets:[{assetId:x,amount:9000n}]}]),/does not hold/,'a reserve short of the amount it tracked');
@@ -131,6 +181,9 @@ test('a renewal hands out its intent id before the round, and names it when the 
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[]}),
  };
  const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
+ await assert.rejects(renewRollupPool({network:{...network,network:'regtest'},identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
+  leaves,token,archive:{version:1,head,reserves:{},batches:0},onIntent:id=>{seen.push(id);},providers:providers as never}),/different network/);
+ assert.equal(seen.length,0);
  await assert.rejects(renewRollupPool({network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
   leaves,token,archive:{version:1,head,reserves:{},batches:0},onIntent:id=>{seen.push(id);},providers:providers as never}),/intent-42/);
  assert.deepEqual(seen,['intent-42'],'the id reaches the caller before the round, so a stranded intent can be cleared');
@@ -275,6 +328,7 @@ test('a renewal left behind by a dead process is adopted, cleared or flushed acc
  assert.equal(leftoverRenewal(pending,pending.head,{settledBy:'cc'.repeat(32)}),'adopt','the round settled the head, so its new coins exist');
  assert.equal(leftoverRenewal(pending,pending.head,{isSpent:true}),'moved','an offchain spend is not a renewal');
  assert.equal(leftoverRenewal(pending,pending.head,{isSpent:false}),'flush');
+ assert.throws(()=>leftoverRenewal(pending,pending.head,undefined),/not indexed yet/);
 });
 
 test('an event stream that closes before the wait ends proves nothing about the intent',async()=>{

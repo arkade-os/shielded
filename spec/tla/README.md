@@ -1,5 +1,27 @@
 # Native session safety model
 
+## Pool renewal
+
+[`PoolRenewal`](PoolRenewal.tla) starts after the operator has saved one intent for the head and one reserve. In [the service](../../src/rollup/service.ts), `settleRenewal` reads that intent after a restart. [The renewal reader](../../src/rollup/renewal.ts) must match both coins to the same transaction before the operator replaces the archive. A competing batch goes through batch replay.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Pending: stop and restart with the journal
+    Pending --> Read: renewal settled
+    Read --> Read: source unavailable or inconsistent
+    Read --> Saved: one head and reserve verified
+    Saved --> Saved: restart after saving the archive
+    Saved --> Done: clear journal entry
+    Pending --> Done: round failed
+    Pending --> Replay: another batch spent the head
+    Replay --> Done: operator applied the competing batch
+```
+
+The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the round resolves, the indexer eventually serves a complete transaction and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
+
+TLC visits 32 distinct states to depth 7. Run `PoolRenewal.cfg` with TLC and check the five negative controls next to it. Losing the intent violates `Recoverable`, mixing in a direct payment violates `SameTx`, skipping the output check violates `ValuePreserved`, ignoring the commitment and state packet violates `Lineage`, and a stopped operator that never returns violates `Settled`.
+
 ## Page and native activation ordering
 
 `PageLifecycle` models the renderer page lifecycle independently from native activation, queued health checks, late replies and explicit lock. `PageHide`/`PageReturn` anchor to `watchPageVisibility` in `app/src/page-visibility.ts`; `Inactive`/`Activate`/`Repair` anchor to the mobile window handler and `shielded_native_did_become_active` in `src-tauri/src/lib.rs`. `Poll`/`Begin`/`Dispatch`/`Complete`/`Drop` anchor to `createNativeTorMonitor` in `app/src/native-tor-monitor.ts`. The model abstracts amounts, storage, network I/O and OS delivery guarantees. It permits a lost renderer activation event; a DOM-visible status poll can recover that observation after native metadata has changed, without granting startup authority.

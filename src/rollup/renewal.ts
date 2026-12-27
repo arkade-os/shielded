@@ -3,8 +3,8 @@ import {schnorr} from '@noble/curves/secp256k1.js';
 import {arkade,asset,Batch,EmulatorPacket,Estimator,Extension,Intent,networks,RestArkProvider,RestEmulatorProvider,RestIndexerProvider,SettlementEventType,Transaction,UnknownPacket,withPrevTxs,type ArkadeBatchInput,type Identity,type IntentFeeConfig,type VtxoScript} from '@arkade-os/sdk';
 import {RawWitness} from '@scure/btc-signer';
 import {base64,hex} from '@scure/base';
-import type {StockNetworkInfo} from '../stock/network.ts';
-import {decodeStockIndexerTransaction} from '../stock/indexer.ts';
+import type {StockNetworkEndpoints} from '../stock/network.ts';
+import {stockTransactions} from '../stock/indexer.ts';
 import {openCustomerArkWallet,withArkWallet} from '../stock/ark-wallet.ts';
 import {ROLLUP_STATE_PACKET,type RollupEpochLeaves} from './covenant.ts';
 import type {RollupArchive,RollupPoolCoin} from './epoch-operator.ts';
@@ -19,7 +19,9 @@ export interface RenewedCoin {txid:string;vout:number;value:number;assets?:{asse
 /** The renewed pool coins: the supply-1 pool token marks the head, and each reserve follows it in the intent's output order. */
 export function renewedRollupPoolCoins<T extends RenewedCoin>(token:string,reserves:readonly (readonly [string,string])[],live:readonly T[]):{head:T;reserves:{assetId:string;coin:T;amount:string}[]} {
  const held=(coin:T,assetId:string)=>(coin.assets??[]).filter(a=>a.assetId===assetId);
- const head=live.find(coin=>held(coin,token).length===1&&held(coin,token)[0]!.amount===1n);
+ const heads=live.filter(coin=>coin.assets?.length===1&&coin.assets[0]?.assetId===token&&coin.assets[0]?.amount===1n);
+ if(heads.length>1)throw new Error('The indexer reports more than one live pool head.');
+ const head=heads[0];
  if(!head)throw new Error('The renewed head is not indexed yet.');
  return {head,reserves:reserves.map(([assetId,amount],i)=>{
   // Anyone may send the pool an asset, so a reserve is only the coin the round put at the next vout.
@@ -115,7 +117,7 @@ export function rollupFeeEmulator(emulator:RestEmulatorProvider,fee:readonly {tx
  * ponytail: one-shot; a crash after registration strands the intent until flushRollupIntent clears it.
  */
 export interface RollupRenewalProviders {ark?:RestArkProvider;emulator?:RestEmulatorProvider;indexer?:RestIndexerProvider;wallet?():ReturnType<typeof openCustomerArkWallet>}
-export async function renewRollupPool(o:{network:StockNetworkInfo;identity:Identity;operatorSecret:Uint8Array;pool:VtxoScript;renewLeaf:Uint8Array;leaves:RollupEpochLeaves;token:string;archive:RollupArchive;reserves?:readonly string[];
+export async function renewRollupPool(o:{network:StockNetworkEndpoints&{network:'mutinynet'|'regtest'};identity:Identity;operatorSecret:Uint8Array;pool:VtxoScript;renewLeaf:Uint8Array;leaves:RollupEpochLeaves;token:string;archive:RollupArchive;reserves?:readonly string[];
  /** Called with the registered intent id before the round is joined; arkd re-queues that intent until it confirms or is cleared. */
  onIntent?(intentId:string):Promise<void>|void;providers?:RollupRenewalProviders}):Promise<Pick<RollupArchive,'head'|'reserves'>&{commitment:string}> {
  const ark=o.providers?.ark??new RestArkProvider(o.network.arkUrl),emulator=o.providers?.emulator??new RestEmulatorProvider(o.network.emulatorUrl);
@@ -136,7 +138,9 @@ export async function renewRollupPool(o:{network:StockNetworkInfo;identity:Ident
   ...reserves.map(([assetId,coin],i)=>asset.AssetGroup.create(id(assetId),null,[asset.AssetInput.create(i+2,BigInt(coin.amount))],[asset.AssetOutput.create(i+1,BigInt(coin.amount))],[]))];
  const ext=Extension.create([asset.Packet.create(groups),EmulatorPacket.create(points.map((_,i)=>({vin:i+1,script:o.leaves.renew,witness}))),new UnknownPacket(ROLLUP_STATE_PACKET,Extension.fromTx(parent).getPacketByType(ROLLUP_STATE_PACKET)!.serialize())]);
  const poolOut=coins.map(c=>({value:c.value,script:hex.encode(o.pool.pkScript)}));
- const info=await ark.getInfo(),fees=info.fees.intentFee;
+ const info=await ark.getInfo();
+ if(info.network!==o.network.network)throw new Error('The renewal operator is on a different network.');
+ const fees=info.fees.intentFee;
  // The renew leaf tunnels each pool coin's value onto its own output, so the fee can only come from coins outside the pool.
  const funded=await withArkWallet(()=>o.providers?.wallet?.()??openCustomerArkWallet(o.identity,o.network),async operator=>
   fundRollupRenewalFee({fees,dust:Number(info.dust),pool:coins,outputs:poolOut,coins:operator.coins.map(c=>c.coin)}));
@@ -154,31 +158,52 @@ export async function renewRollupPool(o:{network:StockNetworkInfo;identity:Ident
   const selective=new Proxy(o.identity,{get:(target,prop)=>prop==='sign'?async(tx:Transaction,indexes?:number[])=>isRollupFeeForfeit(fee,tx)?o.identity.sign(tx,indexes):tx:typeof (target as never)[prop]==='function'?((target as never)[prop] as Function).bind(target):(target as never)[prop]});
   // A fee coin carries no arkade script; the handler reads the field on no path, but its input type still demands one.
   const inputs=[...coins.map(c=>({...c,arkadeScriptBytes:o.leaves.renew})),...fee] as ArkadeBatchInput[];
-  const handler=arkade.createArkadeBatchHandler(intentId,inputs,selective,signedProof,message,session,ark,rollupFeeEmulator(emulator,fee),networks.mutinynet);
+  const handler=arkade.createArkadeBatchHandler(intentId,inputs,selective,signedProof,message,session,ark,rollupFeeEmulator(emulator,fee),networks[o.network.network]);
   const abortController=new AbortController();
   let commitment:string;
   try{commitment=await Batch.join(ark.getEventStream(abortController.signal,[cosigner,...points.map(p=>`${p.txid}:${p.vout}`),...feePoints]),handler,{abortController});}
   finally{abortController.abort();}
-  return {commitment,...await renewedRollupPool(indexer,o.pool,o.token,{reserves:carried})};
+  return {commitment,...await renewedRollupPool(indexer,o.pool,o.token,{head:o.archive.head,reserves:carried},commitment)};
  }catch(error){throw new Error(`Rollup renewal intent ${intentId} is registered and must be confirmed or cleared: ${(error as Error).message}`,{cause:error});}
 }
 
-export async function renewedRollupPool(indexer:Pick<RestIndexerProvider,'getVtxos'|'getVirtualTxs'>,pool:VtxoScript,token:string,archive:Pick<RollupArchive,'reserves'>):Promise<Pick<RollupArchive,'head'|'reserves'>> {
- const live=(await indexer.getVtxos({scripts:[hex.encode(pool.pkScript)],spendableOnly:true})).vtxos;
- const coinOf=async(v:RenewedCoin):Promise<RollupPoolCoin>=>{
-  const raw=(await indexer.getVirtualTxs([v.txid])).txs.map(decodeStockIndexerTransaction).find(tx=>tx.id===v.txid);
-  if(!raw)throw new Error(`Renewed coin ${v.txid} is not indexed yet.`);
-  return {txid:v.txid,vout:v.vout,value:v.value,sourceTxHex:hex.encode(raw.toBytes(true,true))};
- };
+interface RenewalRow extends RenewedCoin {isSpent?:boolean;settledBy?:string;commitmentTxIds?:string[]}
+export async function renewedRollupPool(indexer:{
+ getVtxos(query:{scripts:string[];spendableOnly:true}|{outpoints:{txid:string;vout:number}[]}):Promise<{vtxos:RenewalRow[]}>;
+ getVirtualTxs(ids:string[]):Promise<{txs:string[]}>;
+},pool:Pick<VtxoScript,'pkScript'>,token:string,archive:Pick<RollupArchive,'head'|'reserves'>,commitment:string):Promise<Pick<RollupArchive,'head'|'reserves'>> {
+ const outpoints=rollupPoolPoints(archive),old=(await indexer.getVtxos({outpoints})).vtxos;
+ if(!commitment||old.length!==outpoints.length||outpoints.some(p=>!old.some(c=>c.txid===p.txid&&c.vout===p.vout&&c.isSpent&&c.settledBy===commitment)))
+  throw new Error('The previous pool coins have not all settled in the renewal round.');
+ const script=hex.encode(pool.pkScript),live=(await indexer.getVtxos({scripts:[script],spendableOnly:true})).vtxos;
  const moved=renewedRollupPoolCoins(token,Object.entries(archive.reserves).map(([assetId,coin])=>[assetId,coin.amount] as const),live);
+ const raw=await stockTransactions(indexer)(moved.head.txid);
+ if(!raw)throw new Error(`Renewed coin ${moved.head.txid} is not indexed yet.`);
+ const prior=Transaction.fromRaw(hex.decode(archive.head.sourceTxHex),{allowUnknownOutputs:true});
+ const state=(tx:Transaction)=>Extension.fromTx(tx).getPacketByType(ROLLUP_STATE_PACKET)?.serialize();
+ const previous=state(prior),next=state(raw);
+ if(prior.id!==archive.head.txid||raw.id===prior.id||!previous||!next||hex.encode(previous)!==hex.encode(next))
+  throw new Error('The renewed head does not carry the archived state packet.');
+ const packet=Extension.fromTx(raw).getPacketByType(asset.Packet.PACKET_TYPE);
+ if(!packet)throw new Error('The renewal transaction carries no assets.');
+ const {groups}=asset.Packet.fromBytes(packet.serialize()),sourceTxHex=hex.encode(raw.toBytes(true,true));
+ const coinOf=(v:RenewalRow,assetId:string,amount:bigint,value:number):RollupPoolCoin=>{
+  if(v.isSpent||!v.commitmentTxIds?.includes(commitment))throw new Error('The renewed coin is not live in the renewal round.');
+  const out=Number.isInteger(v.vout)&&v.vout>=0&&v.vout<raw.outputsLength?raw.getOutput(v.vout):undefined;
+  if(!out?.script||hex.encode(out.script)!==script||out.amount!==BigInt(v.value)||v.value!==value)throw new Error(`Renewed coin ${v.txid}:${v.vout} does not match the pool transaction or archived value.`);
+  const held=groups.flatMap(g=>g.outputs.filter(o=>o.vout===v.vout).map(o=>({id:g.assetId?.toString(),amount:o.amount})));
+  if(held.length!==1||held[0]!.id!==assetId||held[0]!.amount!==amount)throw new Error(`Renewed coin ${v.txid}:${v.vout} does not carry the expected asset in the transaction.`);
+  return {txid:v.txid,vout:v.vout,value:v.value,sourceTxHex};
+ };
  const renewed:RollupArchive['reserves']={};
- for(const reserve of moved.reserves)renewed[reserve.assetId]={...await coinOf(reserve.coin),amount:reserve.amount};
- return {head:await coinOf(moved.head),reserves:renewed};
+ for(const {assetId,coin,amount} of moved.reserves)renewed[assetId]={...coinOf(coin,assetId,BigInt(amount),archive.reserves[assetId]!.value),amount};
+ return {head:coinOf(moved.head,token,1n,archive.head.value),reserves:renewed};
 }
 
 /** What a renewal left behind by a dead process needs, given the head it started from and that head's indexer record. */
 export function leftoverRenewal(pending:{head:{txid:string;vout:number}},archiveHead:{txid:string;vout:number},coin:{isSpent?:boolean;settledBy?:string}|undefined):'done'|'adopt'|'moved'|'flush' {
  if(archiveHead.txid!==pending.head.txid||archiveHead.vout!==pending.head.vout)return 'done';
+ if(!coin)throw new Error('The pending renewal head is not indexed yet.');
  if(coin?.settledBy)return 'adopt';
  return coin?.isSpent?'moved':'flush';
 }
