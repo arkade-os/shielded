@@ -149,7 +149,9 @@ ARKD_BOARDING_EXIT_DELAY=7775744
 ARKD_UNROLLED_VTXO_MIN_EXPIRY_MARGIN=1024
 ```
 
-`npm run test:rollup:renewal` funds a new wallet from that project's regtest faucet and mines six blocks. It checks the funding checkpoints, 1,000-sat head, 330-sat reserve with ten units, state packet, operator balance change and adoption with a new indexer client. It uses fixture verification keys to build the leaves. Renewal exercises the operator signature and leaves the private note tree untouched. See the [recovery model](spec/tla/README.md#pool-renewal).
+`npm run test:rollup:renewal` funds a new wallet from that project's regtest faucet and mines six blocks. The test stops the first renewal after registration, clears the stranded intent in a failed round and saves the flush marker. It reloads that marker from disk and checks the old head through a fresh indexer client. A missing head still blocks recovery. The operator pays nothing for the failed round.
+
+The next renewal checks the funding checkpoints, 1,000-sat head, 330-sat reserve with ten units, state packet, operator balance change and adoption with a new indexer client. It uses fixture verification keys to build the leaves. Renewal exercises the operator signature and leaves the private note tree untouched. See the [recovery model](spec/tla/README.md#pool-renewal).
 
 ## Deploy
 

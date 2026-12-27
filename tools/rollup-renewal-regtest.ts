@@ -14,13 +14,13 @@ import {ROLLUP_STATE_PACKET,rollupEpochPoolTree} from '../src/rollup/covenant.ts
 import type {RollupArchive} from '../src/rollup/epoch-operator.ts';
 import {spentCoins} from '../src/rollup/external.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
-import {leftoverRenewal,renewedRollupPool,renewRollupPool,rollupPoolPoints} from '../src/rollup/renewal.ts';
+import {flushRollupIntent,leftoverRenewal,renewedRollupPool,renewRollupPool,rollupPoolPoints} from '../src/rollup/renewal.ts';
 import {rollupSpecOf} from '../src/rollup/service.ts';
 import {openCustomerArkWallet,withArkWallet} from '../src/stock/ark-wallet.ts';
 import {hash,keySet,le32,scratch} from '../tests/fixtures/epoch-service.ts';
 
 // Opt in with an isolated arkade-regtest checkout. Only its faucet funds this ephemeral operator.
-test('an operator renews a pool head and its reserve, then reconstructs them from the indexer',{timeout:150_000},async t=>{
+test('an operator renews a pool head and its reserve, then reconstructs them from the indexer',{timeout:310_000},async t=>{
  const root=process.env.SHIELDED_REGTEST_ROOT;
  assert(root,'Set SHIELDED_REGTEST_ROOT to a local arkade-regtest checkout.');
  const envFile=resolve(root,'..','.env.regtest'),env=parseEnv(readFileSync(envFile,'utf8'));
@@ -91,7 +91,26 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  const sourceTxHex=hex.encode(tx.toBytes(true,true)),head={txid,vout:0,value:1000,sourceTxHex};
  const archive:RollupArchive={version:1,head,reserves:{[reserve]:{txid,vout:1,value:330,amount:'10',sourceTxHex}},batches:0};
  const before=await balance();
- const moved=await renewRollupPool({network,identity,operatorSecret:secret,pool:pool.tree,renewLeaf:pool.renew,leaves,token,archive,providers:{wallet:open}});
+ const interrupted=join(dir,'interrupted.json');
+ const opArgs={network,identity,operatorSecret:secret,pool:pool.tree,renewLeaf:pool.renew,leaves,token,archive,providers:{wallet:open}};
+ const firstId=async(intentId:string)=>{
+  writeFileSync(interrupted,JSON.stringify({intentId,head:{txid,vout:0},reserves:[reserve]}),{flag:'wx'});
+  throw new Error('test shutdown before joining the batch');
+ };
+ await assert.rejects(renewRollupPool({...opArgs,onIntent:firstId}),/test shutdown before joining the batch/);
+ const readPending=()=>JSON.parse(readFileSync(interrupted,'utf8'));
+ const prior=readPending(),points=rollupPoolPoints(archive);
+ assert(prior.intentId.length);
+ const oldHead=async()=>(await new RestIndexerProvider(arkUrl).getVtxos({outpoints:[points[0]]})).vtxos.find(c=>c.txid===points[0].txid&&c.vout===points[0].vout);
+ assert.equal(leftoverRenewal(prior,head,await oldHead()),'flush');
+ const flush=await flushRollupIntent({arkUrl,intentId:prior.intentId,topics:points.map(p=>p.txid+':'+p.vout),waitMs:95000});
+ assert.equal(flush,'flushed');
+ writeFileSync(interrupted,JSON.stringify({...prior,flushed:true}));
+ assert.throws(()=>leftoverRenewal(readPending(),head,undefined),/not indexed/);
+ assert.equal(leftoverRenewal(readPending(),head,await oldHead()),'done');
+ assert.equal(await balance(),before);
+ t.diagnostic('A funded intent was interrupted after registration, flushed, and recovered from a persisted marker with the old head spendable. No charge for the failed batch.');
+ const moved=await renewRollupPool(opArgs);
  const after=await balance(),fee=before-after;
  assert.equal(fee,(before+1330)/100);
  assert.notEqual(moved.head.txid,txid);
