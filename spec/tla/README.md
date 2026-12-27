@@ -18,13 +18,16 @@ stateDiagram-v2
     Flushed --> Done: old head indexed and unspent
     Pending --> Replay: another batch spent the head
     Replay --> Done: operator applied the competing batch
+    Done --> Batch: a queued customer can use the current head
 ```
 
 The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the round resolves, the indexer eventually serves a complete transaction and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
 
 The operator saves `flushed: true` only after a confirmed round failure. It still checks the head after a restart. Missing rows leave the journal in place, a settlement requires full verification, and an unrelated spend still blocks recovery. The model counts completed flushes from the durable write. A crash before that write can still cost another wait.
 
-TLC visits 38 distinct states to depth 7. Run `PoolRenewal.cfg` with TLC and check the six negative controls next to it. Losing the flush marker violates `OneFlush`, losing the intent violates `Recoverable`, mixing in a direct payment violates `SameTx`, skipping the output check violates `ValuePreserved`, ignoring the commitment and state packet violates `Lineage`, and a stopped operator that never returns violates `Settled`.
+While the journal is present, the operator can reconcile a prior submission or follow the winning batch. A new customer batch waits. `FreshHead` checks this ordering. `CustomerProgress` checks that the waiting customer can start once recovery finishes. The model ends at admission and assumes a ready customer, a responsive indexer after catch-up and a fair scheduler.
+
+TLC visits 46 distinct states to depth 8. Run `PoolRenewal.cfg` with TLC and check the seven negative controls next to it. Starting a batch during incomplete renewal violates `FreshHead`, losing the flush marker violates `OneFlush`, losing the intent violates `Recoverable`, mixing in a direct payment violates `SameTx`, skipping the output check violates `ValuePreserved`, ignoring the commitment and state packet violates `Lineage`, and a stopped operator that never returns violates `Settled`.
 
 ## Page and native activation ordering
 

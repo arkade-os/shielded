@@ -667,7 +667,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
   },
   relocate:(moved:Pick<RollupArchive,'head'|'reserves'>)=>journal.updateArchive(archive=>({...archive,head:moved.head,reserves:moved.reserves})),
   /** Runs at most one batch: resolves an unresolved submission first, then closes a due batch. */
-  tick:async():Promise<RollupTick>=>{
+  tick:async({reconcileOnly=false}:{reconcileOnly?:boolean}={}):Promise<RollupTick>=>{
    if(busy)return undefined;busy=true;
    try{
     if(journal.status().pending){
@@ -689,6 +689,7 @@ export async function openRollupEpochOperator(o:RollupEpochOperatorOptions){
      if(r.receipt)return {txid:r.receipt.txid,batch};
     }
     const adopted=await adopt();if(adopted)return adopted;
+    if(reconcileOnly)return queued(pending).length?{blocked:'A pending renewal must be resolved before another batch can start.'}:undefined;
     let short:EpochBatchKind|undefined;
     for(let i=0;i<KINDS.length;i++){
      const kind=KINDS[(lead+i)%KINDS.length]!;

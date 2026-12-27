@@ -8,8 +8,16 @@ const network:StockNetworkInfo={network:'mutinynet',arkUrl:'https://ark.invalid'
 const asset='55'.repeat(34),script='5120'+'33'.repeat(32);
 const claimed={txid:'44'.repeat(32),vout:1,value:2500,script,assets:[{assetId:asset,amount:1000n}]};
 const vtxo=(overrides:Record<string,unknown>={})=>({...claimed,assets:[{assetId:asset,amount:1000n}],isSpent:false,isSwept:false,isUnrolled:false,expiresAt:new Date(Date.now()+86_400_000),...overrides});
-const fresh=(found:unknown)=>createRollupTransport(network,{emulator:{submitTx:async()=>{throw new Error('offline');}} as never,
- indexer:{getVtxos:async()=>({vtxos:found?[found]:[]}),getVirtualTxs:async()=>({txs:[]})} as never}).fresh(claimed,3600_000);
+const transport=(found:unknown)=>createRollupTransport(network,{emulator:{submitTx:async()=>{throw new Error('offline');}} as never,
+ indexer:{getVtxos:async()=>({vtxos:found?[found]:[]}),getVirtualTxs:async()=>({txs:[]})} as never});
+const fresh=(found:unknown)=>transport(found).fresh(claimed,3600_000);
+
+test('batch admission needs the exact indexed head before reporting it unspent',async()=>{
+ for(const absent of [undefined,vtxo({vout:0})])await assert.rejects(transport(absent).spentBy!(claimed),/head is not indexed/);
+ assert.equal(await transport(vtxo()).spentBy!(claimed),undefined);
+ assert.equal(await transport(vtxo({isSpent:true,settledBy:'round'})).spentBy!(claimed),'round');
+ assert.equal(await transport(vtxo({isSpent:true,arkTxId:'batch'})).spentBy!(claimed),'batch');
+});
 
 test('a deposit coin is fresh only when the indexer still holds the exact facts the client claimed',async()=>{
  assert.equal(await fresh(vtxo()),true);

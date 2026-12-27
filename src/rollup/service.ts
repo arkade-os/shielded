@@ -48,7 +48,7 @@ const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000;
 const SETUP_MEMORY_BYTES=6*1024**3,SETUP_ATTEMPTS=3,SETUP_RETRY_MS=10*60_000;
 // arkd sweeps a pool coin at its batch expiry, so the pool moves to a fresh round well before. A batch inherits its
 // earliest input expiry, so a deposit coin may shorten the head's life, but never below the renewal threshold's reach.
-const RENEW_BEFORE_MS=48*3600_000,RENEW_CHECK_MS=10*60_000,DEPOSIT_FLOOR_MS=24*3600_000,LIST_CHECK_MS=60_000,NOTICE_AFTER_MS=30_000;
+const RENEW_BEFORE_MS=48*3600_000,RENEW_CHECK_MS=10*60_000,RENEW_RETRY_MS=5000,DEPOSIT_FLOOR_MS=24*3600_000,LIST_CHECK_MS=60_000,NOTICE_AFTER_MS=30_000;
 // Batching retries every second but renewal only every RENEW_CHECK_MS, so one blip would read as a stall for most of that gap.
 export const RENEW_NOTICE_AFTER_MS=RENEW_CHECK_MS+NOTICE_AFTER_MS;
 export const rollupNotice=(reasons:readonly (readonly [{message:string;since:number}|undefined,number])[],now:number):string|undefined=>
@@ -418,6 +418,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
+  const renewalPath=join(o.directory,'renewal.json');
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
   const schedule=(ms:number)=>{if(stopped)return;if(next){clearTimeout(next);timers.delete(next);}next=later(()=>{next=undefined;void tick();},ms);};
   const tick=async()=>{
@@ -425,7 +426,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    running=true;again=false;
    try{
     if(!paused){
-     try{ticking=operator.tick();const r=await ticking as Awaited<ReturnType<RollupEpochOperator['tick']>>;if(r&&'txid' in r){log(`batch ${r.batch} ${r.txid}`+(r.timings?` (waited ${r.timings.waitedMs} ms, proved in ${r.timings.proveMs} ms, published in ${r.timings.publishMs} ms)`:''));if(r.timings)lastBatch={batch:r.batch,at:Date.now(),...r.timings,rotated:rotatesAt(r.batch,operator.state.epochLen)};included(r.batch,r.txid);blocked=undefined;}else if(r){note(r.blocked);blocked={message:r.blocked,since:blocked?.since??Date.now()};}else blocked=undefined;}
+     try{ticking=operator.tick({reconcileOnly:existsSync(renewalPath)});const r=await ticking as Awaited<ReturnType<RollupEpochOperator['tick']>>;if(r&&'txid' in r){log(`batch ${r.batch} ${r.txid}`+(r.timings?` (waited ${r.timings.waitedMs} ms, proved in ${r.timings.proveMs} ms, published in ${r.timings.publishMs} ms)`:''));if(r.timings)lastBatch={batch:r.batch,at:Date.now(),...r.timings,rotated:rotatesAt(r.batch,operator.state.epochLen)};included(r.batch,r.txid);blocked=undefined;}else if(r){note(r.blocked);blocked={message:r.blocked,since:blocked?.since??Date.now()};}else blocked=undefined;}
      catch(error){if(stopped)return;note((error as Error).message);blocked={message:(error as Error).message,since:blocked?.since??Date.now()};}
      finally{ticking=undefined;}
      sweep();
@@ -435,7 +436,6 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   };
   // An admitted spend can make a batch due at once; the next scheduled tick would only add up to a second.
   kick=()=>{if(running)again=true;else schedule(0);};
-  const renewalPath=join(o.directory,'renewal.json');
   const settleRenewal=async()=>{
    if(!existsSync(renewalPath))return;
    const pending=readJson<{intentId:string;head:{txid:string;vout:number};reserves?:string[];flushed?:true}>(renewalPath),{archive}=operator.status();
@@ -477,7 +477,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     });
     stalled=undefined;
    }catch(error){const message='renewal: '+(error as Error).message;note(message);stalled={message,since:stalled?.since??Date.now()};}
-   later(renew,RENEW_CHECK_MS);
+   later(renew,existsSync(renewalPath)?RENEW_RETRY_MS:RENEW_CHECK_MS);
   };
   const turnedAway=new Set<string>();
   const list=async()=>{
@@ -487,6 +487,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     const found=listingsOf(vtxos,live!.genesis.token,new Set(Object.keys(archive.reserves)));
     for(const assetId of found.dropped)if(!turnedAway.has(assetId)){turnedAway.add(assetId);log(`the pool already holds ${MAX_RESERVES} reserves, so the listing of ${assetId} is ignored`);}
     if(found.adopt.length)await exclusive(async()=>{
+     if(existsSync(renewalPath))return;
      const reserves={...operator.status().archive.reserves};
      for(const f of found.adopt){
       const raw=await stockTransactions(live!.indexer)(f.coin.txid);
@@ -500,7 +501,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    later(list,LIST_CHECK_MS);
   };
   const start=()=>{void tick();void renew();void list();};
-  // A batch started before the leftover intent clears would only be refused, and its deposits dropped.
+  // An incomplete recovery still lets the loops retry and follow a winner. New batches wait for the journal to clear.
   if(existsSync(renewalPath))void exclusive(settleRenewal).catch(error=>note('renewal: '+(error as Error).message)).finally(start);else start();
  }
 

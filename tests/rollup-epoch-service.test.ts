@@ -238,6 +238,31 @@ test('a renewal stays on disk while the indexer cannot find its prior head',asyn
  assert.equal(service.status().pool!.batches,0);
 });
 
+test('a queued batch waits for renewal recovery before using the archived head',async t=>{
+ const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-fenced-');
+ (await ready(net,directory,keys,'64')).close();
+ const {archive:{head:{txid,vout}}}=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8'));
+ const renewal=join(directory,'renewal.json');
+ writeFileSync(renewal,JSON.stringify({intentId:'intent-42',head:{txid,vout},flushed:true}));
+ let missing=true;
+ const read=net.indexer.getVtxos;
+ net.indexer.getVtxos=async q=>missing&&q.outpoints?.some(p=>p.txid===txid&&p.vout===vout)?{vtxos:[]}:read(q);
+ const service=await ready(net,directory,keys);
+ t.after(()=>service.close());
+ await until('the head is missing',()=>net.logs.includes('renewal: The pending renewal head is not indexed yet.'),net);
+ const spend=epochSpend(deposit(anchors(service),0n)),{id}=spend as {id:string};
+ await service.submit(spend);
+ await until('the queued batch waits for the renewal',()=>net.logs.includes('A pending renewal must be resolved before another batch can start.')||service.status().pool!.batches>0,net);
+ assert.equal(service.status().pool!.batches,0);
+ assert.equal(service.spend(id)?.status,'pending');
+ assert.equal(existsSync(renewal),true);
+ assert.equal(net.proved.length,0);
+ missing=false;
+ await until('the queued spend is included after recovery',()=>service.spend(id)?.status==='included',net);
+ assert.equal(existsSync(renewal),false);
+ assert.equal(service.status().pool!.batches,1);
+});
+
 test('a confirmed flush survives a missing index row and restart without waiting for another round',async t=>{
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-flushed-');
  (await ready(net,directory,keys,'64')).close();
@@ -279,9 +304,13 @@ test('a renewal left on disk whose head another batch spent is kept and reported
  assert.ok('txid' in (await other.tick())!);
  const renewal=join(directory,'renewal.json');
  writeFileSync(renewal,JSON.stringify({intentId:'intent-42',head:{txid:saved.archive.head.txid,vout:saved.archive.head.vout}}));
- const service=await ready(net,directory,keys);
+ const service=await ready(net,directory,keys),winner=net.landed.at(-1)!.id;
+ t.after(()=>service.close());
  await until('the leftover renewal is refused',()=>net.logs.includes('renewal: The pool head was spent outside this operator, which cannot follow that yet.'),net);
  assert.deepEqual([existsSync(renewal),service.status().pool!.batches],[true,0],'the intent stays for a later settle, and nothing was followed');
+ assert.deepEqual(await service.external(winner),{batch:0,txid:winner});
+ await until('the journal clears after following the competing batch',()=>!existsSync(renewal),net);
+ assert.equal(service.status().pool!.head.txid,winner);
 });
 
 const depositor=SingleKey.fromHex('03'.repeat(32)),user=await depositor.xOnlyPublicKey();
