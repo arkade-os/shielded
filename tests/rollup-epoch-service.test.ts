@@ -4,7 +4,7 @@ import fs,{cpSync,existsSync,mkdirSync,readFileSync,rmSync,writeFileSync} from '
 import {syncBuiltinESMExports} from 'node:module';
 import {basename,join} from 'node:path';
 import {after,test,type TestContext} from 'node:test';
-import {CSVMultisigTapscript,MultisigTapscript,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
+import {CSVMultisigTapscript,MultisigTapscript,RestArkProvider,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
 import {x25519} from '@noble/curves/ed25519.js';
 import {base64,hex} from '@scure/base';
 import {randomField} from '../packages/protocol/src/rollup/account.ts';
@@ -236,6 +236,34 @@ test('a renewal stays on disk while the indexer cannot find its prior head',asyn
  await until('the head is missing',()=>net.logs.includes('renewal: The pending renewal head is not indexed yet.'),net);
  assert.equal(readFileSync(renewal,'utf8'),pending);
  assert.equal(service.status().pool!.batches,0);
+});
+
+test('a confirmed flush survives a missing index row and restart without waiting for another round',async t=>{
+ const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-flushed-');
+ (await ready(net,directory,keys,'64')).close();
+ const {archive:{head:{txid,vout}}}=JSON.parse(readFileSync(join(directory,'genesis.json'),'utf8'));
+ const renewal=join(directory,'renewal.json'),intentId='intent-42',head={txid,vout},reserves:string[]=[];
+ writeFileSync(renewal,JSON.stringify({intentId,head,reserves}));
+ let streams=0,missing=false;
+ const read=net.indexer.getVtxos;
+ net.indexer.getVtxos=async q=>missing&&q.outpoints?.some(p=>p.txid===txid&&p.vout===vout)?{vtxos:[]}:read(q);
+ t.mock.method(RestArkProvider.prototype,'confirmRegistration',async(id:string)=>{assert.equal(id,intentId);});
+ t.mock.method(RestArkProvider.prototype,'getEventStream',async function*(){
+  streams++;
+  yield {type:'batch_started',id:'ours',intentIdHashes:[sha(intentId)]};
+  missing=streams===1;
+  yield {type:'batch_failed',id:'ours',reason:'nonce collection timed out'};
+ });
+ const service=await ready(net,directory,keys);
+ await until('the post-flush lookup is incomplete',()=>net.logs.includes('renewal: The pending renewal head is not indexed yet.'),net);
+ service.close();
+ assert.equal(existsSync(renewal),true);
+ missing=false;
+ const reopened=await ready(net,directory,keys);
+ t.after(()=>reopened.close());
+ await until('the prior head is indexed again',()=>!existsSync(renewal),net);
+ assert.equal(streams,1);
+ assert.equal(reopened.status().pool!.head.txid,txid);
 });
 
 test('a renewal left on disk whose head another batch spent is kept and reported, not cleared',async t=>{

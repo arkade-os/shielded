@@ -25,6 +25,8 @@ The operator still signs each renewal and pays its fee. The pool token, private 
 
 The checked-in package under `vendor/` is the [verified SDK build](https://github.com/arkade-os/ts-sdk/commit/07b40cbb) pinned by the lockfile. Include it in the build context for `npm ci`. The [dedicated vault package](https://github.com/arkade-os/ts-sdk/pull/1411) is the intended home for the reader once published.
 
+To reproduce the archive, use Node 24.22.1, pnpm 10.25.0 and npm 11.19.1 with the SDK commit above. Start with LF line endings and convert only `packages/spellbook/lib/dia.ark` and `packages/spellbook/lib/ocr2.ark` to CRLF, matching the original checkout. Run `pnpm install --frozen-lockfile --ignore-scripts` at the SDK root, then `npm pack` in `packages/spellbook`. Check the result against the lockfile integrity or SHA-256 `ad971104985ad8eaf7a81ac686357a696fcdd47f20e98fb0e10c5921d9d4fbea`. An all-LF checkout also changes the two strings embedded by the text loader.
+
 ## Bitcoin on Mutinynet
 
 **Receive → Bitcoin** registers one fresh address with the Mutinynet executor. The wallet shows it only after saving the watch. Use the displayed minimum and send once. The executor can charge up to 100 sats. After confirmation the executor boards the coin without an interactive batch. Open the wallet to forward that coin alone to a dedicated child key and shield it. The pool deposit fee also applies. Keep this device's data until the funds are shielded. The phrase derives the keys, but a new device cannot reconstruct all executor registrations.

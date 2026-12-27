@@ -201,11 +201,12 @@ export async function renewedRollupPool(indexer:{
 }
 
 /** What a renewal left behind by a dead process needs, given the head it started from and that head's indexer record. */
-export function leftoverRenewal(pending:{head:{txid:string;vout:number}},archiveHead:{txid:string;vout:number},coin:{isSpent?:boolean;settledBy?:string}|undefined):'done'|'adopt'|'moved'|'flush' {
+export function leftoverRenewal(pending:{head:{txid:string;vout:number};flushed?:true},archiveHead:{txid:string;vout:number},coin:{isSpent?:boolean;settledBy?:string}|undefined):'done'|'adopt'|'moved'|'flush' {
  if(archiveHead.txid!==pending.head.txid||archiveHead.vout!==pending.head.vout)return 'done';
  if(!coin)throw new Error('The pending renewal head is not indexed yet.');
- if(coin?.settledBy)return 'adopt';
- return coin?.isSpent?'moved':'flush';
+ if(coin.settledBy)return 'adopt';
+ if(coin.isSpent)return 'moved';
+ return pending.flushed===true?'done':'flush';
 }
 
 /**

@@ -27,6 +27,7 @@ import type {StockWireRequest} from '../stock/transport.ts';
 import {BATCH_WAIT_MS,type RollupSpend} from './batcher.ts';
 import {rollupEpochPoolTree,ROLLUP_STATE_PACKET,type RollupCoin,type RollupEpochLeaves} from './covenant.ts';
 import {epochNfArchivePath} from './epoch-archive-file.ts';
+import {writeSnapshot} from './epoch-snapshot.ts';
 import {openRollupEpochOperator,type RollupArchive,type RollupEpochOperator,type RollupEpochOperatorOptions,type RollupEpochSpend,type RollupEpochStatus,type RollupPoolCoin,type RollupTimings,type RollupTransport} from './epoch-operator.ts';
 import {loadRollupEpochLeaves,type RollupLeavesSpec} from './leaves.ts';
 import {createRollupProver,createWitnessProgram,type CircuitArtifacts,type RollupProver,type verifyRollupProof,type WitnessProgram} from './prover.ts';
@@ -437,11 +438,16 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   const renewalPath=join(o.directory,'renewal.json');
   const settleRenewal=async()=>{
    if(!existsSync(renewalPath))return;
-   const pending=readJson<{intentId:string;head:{txid:string;vout:number};reserves?:string[]}>(renewalPath),{archive}=operator.status();
+   const pending=readJson<{intentId:string;head:{txid:string;vout:number};reserves?:string[];flushed?:true}>(renewalPath),{archive}=operator.status();
    const readHead=async()=>(await live!.indexer.getVtxos({outpoints:[pending.head]})).vtxos.find(c=>c.txid===pending.head.txid&&c.vout===pending.head.vout);
    let coin=await readHead(),next=leftoverRenewal(pending,archive.head,coin);
    if(next==='flush'){
-    log(`interrupted renewal intent ${pending.intentId}: ${await flushRollupIntent({arkUrl:live!.network.arkUrl,intentId:pending.intentId,topics:[archive.head,...Object.values(archive.reserves)].map(c=>`${c.txid}:${c.vout}`)})}`);
+    const outcome=await flushRollupIntent({arkUrl:live!.network.arkUrl,intentId:pending.intentId,topics:[archive.head,...Object.values(archive.reserves)].map(c=>`${c.txid}:${c.vout}`)});
+    if(outcome==='flushed'){
+     pending.flushed=true;
+     writeSnapshot(renewalPath,Buffer.from(JSON.stringify(pending)));
+    }
+    log(`interrupted renewal intent ${pending.intentId}: ${outcome}`);
     coin=await readHead();
     next=leftoverRenewal(pending,archive.head,coin);
    }
@@ -464,7 +470,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
      const from=operator.status().archive.head;
      try{
       const moved=await renewRollupPool({network:live!.network,identity,operatorSecret,pool:live!.pool.tree,renewLeaf:live!.pool.renew,leaves:live!.leaves,token:live!.genesis.token,archive:operator.status().archive,reserves:chunk,providers:{wallet:p.wallet},
-       onIntent:intentId=>writeFileSync(renewalPath,JSON.stringify({intentId,head:{txid:from.txid,vout:from.vout},reserves:chunk}))});
+       onIntent:intentId=>writeSnapshot(renewalPath,Buffer.from(JSON.stringify({intentId,head:{txid:from.txid,vout:from.vout},reserves:chunk})))});
       await operator.relocate({head:moved.head,reserves:{...operator.status().archive.reserves,...moved.reserves}});rmSync(renewalPath,{force:true});
       log(`renewed the head and ${chunk.length} reserve(s) into round ${moved.commitment}, head ${moved.head.txid}`);
      }catch(error){await settleRenewal().catch(e=>note('renewal: '+(e as Error).message));throw error;}

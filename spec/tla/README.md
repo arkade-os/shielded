@@ -13,14 +13,18 @@ stateDiagram-v2
     Read --> Saved: one head and reserve verified
     Saved --> Saved: restart after saving the archive
     Saved --> Done: clear journal entry
-    Pending --> Done: round failed
+    Pending --> Flushed: round failure confirmed and saved
+    Flushed --> Flushed: missing index row or restart
+    Flushed --> Done: old head indexed and unspent
     Pending --> Replay: another batch spent the head
     Replay --> Done: operator applied the competing batch
 ```
 
 The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the round resolves, the indexer eventually serves a complete transaction and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
 
-TLC visits 32 distinct states to depth 7. Run `PoolRenewal.cfg` with TLC and check the five negative controls next to it. Losing the intent violates `Recoverable`, mixing in a direct payment violates `SameTx`, skipping the output check violates `ValuePreserved`, ignoring the commitment and state packet violates `Lineage`, and a stopped operator that never returns violates `Settled`.
+The operator saves `flushed: true` only after a confirmed round failure. It still checks the head after a restart. Missing rows leave the journal in place, a settlement requires full verification, and an unrelated spend still blocks recovery. The model counts completed flushes from the durable write. A crash before that write can still cost another wait.
+
+TLC visits 38 distinct states to depth 7. Run `PoolRenewal.cfg` with TLC and check the six negative controls next to it. Losing the flush marker violates `OneFlush`, losing the intent violates `Recoverable`, mixing in a direct payment violates `SameTx`, skipping the output check violates `ValuePreserved`, ignoring the commitment and state packet violates `Lineage`, and a stopped operator that never returns violates `Settled`.
 
 ## Page and native activation ordering
 

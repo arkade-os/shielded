@@ -329,6 +329,11 @@ test('a renewal left behind by a dead process is adopted, cleared or flushed acc
  assert.equal(leftoverRenewal(pending,pending.head,{isSpent:true}),'moved','an offchain spend is not a renewal');
  assert.equal(leftoverRenewal(pending,pending.head,{isSpent:false}),'flush');
  assert.throws(()=>leftoverRenewal(pending,pending.head,undefined),/not indexed yet/);
+ const flushed={...pending,flushed:true as const};
+ assert.throws(()=>leftoverRenewal(flushed,pending.head,undefined),/not indexed yet/);
+ assert.equal(leftoverRenewal(flushed,pending.head,{isSpent:true}),'moved');
+ assert.equal(leftoverRenewal(flushed,pending.head,{isSpent:true,settledBy:'cc'.repeat(32)}),'adopt');
+ assert.equal(leftoverRenewal(flushed,pending.head,{isSpent:false}),'done');
 });
 
 test('an event stream that closes before the wait ends proves nothing about the intent',async()=>{
