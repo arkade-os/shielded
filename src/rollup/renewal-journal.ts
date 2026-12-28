@@ -37,6 +37,7 @@ export function openRollupRenewalJournal(o:{
   };
   let coin=await readHead(),next=leftoverRenewal(intent,archive.head,coin);
   if(next==='flush'){
+   if(typeof intent.intentId!=='string'||!intent.intentId.trim())throw new Error('Invalid pending renewal intent ID.');
    const outcome=await flushRollupIntent({arkUrl:o.arkUrl,intentId:intent.intentId,topics:rollupPoolPoints(archive).map(c=>`${c.txid}:${c.vout}`),signal});
    if(outcome==='flushed'){intent.flushed=true;record(intent);}
    o.log(`interrupted renewal intent ${intent.intentId}: ${outcome}`);

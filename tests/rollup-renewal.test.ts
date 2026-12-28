@@ -47,6 +47,11 @@ test('a renewed head and its reserves come from one checked transaction per look
  const read=(pkScript=script)=>renewedRollupPool(indexer,{pkScript},token,archive,commitment);
  assert.deepEqual(await read(),{head:{txid,vout:0,value:3000,sourceTxHex},reserves:{[x]:{txid,vout:1,value:330,sourceTxHex,amount:'10'}}});
  assert.deepEqual(calls,[[txid]]);
+ const carried=old.pop()!;
+ await assert.rejects(read(),new RegExp(`${carried.txid}:${carried.vout}.*${commitment}`));
+ assert.deepEqual(calls,[[txid]]);
+ old.push(carried);
+ assert.equal((await read()).head.txid,txid);
  rows=[encoded,encoded];
  await assert.rejects(read(),/Duplicate transaction/);
  rows=[];
@@ -316,6 +321,18 @@ test('closing a recovery cancels its stream without confirming a late event or r
  }};
  await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'prior',topics:[],ark:ark as never,signal:owner.signal}),{name:'AbortError'});
  assert.deepEqual({stopped,confirmations},{stopped:true,confirmations:0});
+});
+
+test('shutdown during iterator cleanup takes precedence over a successful flush',async()=>{
+ const owner=new AbortController(),hash=hex.encode(sha256(new TextEncoder().encode('prior'))),confirmed:string[]=[];
+ const ark={confirmRegistration:async(id:string)=>{confirmed.push(id);},getEventStream:async function*(){
+  try{
+   yield {type:'batch_started',id:'ours',intentIdHashes:[hash]};
+   yield {type:'batch_failed',id:'ours',reason:'timeout'};
+  }finally{owner.abort();}
+ }};
+ await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'prior',topics:[],ark:ark as never,signal:owner.signal}),{name:'AbortError'});
+ assert.deepEqual(confirmed,['prior']);
 });
 
 test('shutdown during flush timeout cleanup takes precedence over an absent intent',async()=>{

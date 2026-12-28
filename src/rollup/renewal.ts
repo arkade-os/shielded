@@ -114,11 +114,10 @@ export function rollupFeeEmulator(emulator:RestEmulatorProvider,fee:readonly {tx
 
 /**
  * Moves the head and the given reserves (all, by default), unchanged, into a fresh round; returns their new outpoints.
- * ponytail: one-shot; a crash after registration strands the intent until flushRollupIntent clears it.
  */
 export interface RollupRenewalProviders {ark?:RestArkProvider;emulator?:RestEmulatorProvider;indexer?:RestIndexerProvider;wallet?():ReturnType<typeof openCustomerArkWallet>}
 export async function renewRollupPool(o:{network:StockNetworkEndpoints&{network:'mutinynet'|'regtest'};identity:Identity;operatorSecret:Uint8Array;pool:VtxoScript;renewLeaf:Uint8Array;leaves:RollupEpochLeaves;token:string;archive:RollupArchive;reserves?:readonly string[];
- /** Called with the registered intent id before the round is joined; arkd re-queues that intent until it confirms or is cleared. */
+ /** Persist the intent ID before joining the batch. */
  onIntent?(intentId:string):Promise<void>|void;providers?:RollupRenewalProviders;signal?:AbortSignal}):Promise<Pick<RollupArchive,'head'|'reserves'>&{commitment:string}> {
  o.signal?.throwIfAborted();
  const ark=o.providers?.ark??new RestArkProvider(o.network.arkUrl),emulator=o.providers?.emulator??new RestEmulatorProvider(o.network.emulatorUrl);
@@ -153,7 +152,6 @@ export async function renewRollupPool(o:{network:StockNetworkEndpoints&{network:
  const signedProof=fee.length?base64.encode((await o.identity.sign(Transaction.fromPSBT(base64.decode(emulated)),fee.map((_,i)=>coins.length+1+i))).toPSBT()):emulated;
  o.signal?.throwIfAborted();
  const intentId=await ark.registerIntent({proof:signedProof,message});
- // Every failure past this point names the intent, which arkd re-queues until it is confirmed or cleared.
  try{
   o.signal?.throwIfAborted();
   await o.onIntent?.(intentId);
@@ -170,7 +168,7 @@ export async function renewRollupPool(o:{network:StockNetworkEndpoints&{network:
   finally{o.signal?.removeEventListener('abort',cancel);abortController.abort();}
   o.signal?.throwIfAborted();
   return {commitment,...await renewedRollupPool(indexer,o.pool,o.token,{head:o.archive.head,reserves:carried},commitment)};
- }catch(error){throw new Error(`Rollup renewal intent ${intentId} is registered and must be confirmed or cleared: ${(error as Error).message}`,{cause:error});}
+ }catch(error){throw new Error(`Rollup renewal intent ${intentId} was registered: ${(error as Error).message}`,{cause:error});}
 }
 
 interface RenewalRow extends RenewedCoin {isSpent?:boolean;settledBy?:string;commitmentTxIds?:string[]}
@@ -179,8 +177,9 @@ export async function renewedRollupPool(indexer:{
  getVirtualTxs(ids:string[]):Promise<{txs:string[]}>;
 },pool:Pick<VtxoScript,'pkScript'>,token:string,archive:Pick<RollupArchive,'head'|'reserves'>,commitment:string):Promise<Pick<RollupArchive,'head'|'reserves'>> {
  const outpoints=rollupPoolPoints(archive),old=(await indexer.getVtxos({outpoints})).vtxos;
- if(!commitment||old.length!==outpoints.length||outpoints.some(p=>!old.some(c=>c.txid===p.txid&&c.vout===p.vout&&c.isSpent&&c.settledBy===commitment)))
-  throw new Error('The previous pool coins have not all settled in the renewal round.');
+ const missing=outpoints.find(p=>!old.some(c=>sameRollupPoint(p,c)&&c.isSpent&&c.settledBy===commitment));
+ if(!commitment||old.length!==outpoints.length||missing)
+  throw new Error('The previous pool coins have not all settled in the renewal round.'+(missing&&commitment?` Check the index for ${missing.txid}:${missing.vout} settled by ${commitment}.`:''));
  const script=hex.encode(pool.pkScript),live=(await indexer.getVtxos({scripts:[script],spendableOnly:true})).vtxos;
  const moved=renewedRollupPoolCoins(token,Object.entries(archive.reserves).map(([assetId,coin])=>[assetId,coin.amount] as const),live);
  const raw=await stockTransactions(indexer)(moved.head.txid);
@@ -218,8 +217,7 @@ export function leftoverRenewal(pending:{head:{txid:string;vout:number};flushed?
 }
 
 /**
- * Clears an intent no live process can cosign. arkd re-queues it into every round and meanwhile refuses batch spends of the head;
- * confirming it lets its round fail at nonce collection, after which arkd drops it. 'absent' means no round took it up.
+ * A confirmed intent without a live cosigner stalls at nonce collection. 'absent' only means we saw no matching batch.
  */
 export async function flushRollupIntent(o:{arkUrl:string;intentId:string;topics:string[];waitMs?:number;ark?:Pick<RestArkProvider,'getEventStream'|'confirmRegistration'>;signal?:AbortSignal}):Promise<'flushed'|'absent'> {
  o.signal?.throwIfAborted();
@@ -237,8 +235,7 @@ export async function flushRollupIntent(o:{arkUrl:string;intentId:string;topics:
   }
   if(!signal.aborted)throw new Error('The arkd event stream closed before the intent could be cleared.');
  }catch(error){if(!signal.aborted)throw error;}
- finally{clearTimeout(timer);abort.abort();}
- o.signal?.throwIfAborted();
+ finally{clearTimeout(timer);abort.abort();o.signal?.throwIfAborted();}
  if(batch)throw new Error(`Renewal intent ${o.intentId} was confirmed in round ${batch}, but that round never failed.`);
  return 'absent';
 }

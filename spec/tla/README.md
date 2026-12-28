@@ -21,7 +21,7 @@ stateDiagram-v2
     Done --> Batch: a queued customer can use the current head
 ```
 
-The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the batch resolves, the indexer eventually serves a complete transaction and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
+The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the batch resolves, the indexer eventually serves the old inputs' settlement records and the full replacement transaction, and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
 
 The operator saves `flushed: true` only after a confirmed batch failure. If the archive still points to that head on restart, a missing index row leaves the journal in place. A settlement requires full verification, and an unrelated spend still blocks recovery. The model counts completed flushes from the durable write. A crash before that write can still cost another wait.
 
@@ -42,13 +42,17 @@ stateDiagram-v2
     Pending --> Advanced: verify renewal or replay
     Flushed --> Advanced: verify renewal or replay
     Advanced --> Clear: discard obsolete intent without a lookup
+    Clear --> Unconfirmed: arkd accepts but the owner closes before saving the ID
+    Unconfirmed --> Clear: arkd releases the inputs
     Clear --> Registered: save the next intent
     Registered --> Registered: ignore a previous owner's late result
 ```
 
 `Successor` checks that the next intent survives delayed writes and removals. `Progress` requires the next registration to complete even if the old lookup never works. This assumes a finite number of handoffs and weak fairness for completing requests, advancing the archive, clearing the journal and registering the next intent. An unavailable **current** head is covered by `PoolRenewal` and still blocks new work.
 
-TLC explored 21 states with two owners and 105 with four. Allowing a former owner to save or delete the journal loses the new intent. Requiring a lookup of the obsolete head stalls recovery after the archive advances.
+`LoseReply` leaves the new owner with an empty journal and reserved inputs. Progress assumes arkd eventually selects the unconfirmed registration and releases those inputs (`Release`). No timer forces this transition. In [the stalled queue control](RenewalHandoff_StalledQueue.cfg), the reservation persists and `Progress` fails.
+
+TLC explored 22 states with two owners and 112 with four. Allowing a former owner to save or delete the journal loses the new intent. Requiring a lookup of the obsolete head stalls recovery after the archive advances.
 
 ## Page and native activation ordering
 

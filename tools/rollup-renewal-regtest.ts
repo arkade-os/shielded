@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {cpSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import test from 'node:test';
@@ -102,6 +102,34 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
    log:message=>t.diagnostic(message)});
  };
  const opArgs={network,identity,operatorSecret:secret,pool:pool.tree,renewLeaf:pool.renew,leaves,token,archive,providers:{wallet:open}};
+ const points=rollupPoolPoints(archive),closing=new AbortController(),delayed=new RestArkProvider(arkUrl);
+ let accepted!:(hash:string)=>void;
+ const expected=new Promise<string>(resolve=>{accepted=resolve;});
+ delayed.registerIntent=async request=>{
+  const id=await ark.registerIntent(request);
+  closing.abort();
+  accepted(createHash('sha256').update(id).digest('hex'));
+  return id;
+ };
+ const observe=async()=>{
+  const watch=new AbortController(),signal=AbortSignal.any([watch.signal,t.signal,AbortSignal.timeout(90_000)]);
+  let batch='';
+  try{
+   for await(const e of ark.getEventStream(signal,points.map(p=>`${p.txid}:${p.vout}`))){
+    if(e.type==='batch_started'&&e.intentIdHashes.includes(await expected))batch=e.id;
+    if(batch&&e.type==='batch_failed'&&e.id===batch){
+     assert.match(e.reason,/not enough intent confirmations/i);
+     return;
+    }
+   }
+   assert.fail('The unconfirmed registration never reached a failed batch.');
+  }finally{watch.abort();}
+ };
+ await Promise.all([observe(),assert.rejects(renewRollupPool({...opArgs,providers:{wallet:open,ark:delayed},signal:closing.signal,
+  onIntent:()=>assert.fail('A closed operator received the late registration.')}),e=>e instanceof Error&&e.cause instanceof DOMException&&e.cause.name==='AbortError')]);
+ assert(!existsSync(interrupted));
+ assert.equal(await balance(),before);
+ t.diagnostic('arkd accepted the registration before shutdown. Its batch failed without confirmation, a journal write or a fee.');
  const first=new AbortController(),initial=journal(first);
  const firstId=async(intentId:string)=>{
   initial.record({intentId,head:{txid,vout:0},reserves:[reserve]});
@@ -110,7 +138,7 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  };
  await assert.rejects(renewRollupPool({...opArgs,signal:first.signal,onIntent:firstId}),/test shutdown before joining the batch/);
  const readPending=()=>JSON.parse(readFileSync(interrupted,'utf8'));
- const prior=readPending(),points=rollupPoolPoints(archive);
+ const prior=readPending();
  assert(prior.intentId.length);
  const oldHead=async()=>(await new RestIndexerProvider(arkUrl).getVtxos({outpoints:[points[0]]})).vtxos.find(c=>c.txid===points[0].txid&&c.vout===points[0].vout);
  assert.equal(leftoverRenewal(prior,head,await oldHead()),'flush');
@@ -160,6 +188,15 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  await assert.rejects(renewedRollupPool(restarted,pool.tree,token,archive,txid),/settled in the renewal round/);
  const adopted=await renewedRollupPool(restarted,pool.tree,token,archive,moved.commitment);
  assert.deepEqual(adopted,{head:moved.head,reserves:moved.reserves});
+ const recorded=readFileSync(interrupted);
+ const incomplete=journal(current,async query=>{
+  const rows=await indexer.getVtxos(query);
+  return {...rows,vtxos:rows.vtxos.filter(c=>c.txid!==txid||c.vout!==1)};
+ });
+ await assert.rejects(incomplete.settle(),new RegExp(`${txid}:1.*${moved.commitment}`));
+ assert.deepEqual(readFileSync(interrupted),recorded);
+ assert(!existsSync(saved));
+ t.diagnostic('With only the old reserve settlement missing, the journal stayed intact and the archive did not move.');
  await assert.rejects(successor.settle(),{name:'AbortError'});
  assert.deepEqual(archived(),{...archive,...adopted});
  assert.equal(successor.pending(),true);

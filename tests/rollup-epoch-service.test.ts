@@ -293,6 +293,21 @@ test('a confirmed flush survives a missing index row and restart without waiting
  assert.equal(reopened.status().pool!.head.txid,txid);
 });
 
+for(const intentId of [null,'   '])test('recovery retains an unusable intent ID without opening a stream: '+JSON.stringify(intentId),async t=>{
+ const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-id-'),path=join(directory,'renewal.json');
+ const first=await ready(net,directory,keys,64),{txid,vout}=first.status().pool!.head;
+ first.close();
+ const pending=JSON.stringify({intentId,head:{txid,vout}});
+ writeFileSync(path,pending);
+ let streams=0;
+ t.mock.method(RestArkProvider.prototype,'getEventStream',async function*(){streams++;});
+ const service=await ready(net,directory,keys);
+ t.after(()=>service.close());
+ await until('invalid intent ID diagnosed',()=>streams>0||net.logs.includes('renewal: Invalid pending renewal intent ID.'),net);
+ assert.equal(streams,0);
+ assert.equal(readFileSync(path,'utf8'),pending);
+});
+
 for(const prior of ['different output','invalid output'])test('recovery checks the archived outpoint before lookup: '+prior,async t=>{
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-prior-'),path=join(directory,'renewal.json');
  const first=await ready(net,directory,keys,64),{txid,vout}=first.status().pool!.head;

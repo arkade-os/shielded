@@ -20,10 +20,17 @@ In Dokploy 0.32, open **Settings → Deploy → Swarm → Advanced service spec*
 
 Record `pool.token` and `pool.script` from `/api/rollup/status` before changing builds. Wait until the old process has exited before starting its replacement on the same volume. Older builds can still write the journal after releasing the pool lock.
 
+If arkd accepted a registration before shutdown but the reply arrived too late to save its ID, the new service has no ID to confirm. Even with no journal, arkd can refuse another spend of those inputs. On arkd v0.9.29, the ten-minute proof validity window gives no deadline for releasing the reservation. Let the service retry. If conflicts persist, have the arkd operator check batch selection, the minimum participant count and release of the input claims.
+
 **Before a manual rollback**, suspend automatic deployments. **Do not start an older build** until recovery is complete.
 
 1. Run this build or a compatible recovery build with the original volume and operator keys. Check the operator logs and verify the current `pool.head` outpoint (`txid` and `vout`) from `/api/rollup/status` against the indexer. If the head is missing, restore indexer access and let recovery finish.
 2. Stop the service. After its process has exited, check the retained volume for `/data/rollup4/renewal.json`. If the file exists, even with `flushed: true`, confirm the current head is still indexed before restarting the compatible build. Let that build clear the journal itself. Never delete or edit the file. Repeat both checks after recovery.
+
+   If the archive still points to the journaled head and the renewal settled, check **every old pool input**. For each asset ID listed under `reserves` in `renewal.json`, look up its archived outpoint. A journal without that field carried all archived reserves. The indexer must show the old head and each carried outpoint spent by the same commitment. Recovery also needs the live replacement outputs and their transaction.
+
+   A missing settlement row blocks new batches and reserve listings even if the new coins are visible. Check the outpoint and commitment in the operator log and restore or resync the indexer. Replay applies only if a competing batch spent the head.
+
 3. Start the older build only once you have verified the head and confirmed the journal is absent with the service stopped. If either check is inconclusive, keep the older build stopped.
 
 After any change, check that `/api/rollup/status` returns `phase` equal to `ready` and the original token and script. If the service asks to fund a new pool or either value differs, stop and check the volume mount.

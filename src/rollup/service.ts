@@ -566,6 +566,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    if(!live)throw new Error('The rollup pool is not open yet.');
    const {operator,indexer}=live,read=stockTransactions(indexer);
    const tx=await read(txid);if(!tx)throw new Error('The indexer does not know that transaction.');
+   // Each input spends output zero of its own checkpoint, even when the original VTXOs share a funding transaction.
    const checkpoints=await read.requireAll(Array.from({length:tx.inputsLength},(_,vin)=>hex.encode(tx.getInput(vin).txid!)));
    const {archive}=operator.status(),[head]=(await indexer.getVtxos({outpoints:[{txid:archive.head.txid,vout:archive.head.vout}]})).vtxos;
    // A batch this pool already followed no longer spends the head, so its slots fill its record in rather than following it again.
