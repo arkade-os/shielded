@@ -4,9 +4,13 @@ Create a Dokploy **Application** from this repository and its `main` branch. Cho
 
 Add the variables from [`dokploy.env.example`](../dokploy.env.example) to the runtime environment. Only Mutinynet is supported. Read [FEE-WALLET.md](FEE-WALLET.md) before setting the deposit fee variables.
 
-Use a single-node host. In **Advanced → Volumes/Mounts**, mount one persistent volume at `/data` and set the container port to `8792`. Keep one replica: the pool journal allows a single writer. The default Swarm update order works: a replacement reports healthy while it waits for the previous container to release the pool, then takes over. Keep the volume across updates. It holds the operator keys, the proving keys and the pool journal; losing it loses the pool. It also keeps a verified copy of the current native app release under `native-releases/` (about 500 MB, briefly twice that while a new release replaces it); the download page serves that copy and falls back to GitHub until it is complete.
+Use a single-node host. In **Advanced → Volumes/Mounts**, mount one persistent volume at `/data` and set the container port to `8792`. Keep one replica. The pool journal allows a single writer. Keep the volume across updates and rollbacks. It holds the operator keys, the proving keys and the pool journal. Losing it loses the pool. It also keeps a verified copy of the current native app release under `native-releases/` (about 500 MB, briefly twice that while a new release replaces it). The download page serves that copy and falls back to GitHub until it is complete.
 
-On first start the service copies those keys onto the volume and verifies them. It then shows an operator funding address in `/api/rollup/status`. Send at least 2,000 sats there and the service creates the pool.
+**New pool only.** On first start the service copies the proving keys onto the volume and verifies them. It then shows an operator funding address in `/api/rollup/status`. Send at least 2,000 sats there and the service creates the pool.
+
+**Upgrades and rollbacks.** Record `pool.token` and `pool.script` from `/api/rollup/status` before the change. Configure automatic deployments and rollbacks to stop the old container first. Wait until its process has exited before starting the replacement on the same volume. Older builds can still write `/data/rollup4/renewal.json` after releasing the pool lock.
+
+Check that `/api/rollup/status` returns `phase` equal to `ready` and the same token and script. If the service asks to fund a new pool or either value differs, stop and check the volume mount before proceeding. A ready service can still be recovering a renewal. Keep the journal intact and check the operator logs and indexer if a renewal remains pending.
 
 For the domain, point an A record at the Dokploy server. In the application's **Domains** settings, route the hostname to port `8792` over HTTP and enable HTTPS. The wallet is at `https://HOSTNAME/wallet` and the health check at `/health`. Do not expose port `8792` directly; Dokploy's proxy handles public traffic.
 
