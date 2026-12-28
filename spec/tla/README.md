@@ -32,9 +32,9 @@ TLC visits 49 distinct states to depth 8. Run `PoolRenewal.cfg` with TLC and che
 
 ### Missed failure
 
-[`RenewalRetry`](RenewalRetry.tla) follows one saved reservation through release, refusal, a lost registration reply and a retry. arkd can settle the old claim or release it. It can accept a new claim only on a free head. The journal keeps the prior ID until the new ID is recorded. `Verify` abstracts the settlement checks in `PoolRenewal`.
+[`RenewalRetry`](RenewalRetry.tla) follows one saved reservation through release, refusal, a lost registration reply and a retry. arkd can settle the old claim or release it. It can accept a new claim only on a free head. The journal keeps the prior ID until the new ID is recorded. `visible` tracks live rows before registration. The head and the carried reserve must become visible. The other reserve can stay absent. After settlement, `history` represents proof that all carried inputs settled in the same commitment. `PoolRenewal` covers the replacement checks.
 
-TLC visits 17 states to depth 10. The five controls expose early renewal (`Scheduled`), loss of the journal on refusal (`Durable`), charging the recovered chunk again (`SingleCharge`) and two failures of `Progress`. Waiting forever after release stalls a due pool, and retrying cannot make progress when arkd never releases an abandoned claim. Completion assumes the pool becomes due, at most one reply is lost, the operator can fund a renewal, and a new confirmed round eventually settles and becomes verifiable.
+TLC visits 102 states to depth 11. Five controls catch early registration, a missing input (`Scheduled`), losing the journal on refusal, accepting incomplete settlement history (`Durable`) and charging a chunk twice (`SingleCharge`). Four controls stall `Progress` by requiring an unrelated reserve, waiting forever after release, never releasing a claim or withholding settlement history. Completion assumes a known expiry enters the renewal window, the operator can pay, at most one reply is lost, and arkd eventually releases abandoned claims or settles the renewal.
 
 ### Service handoff
 

@@ -435,7 +435,7 @@ function activeRenewal(t:TestContext,net:ReturnType<typeof offline>){
  t.mock.method(RestEmulatorProvider.prototype,'submitIntent',async({proof}:{proof:string})=>proof);
 }
 
-test('a due retry requires live inputs and preserves the exact saved reserve order',async t=>{
+function retryRows(t:TestContext){
  const directory=scratch('rollup-epoch-retry-rows-'),path=join(directory,'renewal.json'),arkUrl='http://ark.test';
  const indexer=new RestIndexerProvider(arkUrl),txid='ab'.repeat(32),owner=new AbortController();
  const head={txid,vout:0,value:1000,sourceTxHex:''},coin=(vout:number)=>({...head,vout,value:330,amount:'1'});
@@ -456,14 +456,38 @@ test('a due retry requires live inputs and preserves the exact saved reserve ord
   await assert.rejects(journal.settle(),reason);
   assert.equal(readFileSync(path,'utf8'),pending);
  };
+ return {all,calls,blocked,show:(visible:typeof all)=>{rows=visible;}};
+}
+
+test('a due retry requires live inputs and preserves the exact saved reserve order',async t=>{
+ const {all,calls,blocked,show}=retryRows(t);
  for(const ids of [null,[],['a','a'],['unknown'],['constructor'],[1],'a'])await blocked(ids,/Invalid pending renewal reserves/);
- for(rows of [all.slice(0,3),[...all,all[0]],[...all.slice(0,3),all[0]],all.map(c=>({...c,isSpent:c.vout===1}))])
+ for(const rows of [all.slice(0,3),[...all,all[0]],[...all.slice(0,3),all[0]],all.map(c=>({...c,isSpent:c.vout===1}))]){
+  show(rows);
   await blocked(['c','a'],/live pool inputs|not indexed/);
+ }
  assert.deepEqual(calls,[]);
- rows=all;
+ show(all);
  await blocked(['c','a'],/registration refused/);
  await blocked(undefined,/registration refused/);
  assert.deepEqual(calls,[['c','a'],['a','b','c']]);
+});
+
+test('a due retry tolerates a missing unrelated reserve but still needs a known pool expiry',async t=>{
+ const {all,calls,blocked,show}=retryRows(t);
+ const chunk=all.filter(c=>c.vout!==2),later=chunk.map(c=>({...c,expiresAt:new Date(Date.now()+86400_000)}));
+ show(chunk);
+ await blocked(undefined,/live pool inputs|not indexed/);
+ await blocked(['c','a'],/registration refused/);
+ show(chunk.slice(1));
+ await blocked(['c','a'],/not indexed/);
+ show(later);
+ await blocked(['c','a'],/No matching batch/);
+ show([...later,{...all[2]!,txid:'de'.repeat(32)}]);
+ await blocked(['c','a'],/live pool inputs|not indexed/);
+ show([...later,all[2]!]);
+ await blocked(['c','a'],/registration refused/);
+ assert.deepEqual(calls,[['c','a'],['c','a']]);
 });
 
 for(const outcome of ['reserved','released','handoff','empty ID','same ID'])test('a due renewal retries after an unobserved failure: '+outcome,async t=>{

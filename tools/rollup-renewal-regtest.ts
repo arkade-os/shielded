@@ -44,9 +44,9 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  const boarding=await wallet.getBoardingAddress();
  assert.match(boarding,/^bcrt1/);
  const cli=(...args:string[])=>execFileSync(process.execPath,[join(root,'regtest.mjs'),...args,'--env',envFile],{cwd:root,env:{...process.env,...env}});
- cli('faucet',boarding,'0.02','--confirm');
+ cli('faucet',boarding,'0.021','--confirm');
  cli('mine','5');
- const confirmed=async()=>(await wallet.getBoardingUtxos()).some(c=>c.status.confirmed&&c.value===2_000_000);
+ const confirmed=async()=>(await wallet.getBoardingUtxos()).some(c=>c.status.confirmed&&c.value===2_100_000);
  for(let i=0;i<60&&!await confirmed();i++)await wait(500);
  assert(await confirmed(),'The regtest faucet payment is not confirmed in Esplora.');
  await wallet.settle();
@@ -58,6 +58,8 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  const server=hex.decode(ar.signerPubkey.slice(2)),delay=Number(ar.unilateralExitDelay);
  const pool=rollupEpochPoolTree(server,hex.decode(em.signerPubkey.slice(2)),leaves,{type:delay<512?'blocks':'seconds',value:delay});
  const recipient={address:new ArkAddress(server,pool.tree.pkScript.subarray(2),'tark').encode(),tapTree:pool.tree.encode()};
+ const other=(await wallet.assetManager.issue({amount:7n})).assetId;
+ const parked=await wallet.send({recipients:[{...recipient,amount:99_000,assets:[{assetId:other,amount:7n}]}]});
  const packet=Uint8Array.from([...le32(EpochState.genesis(hash,64).commitment()),...le32(0n),...le32(0n)]);
  const txid=await wallet.send({recipients:[
   {...recipient,amount:1000,assets:[{assetId:token,amount:1n}],extensions:[{type:ROLLUP_STATE_PACKET,payload:packet}]},
@@ -90,7 +92,13 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
   assert.equal(coin.arkTxId,txid);
  }
  const sourceTxHex=hex.encode(tx.toBytes(true,true)),head={txid,vout:0,value:1000,sourceTxHex};
- const archive:RollupArchive={version:1,head,reserves:{[reserve]:{txid,vout:1,value:330,amount:'10',sourceTxHex}},batches:0};
+ const [otherTx]=await raw([parked]);
+ assert.equal(otherTx.id,parked);
+ assert.equal(otherTx.getOutput(0).amount,99_000n);
+ assert.equal(hex.encode(otherTx.getOutput(0).script!),hex.encode(pool.tree.pkScript));
+ const untouched={txid:parked,vout:0,value:99_000,amount:'7',sourceTxHex:hex.encode(otherTx.toBytes(true,true))};
+ const carried={head,reserves:{[reserve]:{txid,vout:1,value:330,amount:'10',sourceTxHex}}};
+ const archive:RollupArchive={version:1,head,reserves:{...carried.reserves,[other]:untouched},batches:0};
  const before=await balance();
  const interrupted=join(dir,'renewal.json'),saved=join(dir,'relocated.json');
  const archived=():RollupArchive=>existsSync(saved)?JSON.parse(readFileSync(saved,'utf8')):archive;
@@ -101,7 +109,7 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
    relocate:async coins=>{writeFileSync(saved,JSON.stringify({...archive,...coins}),{flag:'wx'});owner.abort();},
    log:message=>t.diagnostic(message)});
  };
- const opArgs={network,identity,operatorSecret:secret,pool:pool.tree,renewLeaf:pool.renew,leaves,token,archive,providers:{wallet:open}};
+ const opArgs={network,identity,operatorSecret:secret,pool:pool.tree,renewLeaf:pool.renew,leaves,token,archive,reserves:[reserve],providers:{wallet:open}};
  const points=rollupPoolPoints(archive),closing=new AbortController(),delayed=new RestArkProvider(arkUrl);
  let accepted!:(hash:string)=>void;
  const expected=new Promise<string>(resolve=>{accepted=resolve;});
@@ -206,8 +214,15 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  assert.equal(lost.flushed,undefined);
  assert.equal(await balance(),before);
  const retrying=new AbortController(),results:Awaited<ReturnType<typeof renewRollupPool>>[]=[];
- const recoveryJournal=journal(retrying,undefined,{beforeMs:365*86400_000,run:async request=>{
+ let omitted=0;
+ const recoveryJournal=journal(retrying,async query=>{
+  const rows=await indexer.getVtxos(query);
+  const visible=rows.vtxos.filter(c=>c.txid!==parked||c.vout!==0);
+  omitted+=rows.vtxos.length-visible.length;
+  return {...rows,vtxos:visible};
+ },{beforeMs:365*86400_000,run:async request=>{
   assert(Date.now()-started>=179_000);
+  assert.equal(omitted,1);
   assert.deepEqual(readFileSync(interrupted),unchanged);
   assert.deepEqual(request.reserves,[reserve]);
   const result=await renewRollupPool({...opArgs,...request});
@@ -226,13 +241,13 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  assert.equal(fee,(before+1330)/100);
  assert.notEqual(moved.head.txid,txid);
  await verify(moved.head.txid);
- const old=(await indexer.getVtxos({outpoints:rollupPoolPoints(archive)})).vtxos;
+ const old=(await indexer.getVtxos({outpoints:rollupPoolPoints(carried)})).vtxos;
  assert.equal(old.length,2);
  for(const coin of old){assert(coin.isSpent);assert.equal(coin.settledBy,moved.commitment);}
  assert.equal(leftoverRenewal({head},head,old.find(v=>v.vout===0)),'adopt');
  const restarted=new RestIndexerProvider(arkUrl);
- await assert.rejects(renewedRollupPool(restarted,pool.tree,token,archive,txid),/settled in the renewal round/);
- const adopted=await renewedRollupPool(restarted,pool.tree,token,archive,moved.commitment);
+ await assert.rejects(renewedRollupPool(restarted,pool.tree,token,carried,txid),/settled in the renewal round/);
+ const adopted=await renewedRollupPool(restarted,pool.tree,token,carried,moved.commitment);
  assert.deepEqual(adopted,{head:moved.head,reserves:moved.reserves});
  const recorded=readFileSync(interrupted);
  const incomplete=journal(current,async query=>{
@@ -244,12 +259,18 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  assert(!existsSync(saved));
  t.diagnostic('With only the old reserve settlement missing, the journal stayed intact and the archive did not move.');
  await assert.rejects(successor.settle(),{name:'AbortError'});
- assert.deepEqual(archived(),{...archive,...adopted});
+ const expectedArchive={...archive,head:adopted.head,reserves:{...adopted.reserves,[other]:untouched}};
+ assert.deepEqual(archived(),expectedArchive);
  assert.equal(successor.pending(),true);
  const reopened=journal(new AbortController(),async()=>assert.fail('recovery queried the obsolete head'));
  await reopened.settle();
  assert.equal(reopened.pending(),false);
- assert.deepEqual(archived(),{...archive,...adopted});
+ assert.deepEqual(archived(),expectedArchive);
+ const [remaining]=(await restarted.getVtxos({outpoints:[{txid:parked,vout:0}]})).vtxos;
+ assert(remaining&&!remaining.isSpent&&remaining.txid===parked&&remaining.vout===0);
+ assert.equal(remaining.value,untouched.value);
+ assert.deepEqual(remaining.assets?.map(c=>[c.assetId,c.amount]),[[other,7n]]);
+ t.diagnostic(JSON.stringify({parked,omitted,retainedSats:remaining.value}));
  t.diagnostic('Interrupted after saving the funded replacement. Restart cleared the intent without reading the obsolete outpoint.');
  t.diagnostic(JSON.stringify({txid,commitment:moved.commitment,renewed:moved.head.txid,before,after,fee}));
 });

@@ -45,9 +45,12 @@ export function openRollupRenewalJournal(o:{
     ids.some(id=>typeof id!=='string'||!Object.hasOwn(archive.reserves,id)))throw new Error('Invalid pending renewal reserves.');
    const outpoints=rollupPoolPoints(archive),{vtxos}=await o.indexer.getVtxos({outpoints});
    signal.throwIfAborted();
-   if(vtxos.length!==outpoints.length||vtxos.some(c=>c.isSpent||c.settledBy||c.isSwept||c.isUnrolled))throw new Error('Cannot verify the live pool inputs for renewal.');
+   const expected=new Set(outpoints.map(p=>`${p.txid}:${p.vout}`));
+   if(expected.size!==outpoints.length||vtxos.some(c=>c.isSpent||c.settledBy||c.isSwept||c.isUnrolled||!expected.delete(`${c.txid}:${c.vout}`)))
+    throw new Error('Cannot verify the live pool inputs for renewal.');
+   const required=rollupPoolPoints({head:archive.head,reserves:carriedReserves(archive.reserves,ids)});
    // arkd rejects a second claim on the same head. Only an accepted renewal can replace the saved ID.
-   if(rollupRenewalDue(outpoints,vtxos,o.renewal.beforeMs,Date.now())){
+   if(rollupRenewalDue(required,vtxos,o.renewal.beforeMs,Date.now())){
     await renew(ids,intent);
     return ids;
    }
