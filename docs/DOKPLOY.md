@@ -23,7 +23,7 @@ Record `pool.token` and `pool.script` from `/api/rollup/status` before changing 
 **Before a manual rollback**, suspend automatic deployments. **Do not start an older build** until recovery is complete.
 
 1. Run this build or a compatible recovery build with the original volume and operator keys. Check the operator logs and verify the current `pool.head` outpoint (`txid` and `vout`) from `/api/rollup/status` against the indexer. If the head is missing, restore indexer access and let recovery finish.
-2. Stop the service. After its process has exited, check the retained volume for `/data/rollup4/renewal.json`. If the file exists, even with `flushed: true`, restart the compatible build and let it clear the journal itself. Never delete or edit the file. Repeat both checks after recovery.
+2. Stop the service. After its process has exited, check the retained volume for `/data/rollup4/renewal.json`. If the file exists, even with `flushed: true`, confirm the current head is still indexed before restarting the compatible build. Let that build clear the journal itself. Never delete or edit the file. Repeat both checks after recovery.
 3. Start the older build only once you have verified the head and confirmed the journal is absent with the service stopped. If either check is inconclusive, keep the older build stopped.
 
 After any change, check that `/api/rollup/status` returns `phase` equal to `ready` and the original token and script. If the service asks to fund a new pool or either value differs, stop and check the volume mount.

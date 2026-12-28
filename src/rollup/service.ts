@@ -27,11 +27,11 @@ import type {StockWireRequest} from '../stock/transport.ts';
 import {BATCH_WAIT_MS,type RollupSpend} from './batcher.ts';
 import {rollupEpochPoolTree,ROLLUP_STATE_PACKET,type RollupCoin,type RollupEpochLeaves} from './covenant.ts';
 import {epochNfArchivePath} from './epoch-archive-file.ts';
-import {writeSnapshot} from './epoch-snapshot.ts';
+import {openRollupRenewalJournal} from './renewal-journal.ts';
 import {openRollupEpochOperator,type RollupArchive,type RollupEpochOperator,type RollupEpochOperatorOptions,type RollupEpochSpend,type RollupEpochStatus,type RollupPoolCoin,type RollupTimings,type RollupTransport} from './epoch-operator.ts';
 import {loadRollupEpochLeaves,type RollupLeavesSpec} from './leaves.ts';
 import {createRollupProver,createWitnessProgram,type CircuitArtifacts,type RollupProver,type verifyRollupProof,type WitnessProgram} from './prover.ts';
-import {carriedReserves,flushRollupIntent,leftoverRenewal,renewalChunks,renewedRollupPool,renewRollupPool,rollupPoolPoints,rollupRenewalDue} from './renewal.ts';
+import {renewalChunks,renewRollupPool,rollupPoolPoints,rollupRenewalDue} from './renewal.ts';
 import {listingsOf,MAX_RESERVES} from './listings.ts';
 import {stockTransactions} from '../stock/indexer.ts';
 import {decodeEpochSpend,encodeEpochSpend,openSpendStore,type CoinRef,type EncodedEpochSpend} from './spend-store.ts';
@@ -406,7 +406,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  function run(){
   const {operator}=live!;let paused=false,ticking:Promise<unknown>|undefined,lastError='',lock:Promise<unknown>=Promise.resolve();
   /** Renewal, listing and /external move the head or reserves, so batches pause and they run one at a time; only a follow goes while a batch is unresolved, since following the winner is what drops it. */
-  const exclusive=<T>(work:()=>Promise<T>,following=false)=>{const turn=lock.then(async()=>{paused=true;try{await ticking?.catch(()=>{});if(!following&&operator.status().pending)throw new Error('a submitted batch is unresolved; this waits.');return await work();}finally{paused=false;}});lock=turn.catch(()=>{});return turn;};
+  const exclusive=<T>(work:()=>Promise<T>,following=false)=>{const turn=lock.then(async()=>{paused=true;try{await ticking?.catch(()=>{});ending.signal.throwIfAborted();if(!following&&operator.status().pending)throw new Error('a submitted batch is unresolved; this waits.');return await work();}finally{paused=false;}});lock=turn.catch(()=>{});return turn;};
   follow=work=>exclusive(work,true);
   const note=(message:string)=>{if(message!==lastError)log(message);lastError=message;};
   const sweep=()=>{
@@ -418,7 +418,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
-  const renewalPath=join(o.directory,'renewal.json');
+  const renewal=openRollupRenewalJournal({directory:o.directory,signal:ending.signal,log,arkUrl:live!.network.arkUrl,token:live!.genesis.token,
+   pool:live!.pool.tree,indexer:live!.indexer,archive:()=>operator.status().archive,relocate:operator.relocate});
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
   const schedule=(ms:number)=>{if(stopped)return;if(next){clearTimeout(next);timers.delete(next);}next=later(()=>{next=undefined;void tick();},ms);};
   const tick=async()=>{
@@ -426,7 +427,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    running=true;again=false;
    try{
     if(!paused){
-     try{ticking=operator.tick({reconcileOnly:existsSync(renewalPath)});const r=await ticking as Awaited<ReturnType<RollupEpochOperator['tick']>>;if(r&&'txid' in r){log(`batch ${r.batch} ${r.txid}`+(r.timings?` (waited ${r.timings.waitedMs} ms, proved in ${r.timings.proveMs} ms, published in ${r.timings.publishMs} ms)`:''));if(r.timings)lastBatch={batch:r.batch,at:Date.now(),...r.timings,rotated:rotatesAt(r.batch,operator.state.epochLen)};included(r.batch,r.txid);blocked=undefined;}else if(r){note(r.blocked);blocked={message:r.blocked,since:blocked?.since??Date.now()};}else blocked=undefined;}
+     try{ticking=operator.tick({reconcileOnly:renewal.pending()});const r=await ticking as Awaited<ReturnType<RollupEpochOperator['tick']>>;if(r&&'txid' in r){log(`batch ${r.batch} ${r.txid}`+(r.timings?` (waited ${r.timings.waitedMs} ms, proved in ${r.timings.proveMs} ms, published in ${r.timings.publishMs} ms)`:''));if(r.timings)lastBatch={batch:r.batch,at:Date.now(),...r.timings,rotated:rotatesAt(r.batch,operator.state.epochLen)};included(r.batch,r.txid);blocked=undefined;}else if(r){note(r.blocked);blocked={message:r.blocked,since:blocked?.since??Date.now()};}else blocked=undefined;}
      catch(error){if(stopped)return;note((error as Error).message);blocked={message:(error as Error).message,since:blocked?.since??Date.now()};}
      finally{ticking=undefined;}
      sweep();
@@ -436,32 +437,11 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   };
   // An admitted spend can make a batch due at once; the next scheduled tick would only add up to a second.
   kick=()=>{if(running)again=true;else schedule(0);};
-  const settleRenewal=async()=>{
-   if(!existsSync(renewalPath))return;
-   const pending=readJson<{intentId:string;head:{txid:string;vout:number};reserves?:string[];flushed?:true}>(renewalPath),{archive}=operator.status();
-   const readHead=async()=>(await live!.indexer.getVtxos({outpoints:[pending.head]})).vtxos.find(c=>c.txid===pending.head.txid&&c.vout===pending.head.vout);
-   let coin=await readHead(),next=leftoverRenewal(pending,archive.head,coin);
-   if(next==='flush'){
-    const outcome=await flushRollupIntent({arkUrl:live!.network.arkUrl,intentId:pending.intentId,topics:[archive.head,...Object.values(archive.reserves)].map(c=>`${c.txid}:${c.vout}`)});
-    if(outcome==='flushed'){
-     pending.flushed=true;
-     writeSnapshot(renewalPath,Buffer.from(JSON.stringify(pending)));
-    }
-    log(`interrupted renewal intent ${pending.intentId}: ${outcome}`);
-    coin=await readHead();
-    next=leftoverRenewal(pending,archive.head,coin);
-   }
-   if(next==='moved')throw new Error('The pool head was spent outside this operator, which cannot follow that yet.');
-   if(next==='adopt'){
-    const moved=await renewedRollupPool(live!.indexer,live!.pool.tree,live!.genesis.token,{head:archive.head,reserves:carriedReserves(archive.reserves,pending.reserves)},coin!.settledBy!);
-    await operator.relocate({head:moved.head,reserves:{...archive.reserves,...moved.reserves}});log('adopted the head an interrupted renewal created');
-   }
-   rmSync(renewalPath,{force:true});
-  };
   const renew=async()=>{
    if(stopped)return;
    try{
-    if(existsSync(renewalPath))await exclusive(settleRenewal);
+    if(renewal.pending())await exclusive(renewal.settle);
+    if(stopped)return;
     const {archive}=operator.status(),points=rollupPoolPoints(archive),{vtxos}=await live!.indexer.getVtxos({outpoints:points});
     // rollupRenewalDue below refuses any point the indexer left out, so the 0 never sorts a missing coin first.
     const expiresAt=(c:{txid:string;vout:number})=>vtxos.find(v=>v.txid===c.txid&&v.vout===c.vout)?.expiresAt?.getTime()??0;
@@ -469,15 +449,15 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     if(rollupRenewalDue(points,vtxos,o.renewBeforeMs??RENEW_BEFORE_MS,Date.now()))for(const chunk of renewalChunks(archive.reserves,expiresAt))await exclusive(async()=>{
      const from=operator.status().archive.head;
      try{
-      const moved=await renewRollupPool({network:live!.network,identity,operatorSecret,pool:live!.pool.tree,renewLeaf:live!.pool.renew,leaves:live!.leaves,token:live!.genesis.token,archive:operator.status().archive,reserves:chunk,providers:{wallet:p.wallet},
-       onIntent:intentId=>writeSnapshot(renewalPath,Buffer.from(JSON.stringify({intentId,head:{txid:from.txid,vout:from.vout},reserves:chunk})))});
-      await operator.relocate({head:moved.head,reserves:{...operator.status().archive.reserves,...moved.reserves}});rmSync(renewalPath,{force:true});
+      const moved=await renewRollupPool({signal:ending.signal,network:live!.network,identity,operatorSecret,pool:live!.pool.tree,renewLeaf:live!.pool.renew,leaves:live!.leaves,token:live!.genesis.token,archive:operator.status().archive,reserves:chunk,providers:{wallet:p.wallet},
+       onIntent:intentId=>renewal.record({intentId,head:{txid:from.txid,vout:from.vout},reserves:chunk})});
+      await renewal.adopt(moved);
       log(`renewed the head and ${chunk.length} reserve(s) into round ${moved.commitment}, head ${moved.head.txid}`);
-     }catch(error){await settleRenewal().catch(e=>note('renewal: '+(e as Error).message));throw error;}
+     }catch(error){if(!stopped)await renewal.settle().catch(e=>note('renewal: '+(e as Error).message));throw error;}
     });
     stalled=undefined;
-   }catch(error){const message='renewal: '+(error as Error).message;note(message);stalled={message,since:stalled?.since??Date.now()};}
-   later(renew,existsSync(renewalPath)?RENEW_RETRY_MS:RENEW_CHECK_MS);
+   }catch(error){if(stopped)return;const message='renewal: '+(error as Error).message;note(message);stalled={message,since:stalled?.since??Date.now()};}
+   if(!stopped)later(renew,renewal.pending()?RENEW_RETRY_MS:RENEW_CHECK_MS);
   };
   const turnedAway=new Set<string>();
   const list=async()=>{
@@ -487,7 +467,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     const found=listingsOf(vtxos,live!.genesis.token,new Set(Object.keys(archive.reserves)));
     for(const assetId of found.dropped)if(!turnedAway.has(assetId)){turnedAway.add(assetId);log(`the pool already holds ${MAX_RESERVES} reserves, so the listing of ${assetId} is ignored`);}
     if(found.adopt.length)await exclusive(async()=>{
-     if(existsSync(renewalPath))return;
+     if(renewal.pending())return;
      const reserves={...operator.status().archive.reserves};
      for(const f of found.adopt){
       const raw=await stockTransactions(live!.indexer)(f.coin.txid);
@@ -502,7 +482,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   };
   const start=()=>{void tick();void renew();void list();};
   // An incomplete recovery still lets the loops retry and follow a winner. New batches wait for the journal to clear.
-  if(existsSync(renewalPath))void exclusive(settleRenewal).catch(error=>note('renewal: '+(error as Error).message)).finally(start);else start();
+  if(renewal.pending())void exclusive(renewal.settle).catch(error=>{if(!stopped)note('renewal: '+(error as Error).message);}).finally(start);else start();
  }
 
  const archives=join(o.directory,'operator','nullifiers');

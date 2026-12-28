@@ -2,7 +2,7 @@
 
 ## Pool renewal
 
-[`PoolRenewal`](PoolRenewal.tla) starts after the operator has saved one intent for the head and one reserve. In [the service](../../src/rollup/service.ts), `settleRenewal` reads that intent after a restart. [The renewal reader](../../src/rollup/renewal.ts) must match both coins to the same transaction before the operator replaces the archive. A competing batch goes through batch replay.
+[`PoolRenewal`](PoolRenewal.tla) starts after the operator has saved one intent for the head and one reserve. On restart [the service](../../src/rollup/service.ts) calls [`renewal.settle()`](../../src/rollup/renewal-journal.ts) to read that intent. [The renewal reader](../../src/rollup/renewal.ts) must match both coins to the same transaction before the operator replaces the archive. A competing batch goes through batch replay.
 
 ```mermaid
 stateDiagram-v2
@@ -13,7 +13,7 @@ stateDiagram-v2
     Read --> Saved: one head and reserve verified
     Saved --> Saved: restart after saving the archive
     Saved --> Done: clear journal entry
-    Pending --> Flushed: round failure confirmed and saved
+    Pending --> Flushed: batch failure confirmed and saved
     Flushed --> Flushed: missing index row or restart
     Flushed --> Done: old head indexed and unspent
     Pending --> Replay: another batch spent the head
@@ -21,13 +21,34 @@ stateDiagram-v2
     Done --> Batch: a queued customer can use the current head
 ```
 
-The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the round resolves, the indexer eventually serves a complete transaction and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
+The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the batch resolves, the indexer eventually serves a complete transaction and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
 
-The operator saves `flushed: true` only after a confirmed round failure. It still checks the head after a restart. Missing rows leave the journal in place, a settlement requires full verification, and an unrelated spend still blocks recovery. The model counts completed flushes from the durable write. A crash before that write can still cost another wait.
+The operator saves `flushed: true` only after a confirmed batch failure. If the archive still points to that head on restart, a missing index row leaves the journal in place. A settlement requires full verification, and an unrelated spend still blocks recovery. The model counts completed flushes from the durable write. A crash before that write can still cost another wait.
 
 While the journal is present, the operator can reconcile a prior submission or follow the winning batch. A new customer batch waits. `FreshHead` checks this ordering. `CustomerProgress` checks that the waiting customer can start once recovery finishes. The model ends at admission and assumes a ready customer, a responsive indexer after catch-up and a fair scheduler.
 
 TLC visits 46 distinct states to depth 8. Run `PoolRenewal.cfg` with TLC and check the seven negative controls next to it. Starting a batch during incomplete renewal violates `FreshHead`, losing the flush marker violates `OneFlush`, losing the intent violates `Recoverable`, mixing in a direct payment violates `SameTx`, skipping the output check violates `ValuePreserved`, ignoring the commitment and state packet violates `Lineage`, and a stopped operator that never returns violates `Settled`.
+
+### Service handoff
+
+[`RenewalHandoff`](RenewalHandoff.tla) lets a callback return after another service acquires the archive lock. A verified renewal or replay can advance the archive before the old journal entry is removed. From then on the indexer never answers requests for the obsolete outpoint.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Waiting: read intent and await a response
+    Waiting --> Pending: close and reopen under a new owner
+    Waiting --> Flushed: current owner saves confirmation
+    Pending --> Advanced: verify renewal or replay
+    Flushed --> Advanced: verify renewal or replay
+    Advanced --> Clear: discard obsolete intent without a lookup
+    Clear --> Registered: save the next intent
+    Registered --> Registered: ignore a previous owner's late result
+```
+
+`Successor` checks that the next intent survives delayed writes and removals. `Progress` requires the next registration to complete even if the old lookup never works. This assumes a finite number of handoffs and weak fairness for completing requests, advancing the archive, clearing the journal and registering the next intent. An unavailable **current** head is covered by `PoolRenewal` and still blocks new work.
+
+TLC explored 21 states with two owners and 105 with four. Allowing a former owner to save or delete the journal loses the new intent. Requiring a lookup of the obsolete head stalls recovery after the archive advances.
 
 ## Page and native activation ordering
 

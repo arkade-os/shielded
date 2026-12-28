@@ -19,7 +19,9 @@ A private pool for Bitcoin and Arkade assets on Arkade. Inside the pool, value m
 
 The wallet and the operator read indexed transactions by ID with `@arkade-os/spellbook/txid-reader`. Each operation has its own reader. Concurrent wallets keep separate requests and a later check asks the indexer again.
 
-Before saving a renewal, the operator matches the settlement of the old head and carried reserves to the commitment of the new coins. It reads all their outputs from one transaction, checks their order, scripts, sats, asset IDs and amounts, and compares the state packet with the archived head. A missing head or inconsistent transaction leaves the intent on disk. Recovery still needs the operator's journal and an indexer that eventually reports the spend and its transaction. A competing batch must be replayed before the operator can clear the intent.
+Before saving a renewal, the operator matches the settlement of the old head and carried reserves to the commitment of the new coins. It reads all their outputs from one transaction, checks their order, scripts, sats, asset IDs and amounts, and compares the state packet with the archived head. A missing current head or inconsistent transaction leaves the intent on disk. After a verified renewal or replay advances the archive, recovery can clear the prior intent without looking up the obsolete outpoint.
+
+Closing the service cancels its renewal streams before it releases the pool lock. Late responses cannot change the next operator's journal. An intent already submitted to arkd can outlive the process. If its registration ID never reached disk, the next operator may have to wait for expiry. Recovery still needs the operator's keys, the journal and an indexer that eventually reports the current spend and its transaction.
 
 The operator still signs each renewal and pays its fee. The pool token, private notes, proof keys and covenant leaves are unchanged. Existing archives need no conversion. Keep the journal and the original operator keys. [Disable automatic rollback before upgrading](docs/DOKPLOY.md#upgrades-and-rollbacks). An older build can discard an unresolved renewal. Let a compatible build finish recovery and clear `renewal.json` before any downgrade.
 
@@ -149,7 +151,9 @@ ARKD_BOARDING_EXIT_DELAY=7775744
 ARKD_UNROLLED_VTXO_MIN_EXPIRY_MARGIN=1024
 ```
 
-`npm run test:rollup:renewal` funds a new wallet from that project's regtest faucet and mines six blocks. The test stops the first renewal after registration. When the batch fails, it clears the stranded intent and saves the flush marker. It reloads that marker from disk and checks the old head through a fresh indexer client. A missing head still blocks recovery. The operator pays nothing for the failed batch.
+`npm run test:rollup:renewal` funds a new wallet from that project's regtest faucet and mines six blocks. The test stops the first renewal after registration. It withholds the head from the recovery code after the batch fails and checks that the journal keeps the flush marker. The operator pays nothing for the failed batch.
+
+The test holds a real indexer response until the next owner has registered a new intent. Releasing the old response must leave the new journal unchanged. It then interrupts recovery after saving the replacement head. A fresh journal must clear the old intent even if every lookup of the old outpoint fails. The test uses the service's renewal journal with a temporary archive. Public service startup still requires Mutinynet.
 
 The next renewal checks the funding checkpoints, 1,000-sat head, 330-sat reserve with ten units, state packet, operator balance change and adoption with a new indexer client. It uses fixture verification keys to build the leaves. Renewal exercises the operator signature and leaves the private note tree untouched. See the [recovery model](spec/tla/README.md#pool-renewal).
 

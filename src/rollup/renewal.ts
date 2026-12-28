@@ -119,7 +119,8 @@ export function rollupFeeEmulator(emulator:RestEmulatorProvider,fee:readonly {tx
 export interface RollupRenewalProviders {ark?:RestArkProvider;emulator?:RestEmulatorProvider;indexer?:RestIndexerProvider;wallet?():ReturnType<typeof openCustomerArkWallet>}
 export async function renewRollupPool(o:{network:StockNetworkEndpoints&{network:'mutinynet'|'regtest'};identity:Identity;operatorSecret:Uint8Array;pool:VtxoScript;renewLeaf:Uint8Array;leaves:RollupEpochLeaves;token:string;archive:RollupArchive;reserves?:readonly string[];
  /** Called with the registered intent id before the round is joined; arkd re-queues that intent until it confirms or is cleared. */
- onIntent?(intentId:string):Promise<void>|void;providers?:RollupRenewalProviders}):Promise<Pick<RollupArchive,'head'|'reserves'>&{commitment:string}> {
+ onIntent?(intentId:string):Promise<void>|void;providers?:RollupRenewalProviders;signal?:AbortSignal}):Promise<Pick<RollupArchive,'head'|'reserves'>&{commitment:string}> {
+ o.signal?.throwIfAborted();
  const ark=o.providers?.ark??new RestArkProvider(o.network.arkUrl),emulator=o.providers?.emulator??new RestEmulatorProvider(o.network.emulatorUrl);
  const indexer=o.providers?.indexer??new RestIndexerProvider(o.network.indexerUrl??o.network.arkUrl);
  const carried=carriedReserves(o.archive.reserves,o.reserves),reserves=Object.entries(carried);
@@ -150,19 +151,24 @@ export async function renewRollupPool(o:{network:StockNetworkEndpoints&{network:
  const emulated=await emulator.submitIntent({proof:Buffer.from(proof.toPSBT()).toString('base64'),message});
  // The emulator signs the pool's inputs; the operator's own fee coins are signed after, so its signatures survive the round trip.
  const signedProof=fee.length?base64.encode((await o.identity.sign(Transaction.fromPSBT(base64.decode(emulated)),fee.map((_,i)=>coins.length+1+i))).toPSBT()):emulated;
+ o.signal?.throwIfAborted();
  const intentId=await ark.registerIntent({proof:signedProof,message});
  // Every failure past this point names the intent, which arkd re-queues until it is confirmed or cleared.
  try{
+  o.signal?.throwIfAborted();
   await o.onIntent?.(intentId);
+  o.signal?.throwIfAborted();
   // Pool forfeits are signed by the emulator and arkd, so the handler's signer passes those through and signs only the fee coins'.
   const selective=new Proxy(o.identity,{get:(target,prop)=>prop==='sign'?async(tx:Transaction,indexes?:number[])=>isRollupFeeForfeit(fee,tx)?o.identity.sign(tx,indexes):tx:typeof (target as never)[prop]==='function'?((target as never)[prop] as Function).bind(target):(target as never)[prop]});
   // A fee coin carries no arkade script; the handler reads the field on no path, but its input type still demands one.
   const inputs=[...coins.map(c=>({...c,arkadeScriptBytes:o.leaves.renew})),...fee] as ArkadeBatchInput[];
   const handler=arkade.createArkadeBatchHandler(intentId,inputs,selective,signedProof,message,session,ark,rollupFeeEmulator(emulator,fee),networks[o.network.network]);
-  const abortController=new AbortController();
+  const abortController=new AbortController(),cancel=()=>abortController.abort();
+  o.signal?.addEventListener('abort',cancel,{once:true});
   let commitment:string;
   try{commitment=await Batch.join(ark.getEventStream(abortController.signal,[cosigner,...points.map(p=>`${p.txid}:${p.vout}`),...feePoints]),handler,{abortController});}
-  finally{abortController.abort();}
+  finally{o.signal?.removeEventListener('abort',cancel);abortController.abort();}
+  o.signal?.throwIfAborted();
   return {commitment,...await renewedRollupPool(indexer,o.pool,o.token,{head:o.archive.head,reserves:carried},commitment)};
  }catch(error){throw new Error(`Rollup renewal intent ${intentId} is registered and must be confirmed or cleared: ${(error as Error).message}`,{cause:error});}
 }
@@ -200,9 +206,11 @@ export async function renewedRollupPool(indexer:{
  return {head:coinOf(moved.head,token,1n,archive.head.value),reserves:renewed};
 }
 
+export const sameRollupPoint=(a:{txid:string;vout:number},b:{txid:string;vout:number})=>a.txid===b.txid&&a.vout===b.vout;
+
 /** What a renewal left behind by a dead process needs, given the head it started from and that head's indexer record. */
 export function leftoverRenewal(pending:{head:{txid:string;vout:number};flushed?:true},archiveHead:{txid:string;vout:number},coin:{isSpent?:boolean;settledBy?:string}|undefined):'done'|'adopt'|'moved'|'flush' {
- if(archiveHead.txid!==pending.head.txid||archiveHead.vout!==pending.head.vout)return 'done';
+ if(!sameRollupPoint(archiveHead,pending.head))return 'done';
  if(!coin)throw new Error('The pending renewal head is not indexed yet.');
  if(coin.settledBy)return 'adopt';
  if(coin.isSpent)return 'moved';
@@ -213,19 +221,24 @@ export function leftoverRenewal(pending:{head:{txid:string;vout:number};flushed?
  * Clears an intent no live process can cosign. arkd re-queues it into every round and meanwhile refuses batch spends of the head;
  * confirming it lets its round fail at nonce collection, after which arkd drops it. 'absent' means no round took it up.
  */
-export async function flushRollupIntent(o:{arkUrl:string;intentId:string;topics:string[];waitMs?:number;ark?:Pick<RestArkProvider,'getEventStream'|'confirmRegistration'>}):Promise<'flushed'|'absent'> {
+export async function flushRollupIntent(o:{arkUrl:string;intentId:string;topics:string[];waitMs?:number;ark?:Pick<RestArkProvider,'getEventStream'|'confirmRegistration'>;signal?:AbortSignal}):Promise<'flushed'|'absent'> {
+ o.signal?.throwIfAborted();
  const ark=o.ark??new RestArkProvider(o.arkUrl),hash=hex.encode(sha256(new TextEncoder().encode(o.intentId))),abort=new AbortController();
+ const signal=o.signal?AbortSignal.any([o.signal,abort.signal]):abort.signal;
  let batch='',timer=setTimeout(()=>abort.abort(),o.waitMs??180_000);
  try{
-  for await(const event of ark.getEventStream(abort.signal,o.topics)){
+  for await(const event of ark.getEventStream(signal,o.topics)){
+   o.signal?.throwIfAborted();
    if(event.type===SettlementEventType.BatchStarted&&!batch&&event.intentIdHashes.includes(hash)){
     batch=event.id;await ark.confirmRegistration(o.intentId);
+    o.signal?.throwIfAborted();
     clearTimeout(timer);timer=setTimeout(()=>abort.abort(),120_000);
    }else if(batch&&event.type===SettlementEventType.BatchFailed&&event.id===batch)return 'flushed';
   }
-  if(!abort.signal.aborted)throw new Error('The arkd event stream closed before the intent could be cleared.');
- }catch(error){if(!abort.signal.aborted)throw error;}
+  if(!signal.aborted)throw new Error('The arkd event stream closed before the intent could be cleared.');
+ }catch(error){if(!signal.aborted)throw error;}
  finally{clearTimeout(timer);abort.abort();}
+ o.signal?.throwIfAborted();
  if(batch)throw new Error(`Renewal intent ${o.intentId} was confirmed in round ${batch}, but that round never failed.`);
  return 'absent';
 }

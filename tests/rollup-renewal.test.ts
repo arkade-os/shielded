@@ -306,6 +306,27 @@ test('an intent no round picks up is reported absent, without confirming anythin
  assert.equal(await flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'intent-42',topics:[],waitMs:50,ark:ark as never}),'absent');
 });
 
+test('closing a recovery cancels its stream without confirming a late event or reporting absence',async()=>{
+ const owner=new AbortController(),hash=hex.encode(sha256(new TextEncoder().encode('prior')));
+ let confirmations=0,stopped=false;
+ const ark={confirmRegistration:async()=>{confirmations++;},getEventStream:async function*(signal:AbortSignal){
+  owner.abort();stopped=signal.aborted;
+  yield {type:'batch_started',id:'late',intentIdHashes:[hash]};
+  yield {type:'batch_failed',id:'late',reason:'timeout'};
+ }};
+ await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'prior',topics:[],ark:ark as never,signal:owner.signal}),{name:'AbortError'});
+ assert.deepEqual({stopped,confirmations},{stopped:true,confirmations:0});
+});
+
+test('shutdown during flush timeout cleanup takes precedence over an absent intent',async()=>{
+ const owner=new AbortController();
+ const ark={confirmRegistration:async()=>assert.fail('nothing to confirm'),getEventStream:async function*(signal:AbortSignal){
+  await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+  owner.abort();
+ }};
+ await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'prior',topics:[],waitMs:5,ark:ark as never,signal:owner.signal}),{name:'AbortError'});
+});
+
 test('the pool notice carries a stalled renewal as well as a stuck batch, each on its own grace',()=>{
  const now=Date.now(),old=(ms:number)=>now-ms,BATCH=30_000;
  const batch=(ms:number)=>[{message:'proving is stuck',since:old(ms)},BATCH] as const;

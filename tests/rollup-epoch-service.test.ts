@@ -4,7 +4,8 @@ import fs,{cpSync,existsSync,mkdirSync,readFileSync,rmSync,writeFileSync} from '
 import {syncBuiltinESMExports} from 'node:module';
 import {basename,join} from 'node:path';
 import {after,test,type TestContext} from 'node:test';
-import {CSVMultisigTapscript,MultisigTapscript,RestArkProvider,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
+import {setImmediate as nextTurn} from 'node:timers/promises';
+import {CSVMultisigTapscript,MultisigTapscript,RestArkProvider,RestEmulatorProvider,RestIndexerProvider,scriptFromTapLeafScript,SingleKey,Transaction,UnknownPacket,VtxoScript} from '@arkade-os/sdk';
 import {x25519} from '@noble/curves/ed25519.js';
 import {base64,hex} from '@scure/base';
 import {randomField} from '../packages/protocol/src/rollup/account.ts';
@@ -29,6 +30,7 @@ import {EngineStore} from '../src/storage.ts';
 import {stockJournalFingerprint} from '../src/stock/journal.ts';
 import {stockCustomerSigned,stockSignedWeights,verifyStockCustomerSignatures,type StockNativeReceipt,type StockWireRequest} from '../src/stock/transport.ts';
 import {epochHarness,rejection} from './fixtures/epoch.ts';
+import arkInfo from './fixtures/ark-info.json' with {type:'json'};
 import {offlineNativeFixture} from './fixtures/native.ts';
 import {bakedPool,checkpoint,emulatorKey,EPOCH_POOL_KEYS,epochRecord,exitDelay,hash,keySet,le32,listen,offline,pendingOnDisk,POOL_KEYS,proof,ready,scratch,serverKey,sha,STATUS_KEYS,token,until} from './fixtures/epoch-service.ts';
 
@@ -291,6 +293,88 @@ test('a confirmed flush survives a missing index row and restart without waiting
  assert.equal(reopened.status().pool!.head.txid,txid);
 });
 
+for(const prior of ['different output','invalid output'])test('recovery checks the archived outpoint before lookup: '+prior,async t=>{
+ const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-prior-'),path=join(directory,'renewal.json');
+ const first=await ready(net,directory,keys,64),{txid,vout}=first.status().pool!.head;
+ first.close();
+ const invalid=prior==='invalid output',pending=JSON.stringify({intentId:'prior',head:{txid,vout:invalid?String(vout):vout+1}});
+ writeFileSync(path,pending);
+ let obsolete=0;
+ const read=net.indexer.getVtxos;
+ net.indexer.getVtxos=async q=>{
+  if(q.outpoints?.some(p=>p.txid===txid&&p.vout!==vout)){obsolete++;throw new Error('obsolete outpoint');}
+  return read(q);
+ };
+ const service=await ready(net,directory,keys);
+ t.after(()=>service.close());
+ await nextTurn();
+ assert.equal(obsolete,0);
+ if(invalid)assert(net.logs.includes('renewal: Invalid pending renewal outpoint.'));
+ assert.equal(existsSync(path)&&readFileSync(path,'utf8'),invalid?pending:false);
+});
+
+for(const late of ['flush','lookup'])test('a late '+late+' cannot replace or remove the next operator’s renewal',async t=>{
+ const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-handoff-'),path=join(directory,'renewal.json');
+ const first=await ready(net,directory,keys,64),{txid,vout}=first.status().pool!.head,head={txid,vout};
+ first.close();
+ writeFileSync(path,JSON.stringify({intentId:'prior',head,flushed:late==='lookup'}));
+ let reached=false,offlineAfterFlush=false,release=()=>{};
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ t.after(()=>release());
+ const read=net.indexer.getVtxos;
+ net.indexer.getVtxos=async q=>{
+  if(offlineAfterFlush)throw new Error('the post-flush lookup failed');
+  if(late==='lookup'&&!reached&&q.outpoints?.some(p=>p.txid===txid&&p.vout===vout)){reached=true;await gate;}
+  return read(q);
+ };
+ t.mock.method(RestArkProvider.prototype,'confirmRegistration',async(id:string)=>assert.equal(id,'prior'));
+ t.mock.method(RestArkProvider.prototype,'getEventStream',async function*(){
+  yield {type:'batch_started',id:'ours',intentIdHashes:[sha('prior')]};
+  if(!reached){reached=true;await gate;}
+  yield {type:'batch_failed',id:'ours',reason:'timeout'};
+ });
+ const old=await ready(net,directory,keys);
+ await until('first recovery is waiting',()=>reached,net);
+ old.close();
+ const current=await ready(net,directory,keys);
+ t.after(()=>current.close());
+ await until('new operator settled the prior renewal',()=>!existsSync(path),net);
+ await nextTurn();
+ const next=JSON.stringify({intentId:'next',head,reserves:[]});
+ writeFileSync(path,next,{flag:'wx'});
+ offlineAfterFlush=late==='flush';
+ release();await nextTurn();
+ assert.equal(existsSync(path)&&readFileSync(path,'utf8'),next);
+});
+
+for(const reply of ['accepted','refused'])test('a closed operator ignores a registration '+reply+' after handoff',async t=>{
+ const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-register-'),path=join(directory,'renewal.json');
+ let waiting=false,release=()=>{},streams=0;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ t.after(()=>release());
+ const wallet=net.providers.wallet;
+ net.providers.wallet=async()=>Object.assign(await wallet(),{coins:[]});
+ t.mock.method(RestIndexerProvider.prototype,'getVtxos',net.indexer.getVtxos);
+ t.mock.method(RestIndexerProvider.prototype,'getVirtualTxs',net.indexer.getVirtualTxs);
+ t.mock.method(RestArkProvider.prototype,'getInfo',async()=>arkInfo);
+ t.mock.method(RestEmulatorProvider.prototype,'submitIntent',async({proof}:{proof:string})=>proof);
+ t.mock.method(RestArkProvider.prototype,'registerIntent',async()=>{
+  waiting=true;await gate;
+  if(reply==='refused')throw new Error('registration refused');
+  return 'prior';
+ });
+ t.mock.method(RestArkProvider.prototype,'getEventStream',async function*(){streams++;throw new Error('unexpected stream');});
+ const old=await ready(net,directory,keys,64,{renewBeforeMs:90*86400_000});
+ await until('registration is in flight',()=>waiting,net);
+ old.close();
+ const current=await ready(net,directory,keys),{txid,vout}=current.status().pool!.head;
+ t.after(()=>current.close());
+ const next=JSON.stringify({intentId:'next',head:{txid,vout}});
+ writeFileSync(path,next,{flag:'wx'});
+ release();await nextTurn();
+ assert.deepEqual({journal:readFileSync(path,'utf8'),streams},{journal:next,streams:0});
+});
+
 test('a renewal left on disk whose head another batch spent is kept and reported, not cleared',async t=>{
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-moved-');
  (await ready(net,directory,keys,'64')).close();
@@ -309,7 +393,16 @@ test('a renewal left on disk whose head another batch spent is kept and reported
  await until('the leftover renewal is refused',()=>net.logs.includes('renewal: The pool head was spent outside this operator, which cannot follow that yet.'),net);
  assert.deepEqual([existsSync(renewal),service.status().pool!.batches],[true,0],'the intent stays for a later settle, and nothing was followed');
  assert.deepEqual(await service.external(winner),{batch:0,txid:winner});
- await until('the journal clears after following the competing batch',()=>!existsSync(renewal),net);
+ let obsolete=0;
+ const read=net.indexer.getVtxos;
+ net.indexer.getVtxos=async q=>{
+  if(q.outpoints?.some(p=>p.txid===saved.archive.head.txid&&p.vout===saved.archive.head.vout)){
+   obsolete++;throw new Error('the indexer no longer serves the prior head');
+  }
+  return read(q);
+ };
+ await until('recovery retries after following the competing batch',()=>obsolete>0||!existsSync(renewal),net);
+ assert.deepEqual({obsolete,pending:existsSync(renewal)},{obsolete:0,pending:false});
  assert.equal(service.status().pool!.head.txid,winner);
 });
 
