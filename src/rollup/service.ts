@@ -448,9 +448,10 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     // A chunk per round, each under the lock alone, so batches keep landing between rounds.
     if(rollupRenewalDue(points,vtxos,o.renewBeforeMs??RENEW_BEFORE_MS,Date.now()))for(const chunk of renewalChunks(archive.reserves,expiresAt))await exclusive(async()=>{
      const from=operator.status().archive.head;
+     const record=(intentId:string,flushed?:true)=>renewal.record({intentId,head:{txid:from.txid,vout:from.vout},reserves:chunk,flushed});
      try{
       const moved=await renewRollupPool({signal:ending.signal,network:live!.network,identity,operatorSecret,pool:live!.pool.tree,renewLeaf:live!.pool.renew,leaves:live!.leaves,token:live!.genesis.token,archive:operator.status().archive,reserves:chunk,providers:{wallet:p.wallet},
-       onIntent:intentId=>renewal.record({intentId,head:{txid:from.txid,vout:from.vout},reserves:chunk})});
+       onIntent:record,onBatchFailed:id=>record(id,true)});
       await renewal.adopt(moved);
       log(`renewed the head and ${chunk.length} reserve(s) into round ${moved.commitment}, head ${moved.head.txid}`);
      }catch(error){if(!stopped)await renewal.settle().catch(e=>note('renewal: '+(e as Error).message));throw error;}

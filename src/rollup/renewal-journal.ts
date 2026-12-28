@@ -43,6 +43,7 @@ export function openRollupRenewalJournal(o:{
    o.log(`interrupted renewal intent ${intent.intentId}: ${outcome}`);
    coin=await readHead();
    next=leftoverRenewal(intent,archive.head,coin);
+   if(next==='flush')throw new Error('No matching batch was observed for the pending renewal. Keeping the intent for retry.');
   }
   if(next==='moved')throw new Error('The pool head was spent outside this operator, which cannot follow that yet.');
   if(next==='adopt'){

@@ -22,6 +22,10 @@ Record `pool.token` and `pool.script` from `/api/rollup/status` before changing 
 
 If arkd accepted a registration before shutdown but the reply arrived too late to save its ID, the new service has no ID to confirm. Even with no journal, arkd can refuse another spend of those inputs. On arkd v0.9.29, the ten-minute proof validity window gives no deadline for releasing the reservation. Let the service retry. If conflicts persist, have the arkd operator check batch selection, the minimum participant count and release of the input claims.
 
+If the log says `The pool head is not indexed yet`, check both the transaction ID and the output index of `pool.head` against the configured indexer. Restore access or resync it. Even with no renewal journal, fresh batches wait for this row. Admitted spends stay queued and resume automatically if the head is still unspent.
+
+`No matching batch was observed` means the operator still needs evidence for the saved intent. It retries with the same ID while the head is unspent. Check the arkd event stream, batch selection and settlement records. If both listeners missed the batch failure and no settlement or competing spend can be verified, recovery can remain blocked indefinitely. Escalate to the arkd operator with the saved intent ID and head outpoint. Preserve the journal even if the proof has expired.
+
 **Before a manual rollback**, suspend automatic deployments. **Do not start an older build** until recovery is complete.
 
 1. Run this build or a compatible recovery build with the original volume and operator keys. Check the operator logs and verify the current `pool.head` outpoint (`txid` and `vout`) from `/api/rollup/status` against the indexer. If the head is missing, restore indexer access and let recovery finish.

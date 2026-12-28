@@ -3,7 +3,7 @@ import {randomBytes} from 'node:crypto';
 import {test} from 'node:test';
 import {schnorr} from '@noble/curves/secp256k1.js';
 import {sha256} from '@noble/hashes/sha2.js';
-import {asset,DefaultVtxo,Intent,SingleKey,Transaction,UnknownPacket} from '@arkade-os/sdk';
+import {asset,Batch,DefaultVtxo,Intent,SingleKey,Transaction,UnknownPacket} from '@arkade-os/sdk';
 import {base64,hex} from '@scure/base';
 import {offlineNativeFixture} from './fixtures/native.ts';
 import info from './fixtures/ark-info.json' with {type:'json'};
@@ -169,7 +169,7 @@ test('an operator wallet that cannot cover the fee refuses the renewal before an
  assert.deepEqual(fund([deposit],rich),{coins:[deposit],fee:502,change:330},'...which that very deposit then covers, float and all');
 });
 
-test('a renewal hands out its intent id before the round, and names it when the round fails',async()=>{
+async function renewalFixture(){
  const token=asset.AssetId.create('cc'.repeat(32),0).toString();
  const [server,emulator]=await Promise.all(['01','02'].map(b=>SingleKey.fromHex(b.repeat(32)).xOnlyPublicKey()));
  const leaves={batch:Uint8Array.of(0x51),batchJoin:Uint8Array.of(0x54),batchRecover:Uint8Array.of(0x55),reserve:Uint8Array.of(0x52),renew:Uint8Array.of(0x53)};
@@ -178,7 +178,6 @@ test('a renewal hands out its intent id before the round, and names it when the 
  const parent=offlineNativeFixture([{script:pool.tree.pkScript,amount:3000n}],[tokenPacket,new UnknownPacket(ROLLUP_STATE_PACKET,new Uint8Array(64))]);
  const head={txid:parent.id,vout:0,value:3000,sourceTxHex:hex.encode(parent.toBytes())};
  const vtxo={txid:head.txid,vout:0,value:3000,script:hex.encode(pool.tree.pkScript),isSpent:false,prevTx:parent.toBytes()};
- const seen:string[]=[];
  const providers={
   ark:{getInfo:async()=>info,registerIntent:async()=>'intent-42',getEventStream:async function*(){throw new Error('the round was dropped');}},
   emulator:{submitIntent:async({proof}:{proof:string})=>proof},
@@ -186,12 +185,40 @@ test('a renewal hands out its intent id before the round, and names it when the 
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[]}),
  };
  const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
- await assert.rejects(renewRollupPool({network:{...network,network:'regtest'},identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
-  leaves,token,archive:{version:1,head,reserves:{},batches:0},onIntent:id=>{seen.push(id);},providers:providers as never}),/different network/);
+ const args={network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
+  leaves,token,archive:{version:1 as const,head,reserves:{},batches:0},providers:providers as never};
+ return {args,parent,vtxo,providers};
+}
+
+test('a renewal hands out its intent id before the round, and names it when the round fails',async()=>{
+ const {args}=await renewalFixture(),seen:string[]=[],onIntent=(id:string)=>{seen.push(id);};
+ await assert.rejects(renewRollupPool({...args,network:{...args.network,network:'regtest'},onIntent}),/different network/);
  assert.equal(seen.length,0);
- await assert.rejects(renewRollupPool({network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
-  leaves,token,archive:{version:1,head,reserves:{},batches:0},onIntent:id=>{seen.push(id);},providers:providers as never}),/intent-42/);
+ await assert.rejects(renewRollupPool({...args,onIntent}),/intent-42/);
  assert.deepEqual(seen,['intent-42'],'the id reaches the caller before the round, so a stranded intent can be cleared');
+});
+
+test('cancelling during final transaction validation suppresses a valid renewal result',async t=>{
+ const {args,parent,vtxo,providers}=await renewalFixture(),commitment='ab'.repeat(32);
+ const next=parent.clone();
+ next.updateInput(0,{txid:hex.decode(parent.id)});
+ const was={...vtxo,isSpent:true,settledBy:commitment};
+ const live={...vtxo,txid:next.id,assets:[{assetId:args.token,amount:1n}],commitmentTxIds:[commitment]};
+ let joined=false;
+ t.mock.method(Batch,'join',async()=>{joined=true;return commitment;});
+ for(const cancel of [false,true]){
+  const owner=new AbortController();
+  joined=false;
+  const indexer={getVtxos:async(q:object)=>({vtxos:!joined?[vtxo]:'outpoints' in q?[was]:[live]}),
+   getVirtualTxs:async(ids:string[])=>{
+    assert.deepEqual(ids,[next.id]);
+    if(cancel)owner.abort();
+    return {txs:[base64.encode(next.toPSBT())]};
+   }};
+  const result=renewRollupPool({...args,providers:{...providers,indexer} as never,signal:owner.signal});
+  if(cancel)await assert.rejects(result,e=>e instanceof Error&&e.cause===owner.signal.reason&&owner.signal.aborted);
+  else assert.equal((await result).head.txid,next.id);
+ }
 });
 
 test('a renewal chunk carries the head and only the reserves it names, and chunks follow the expiries',async()=>{

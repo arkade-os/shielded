@@ -130,6 +130,22 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  assert(!existsSync(interrupted));
  assert.equal(await balance(),before);
  t.diagnostic('arkd accepted the registration before shutdown. Its batch failed without confirmation, a journal write or a fee.');
+ const stalled=new RestArkProvider(arkUrl),joined=new AbortController(),active=journal(joined);
+ stalled.getEventStream=async function*(signal,topics){
+  for await(const event of ark.getEventStream(signal,topics)){
+   if(event.type==='batch_started'||event.type==='batch_failed')yield event;
+  }
+ };
+ const readPending=()=>JSON.parse(readFileSync(interrupted,'utf8'));
+ const record=(intentId:string,flushed?:true)=>active.record({intentId,head:{txid,vout:0},reserves:[reserve],flushed});
+ await assert.rejects(renewRollupPool({...opArgs,providers:{wallet:open,ark:stalled},signal:joined.signal,
+  onIntent:record,onBatchFailed:id=>record(id,true)}),/nonce collection/i);
+ assert.equal(readPending().flushed,true);
+ joined.abort();
+ await journal(new AbortController()).settle();
+ assert(!existsSync(interrupted));
+ assert.equal(await balance(),before);
+ t.diagnostic('The active listener confirmed its batch but withheld nonces. Restart recovered the observed failure without a fee.');
  const first=new AbortController(),initial=journal(first);
  const firstId=async(intentId:string)=>{
   initial.record({intentId,head:{txid,vout:0},reserves:[reserve]});
@@ -137,7 +153,6 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
   throw new Error('test shutdown before joining the batch');
  };
  await assert.rejects(renewRollupPool({...opArgs,signal:first.signal,onIntent:firstId}),/test shutdown before joining the batch/);
- const readPending=()=>JSON.parse(readFileSync(interrupted,'utf8'));
  const prior=readPending();
  assert(prior.intentId.length);
  const oldHead=async()=>(await new RestIndexerProvider(arkUrl).getVtxos({outpoints:[points[0]]})).vtxos.find(c=>c.txid===points[0].txid&&c.vout===points[0].vout);

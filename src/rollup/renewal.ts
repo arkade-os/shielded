@@ -118,7 +118,8 @@ export function rollupFeeEmulator(emulator:RestEmulatorProvider,fee:readonly {tx
 export interface RollupRenewalProviders {ark?:RestArkProvider;emulator?:RestEmulatorProvider;indexer?:RestIndexerProvider;wallet?():ReturnType<typeof openCustomerArkWallet>}
 export async function renewRollupPool(o:{network:StockNetworkEndpoints&{network:'mutinynet'|'regtest'};identity:Identity;operatorSecret:Uint8Array;pool:VtxoScript;renewLeaf:Uint8Array;leaves:RollupEpochLeaves;token:string;archive:RollupArchive;reserves?:readonly string[];
  /** Persist the intent ID before joining the batch. */
- onIntent?(intentId:string):Promise<void>|void;providers?:RollupRenewalProviders;signal?:AbortSignal}):Promise<Pick<RollupArchive,'head'|'reserves'>&{commitment:string}> {
+ onIntent?(intentId:string):Promise<void>|void;onBatchFailed?(intentId:string):Promise<void>|void;
+ providers?:RollupRenewalProviders;signal?:AbortSignal}):Promise<Pick<RollupArchive,'head'|'reserves'>&{commitment:string}> {
  o.signal?.throwIfAborted();
  const ark=o.providers?.ark??new RestArkProvider(o.network.arkUrl),emulator=o.providers?.emulator??new RestEmulatorProvider(o.network.emulatorUrl);
  const indexer=o.providers?.indexer??new RestIndexerProvider(o.network.indexerUrl??o.network.arkUrl);
@@ -161,13 +162,29 @@ export async function renewRollupPool(o:{network:StockNetworkEndpoints&{network:
   // A fee coin carries no arkade script; the handler reads the field on no path, but its input type still demands one.
   const inputs=[...coins.map(c=>({...c,arkadeScriptBytes:o.leaves.renew})),...fee] as ArkadeBatchInput[];
   const handler=arkade.createArkadeBatchHandler(intentId,inputs,selective,signedProof,message,session,ark,rollupFeeEmulator(emulator,fee),networks[o.network.network]);
+  let confirmed='';
+  const tracked:typeof handler={...handler,
+   onBatchStarted:async event=>{
+    const result=await handler.onBatchStarted(event);
+    if(!result.skip)confirmed=event.id;
+    return result;
+   },
+   onBatchFailed:async event=>{
+    if(!confirmed||event.id!==confirmed)return;
+    o.signal?.throwIfAborted();
+    await o.onBatchFailed?.(intentId);
+    throw new Error(event.reason);
+   },
+  };
   const abortController=new AbortController(),cancel=()=>abortController.abort();
   o.signal?.addEventListener('abort',cancel,{once:true});
   let commitment:string;
-  try{commitment=await Batch.join(ark.getEventStream(abortController.signal,[cosigner,...points.map(p=>`${p.txid}:${p.vout}`),...feePoints]),handler,{abortController});}
+  try{commitment=await Batch.join(ark.getEventStream(abortController.signal,[cosigner,...points.map(p=>`${p.txid}:${p.vout}`),...feePoints]),tracked,{abortController});}
   finally{o.signal?.removeEventListener('abort',cancel);abortController.abort();}
   o.signal?.throwIfAborted();
-  return {commitment,...await renewedRollupPool(indexer,o.pool,o.token,{head:o.archive.head,reserves:carried},commitment)};
+  const moved=await renewedRollupPool(indexer,o.pool,o.token,{head:o.archive.head,reserves:carried},commitment);
+  o.signal?.throwIfAborted();
+  return {commitment,...moved};
  }catch(error){throw new Error(`Rollup renewal intent ${intentId} was registered: ${(error as Error).message}`,{cause:error});}
 }
 

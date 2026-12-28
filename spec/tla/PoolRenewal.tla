@@ -3,7 +3,7 @@ EXTENDS Naturals
 
 \* One persisted intent for a head and one reserve. 0 is the old outpoint,
 \* 1 the renewal and 2 an unrelated payment to the same pool script.
-CONSTANTS MixReserve, SkipOutput, SkipLineage, ForgetIntent, NoRestart, ForgetFlush, IgnorePending
+CONSTANTS MixReserve, SkipOutput, SkipLineage, ForgetIntent, NoRestart, ForgetFlush, IgnorePending, DropOnTimeout
 VARIABLES outcome, pending, archive, running, crashed, caughtUp, flushed, flushes, batch
 vars == <<outcome, pending, archive, running, crashed, caughtUp, flushed, flushes>>
 allVars == <<vars, batch>>
@@ -37,6 +37,10 @@ Flush == /\ outcome = "failed" /\ pending /\ running /\ ~flushed
          /\ flushed' = TRUE /\ flushes' = flushes + 1
          /\ UNCHANGED <<outcome, pending, archive, running, crashed, caughtUp>>
 
+Timeout == /\ running /\ pending /\ ~flushed /\ ~caughtUp /\ archive = Pool(0)
+           /\ pending' = ~DropOnTimeout
+           /\ UNCHANGED <<outcome, archive, running, crashed, caughtUp, flushed, flushes>>
+
 Crash == /\ pending /\ ~crashed
          /\ crashed' = TRUE /\ running' = FALSE
          /\ pending' = ~ForgetIntent
@@ -45,7 +49,7 @@ Crash == /\ pending /\ ~crashed
 Restart == /\ ~running /\ ~NoRestart /\ running' = TRUE
            /\ UNCHANGED <<outcome, pending, archive, crashed, caughtUp, flushed, flushes>>
 
-CatchUp == /\ (outcome = "renewed" \/ flushed) /\ ~caughtUp /\ caughtUp' = TRUE
+CatchUp == /\ (outcome \in {"renewed","replayed"} \/ flushed) /\ ~caughtUp /\ caughtUp' = TRUE
            /\ UNCHANGED <<outcome, pending, archive, running, crashed, flushed, flushes>>
 
 \* Without a complete transaction there is no adoption. While the index
@@ -68,9 +72,9 @@ Clear == /\ pending /\ running /\ outcome \notin {"queued","otherBatch"}
 \* A customer waits throughout. While settlement evidence is incomplete,
 \* starting a new batch on the old head prevents renewal adoption.
 StartBatch == /\ running /\ ~batch
-              /\ ~pending \/ (IgnorePending /\ outcome = "renewed" /\ ~caughtUp /\ archive = Pool(0))
+              /\ (~pending /\ caughtUp) \/ (IgnorePending /\ outcome = "renewed" /\ ~caughtUp /\ archive = Pool(0))
               /\ batch' = TRUE /\ UNCHANGED vars
-Recover == Round \/ Replay \/ Crash \/ Restart \/ Flush \/ CatchUp \/ Adopt \/ Clear
+Recover == Round \/ Replay \/ Crash \/ Restart \/ Timeout \/ Flush \/ CatchUp \/ Adopt \/ Clear
 Next == (Recover /\ UNCHANGED batch) \/ StartBatch \/ UNCHANGED allVars
 Spec == Init /\ [][Next]_allVars /\ WF_vars(Round) /\ WF_vars(Restart)
         /\ WF_allVars(StartBatch)
@@ -81,7 +85,7 @@ TypeOK == /\ outcome \in {"queued","renewed","failed","otherBatch","replayed"}
           /\ {pending,running,crashed,caughtUp,flushed,batch} \subseteq BOOLEAN
           /\ flushes \in Nat
 OneFlush == flushes <= 1
-FreshHead == batch => ~pending
+FreshHead == batch => (~pending /\ caughtUp)
 SameTx == archive.head = archive.reserve
 ValuePreserved == archive.units = 10 /\ archive.sats = 330
 Lineage == archive.round = archive.head /\ archive.packet = 7
