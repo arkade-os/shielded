@@ -1,8 +1,8 @@
 import {ArkAddress,InMemoryContractRepository,InMemoryWalletRepository,RestArkProvider,RestIndexerProvider,Transaction,VtxoScript,Wallet,type Identity} from '@arkade-os/sdk';
 import {hex} from '@scure/base';
-import type {NormalizedExtendedVirtualCoin,VirtualCoin} from '@arkade-os/sdk';
-import type {StockNetworkInfo} from './network.ts';
-import {decodeStockIndexerTransaction} from './indexer.ts';
+import type {NormalizedExtendedVirtualCoin,OnchainProvider,VirtualCoin} from '@arkade-os/sdk';
+import type {StockNetworkEndpoints} from './network.ts';
+import {stockTransactions} from './indexer.ts';
 
 /** `coin` is the checked VTXO behind `funding`, for callers that need its age, expiry or leaves too. */
 export interface CustomerVtxo {funding:{txid:string;vout:number;value:number;sourceTxHex:string;tapTreeHex:string;leafHex:string};amount:number;coin:NormalizedExtendedVirtualCoin}
@@ -24,16 +24,16 @@ export function walletIntentLeafScriptHex(leaf:readonly [unknown,Uint8Array]):st
  if(leaf[1].length<1)throw new Error('Arkade wallet returned an empty intent tapscript.');
  return hex.encode(leaf[1].subarray(0,-1));
 }
-export async function openCustomerArkWallet(identity:Identity,network:StockNetworkInfo){
- const indexer=new RestIndexerProvider(network.indexerUrl??network.arkUrl),wallet=await Wallet.create({identity,arkProvider:new RestArkProvider(network.arkUrl),indexerProvider:indexer,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository()},settlementConfig:false,walletMode:'static'});
+export async function openCustomerArkWallet(identity:Identity,network:StockNetworkEndpoints,onchainProvider?:OnchainProvider){
+ const indexer=new RestIndexerProvider(network.indexerUrl??network.arkUrl),wallet=await Wallet.create({identity,arkProvider:new RestArkProvider(network.arkUrl),indexerProvider:indexer,onchainProvider,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository()},settlementConfig:false,walletMode:'static'});
  const address=await wallet.getAddress(),decoded=ArkAddress.decode(address),script=decoded.pkScript;
  if(script.length!==34||script[0]!==0x51||script[1]!==0x20)throw new Error('Arkade wallet did not return a standard P2TR receive program.');
- const rawCoins=await wallet.getSpendableVtxos();assertUniqueCustomerVtxos(rawCoins);const txids=[...new Set(rawCoins.map(coin=>coin.txid))],raw=txids.length?await indexer.getVirtualTxs(txids):{txs:[]};
- const sources=new Map<string,Transaction>();for(const encoded of raw.txs){const tx=decodeStockIndexerTransaction(encoded);sources.set(tx.id,tx);}
+ const rawCoins=await wallet.getSpendableVtxos();assertUniqueCustomerVtxos(rawCoins);
+ const read=stockTransactions(indexer),sources=await Promise.all(rawCoins.map(coin=>read(coin.txid)));
  const coins:CustomerVtxo[]=[];
- for(const coin of rawCoins){
+ for(const [i,coin] of rawCoins.entries()){
   if(coin.value<330||coin.assets?.length||!coin.tapTree||!coin.proofTapLeafScript?.[1])continue;
-  const source=sources.get(coin.txid),treeBytes=coin.tapTree instanceof Uint8Array?coin.tapTree:hex.decode(String(coin.tapTree));
+  const source=sources[i],treeBytes=coin.tapTree instanceof Uint8Array?coin.tapTree:hex.decode(String(coin.tapTree));
   if(!source)continue;
   // SDK VTXOs expose TapLeafScript as [control block, script || leaf version],
   // while VtxoScript.findLeaf expects the script body without its final version byte.

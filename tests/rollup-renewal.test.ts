@@ -3,14 +3,14 @@ import {randomBytes} from 'node:crypto';
 import {test} from 'node:test';
 import {schnorr} from '@noble/curves/secp256k1.js';
 import {sha256} from '@noble/hashes/sha2.js';
-import {asset,DefaultVtxo,Intent,SingleKey,Transaction,UnknownPacket} from '@arkade-os/sdk';
+import {asset,Batch,DefaultVtxo,Intent,SingleKey,Transaction,UnknownPacket} from '@arkade-os/sdk';
 import {base64,hex} from '@scure/base';
 import {offlineNativeFixture} from './fixtures/native.ts';
 import info from './fixtures/ark-info.json' with {type:'json'};
 import type {StockNetworkInfo} from '../src/stock/network.ts';
 import {rollupEpochPoolTree,ROLLUP_STATE_PACKET} from '../src/rollup/covenant.ts';
 import {RENEW_NOTICE_AFTER_MS,rollupNotice,rollupNoticeReasons} from '../src/rollup/service.ts';
-import {carriedReserves,flushRollupIntent,fundRollupRenewalFee,isRollupFeeForfeit,leftoverRenewal,MAX_CARRIED,RENEWAL_CHUNK,renewalChunks,renewedRollupPoolCoins,renewRollupPool,rollupFeeEmulator,rollupForfeitsForArkd,rollupPoolPoints,rollupRenewalDigest,rollupRenewalDue,rollupRenewalFee,rollupRenewalSignature} from '../src/rollup/renewal.ts';
+import {carriedReserves,flushRollupIntent,fundRollupRenewalFee,isRollupFeeForfeit,leftoverRenewal,MAX_CARRIED,RENEWAL_CHUNK,renewalChunks,renewedRollupPool,renewedRollupPoolCoins,renewRollupPool,rollupFeeEmulator,rollupForfeitsForArkd,rollupPoolPoints,rollupRenewalDigest,rollupRenewalDue,rollupRenewalFee,rollupRenewalSignature} from '../src/rollup/renewal.ts';
 
 /** What mutinynet's /v1/info advertises under .fees: 0.2% of every VTXO input younger than a day, and nothing else. */
 const FEES={offchainInput:"inputType == 'vtxo' && now() - birth < 86400.0 ? amount * 0.002 : 0.0",offchainOutput:'0.0',onchainInput:'0.0',onchainOutput:'0.0'};
@@ -27,6 +27,60 @@ test('the renewal gate signs the digest the covenant rebuilds',()=>{
  assert.equal(schnorr.verify(rollupRenewalSignature(secret,['02aa'],head),digest,schnorr.getPublicKey(secret)),true);
 });
 
+test('a renewed head and its reserves come from one checked transaction per lookup',async()=>{
+ const token=asset.AssetId.create('cc'.repeat(32),0).toString(),x=asset.AssetId.create('dd'.repeat(32),0).toString();
+ const transfer=(id:string,vout:number,amount:bigint)=>asset.AssetGroup.create(asset.AssetId.fromString(id),null,[asset.AssetInput.create(vout,amount)],[asset.AssetOutput.create(vout,amount)],[]);
+ const packet=asset.Packet.create([transfer(token,0,1n),transfer(x,1,10n)]);
+ const state=(n:number)=>new UnknownPacket(ROLLUP_STATE_PACKET,Uint8Array.of(n));
+ const script=hex.decode(POOL),parent=offlineNativeFixture([{script,amount:3000n},{script,amount:330n}],[packet,state(1)]);
+ const prior=(n:number)=>offlineNativeFixture([{script,amount:3000n}],[state(n)]);
+ const previous=prior(1),commitment='ab'.repeat(32);
+ const txid=parent.id,encoded=base64.encode(parent.toPSBT()),sourceTxHex=hex.encode(parent.toBytes(true,true));
+ const head={txid,vout:0,value:3000,assets:[{assetId:token,amount:1n}],commitmentTxIds:[commitment]};
+ const reserve={txid,vout:1,value:330,assets:[{assetId:x,amount:10n}],commitmentTxIds:[commitment]};
+ const archive={head:{txid:previous.id,vout:0,value:3000,sourceTxHex:hex.encode(previous.toBytes(true,true))},
+  reserves:{[x]:{txid:'ee'.repeat(32),vout:1,value:330,amount:'10',sourceTxHex:''}}};
+ const old=[archive.head,archive.reserves[x]!].map(c=>({...c,settledBy:commitment,isSpent:true}));
+ const calls:string[][]=[];
+ let rows=[encoded];
+ const indexer={getVtxos:async(q:object)=>({vtxos:'outpoints' in q?old:[reserve,head]}),getVirtualTxs:async(ids:string[])=>{calls.push(ids);return {txs:rows};}};
+ const read=(pkScript=script)=>renewedRollupPool(indexer,{pkScript},token,archive,commitment);
+ assert.deepEqual(await read(),{head:{txid,vout:0,value:3000,sourceTxHex},reserves:{[x]:{txid,vout:1,value:330,sourceTxHex,amount:'10'}}});
+ assert.deepEqual(calls,[[txid]]);
+ const carried=old.pop()!;
+ await assert.rejects(read(),new RegExp(`${carried.txid}:${carried.vout}.*${commitment}`));
+ assert.deepEqual(calls,[[txid]]);
+ old.push(carried);
+ assert.equal((await read()).head.txid,txid);
+ rows=[encoded,encoded];
+ await assert.rejects(read(),/Duplicate transaction/);
+ rows=[];
+ await assert.rejects(read(),/not indexed yet/);
+ rows=[encoded];
+ await assert.rejects(read(hex.decode(OWN)),/does not match/);
+ old[1]!.settledBy='ff'.repeat(32);
+ await assert.rejects(read(),/settled in the renewal round/);
+ old[1]!.settledBy=commitment;
+ reserve.commitmentTxIds=[];
+ await assert.rejects(read(),/not live in the renewal round/);
+ reserve.commitmentTxIds=[commitment];
+ const different=prior(2);
+ archive.head.sourceTxHex=hex.encode(different.toBytes(true,true));
+ archive.head.txid=old[0]!.txid=different.id;
+ await assert.rejects(read(),/archived state packet/);
+ archive.head.sourceTxHex=hex.encode(previous.toBytes(true,true));
+ archive.head.txid=old[0]!.txid=previous.id;
+ archive.head.value++;
+ await assert.rejects(read(),/archived value/);
+ archive.head.value--;
+ reserve.value++;
+ await assert.rejects(read(),/does not match/);
+ reserve.value--;
+ reserve.assets[0]!.amount=11n;
+ archive.reserves[x]!.amount='11';
+ await assert.rejects(read(),/expected asset in the transaction/);
+});
+
 // L3 observed the renewed head and its reserve at one txid, vouts 0 and 1, in the intent's output order.
 test('the renewed coins are the token head and the reserves that follow it, not whatever holds the asset',()=>{
  const token=asset.AssetId.create('cc'.repeat(32),0).toString(),x=asset.AssetId.create('dd'.repeat(32),0).toString();
@@ -35,6 +89,7 @@ test('the renewed coins are the token head and the reserves that follow it, not 
  const stranger={txid:'cd'.repeat(32),vout:0,value:330,assets:[{assetId:x,amount:1n}]};
  const renewed=renewedRollupPoolCoins(token,[[x,'10000']],[stranger,head,reserve]);
  assert.equal(renewed.head,head);
+ assert.throws(()=>renewedRollupPoolCoins(token,[],[head,head]),/more than one live pool head/);
  assert.deepEqual(renewed.reserves,[{assetId:x,coin:reserve,amount:'10000'}]);
  assert.throws(()=>renewedRollupPoolCoins(token,[[x,'10000']],[head,stranger]),/not indexed yet/,'a stranger at another outpoint is not the reserve');
  assert.throws(()=>renewedRollupPoolCoins(token,[[x,'10000']],[head,{...reserve,assets:[{assetId:x,amount:9000n}]}]),/does not hold/,'a reserve short of the amount it tracked');
@@ -114,7 +169,7 @@ test('an operator wallet that cannot cover the fee refuses the renewal before an
  assert.deepEqual(fund([deposit],rich),{coins:[deposit],fee:502,change:330},'...which that very deposit then covers, float and all');
 });
 
-test('a renewal hands out its intent id before the round, and names it when the round fails',async()=>{
+async function renewalFixture(){
  const token=asset.AssetId.create('cc'.repeat(32),0).toString();
  const [server,emulator]=await Promise.all(['01','02'].map(b=>SingleKey.fromHex(b.repeat(32)).xOnlyPublicKey()));
  const leaves={batch:Uint8Array.of(0x51),batchJoin:Uint8Array.of(0x54),batchRecover:Uint8Array.of(0x55),reserve:Uint8Array.of(0x52),renew:Uint8Array.of(0x53)};
@@ -123,7 +178,6 @@ test('a renewal hands out its intent id before the round, and names it when the 
  const parent=offlineNativeFixture([{script:pool.tree.pkScript,amount:3000n}],[tokenPacket,new UnknownPacket(ROLLUP_STATE_PACKET,new Uint8Array(64))]);
  const head={txid:parent.id,vout:0,value:3000,sourceTxHex:hex.encode(parent.toBytes())};
  const vtxo={txid:head.txid,vout:0,value:3000,script:hex.encode(pool.tree.pkScript),isSpent:false,prevTx:parent.toBytes()};
- const seen:string[]=[];
  const providers={
   ark:{getInfo:async()=>info,registerIntent:async()=>'intent-42',getEventStream:async function*(){throw new Error('the round was dropped');}},
   emulator:{submitIntent:async({proof}:{proof:string})=>proof},
@@ -131,9 +185,40 @@ test('a renewal hands out its intent id before the round, and names it when the 
   wallet:async()=>({wallet:{dispose:async()=>{}},address:'',externalProgram:'',coins:[]}),
  };
  const network={network:'mutinynet',arkUrl:'https://ark.invalid',emulatorUrl:'https://emulator.invalid'} as unknown as StockNetworkInfo;
- await assert.rejects(renewRollupPool({network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
-  leaves,token,archive:{version:1,head,reserves:{},batches:0},onIntent:id=>{seen.push(id);},providers:providers as never}),/intent-42/);
+ const args={network,identity:SingleKey.fromHex('04'.repeat(32)),operatorSecret:randomBytes(32),pool:pool.tree,renewLeaf:pool.renew,
+  leaves,token,archive:{version:1 as const,head,reserves:{},batches:0},providers:providers as never};
+ return {args,parent,vtxo,providers};
+}
+
+test('a renewal hands out its intent id before the round, and names it when the round fails',async()=>{
+ const {args}=await renewalFixture(),seen:string[]=[],onIntent=(id:string)=>{seen.push(id);};
+ await assert.rejects(renewRollupPool({...args,network:{...args.network,network:'regtest'},onIntent}),/different network/);
+ assert.equal(seen.length,0);
+ await assert.rejects(renewRollupPool({...args,onIntent}),/intent-42/);
  assert.deepEqual(seen,['intent-42'],'the id reaches the caller before the round, so a stranded intent can be cleared');
+});
+
+test('cancelling during final transaction validation suppresses a valid renewal result',async t=>{
+ const {args,parent,vtxo,providers}=await renewalFixture(),commitment='ab'.repeat(32);
+ const next=parent.clone();
+ next.updateInput(0,{txid:hex.decode(parent.id)});
+ const was={...vtxo,isSpent:true,settledBy:commitment};
+ const live={...vtxo,txid:next.id,assets:[{assetId:args.token,amount:1n}],commitmentTxIds:[commitment]};
+ let joined=false;
+ t.mock.method(Batch,'join',async()=>{joined=true;return commitment;});
+ for(const cancel of [false,true]){
+  const owner=new AbortController();
+  joined=false;
+  const indexer={getVtxos:async(q:object)=>({vtxos:!joined?[vtxo]:'outpoints' in q?[was]:[live]}),
+   getVirtualTxs:async(ids:string[])=>{
+    assert.deepEqual(ids,[next.id]);
+    if(cancel)owner.abort();
+    return {txs:[base64.encode(next.toPSBT())]};
+   }};
+  const result=renewRollupPool({...args,providers:{...providers,indexer} as never,signal:owner.signal});
+  if(cancel)await assert.rejects(result,e=>e instanceof Error&&e.cause===owner.signal.reason&&owner.signal.aborted);
+  else assert.equal((await result).head.txid,next.id);
+ }
 });
 
 test('a renewal chunk carries the head and only the reserves it names, and chunks follow the expiries',async()=>{
@@ -164,6 +249,14 @@ test('a renewal chunk carries the head and only the reserves it names, and chunk
  const many=Object.fromEntries(Array.from({length:RENEWAL_CHUNK+1},(_,i)=>[id(String(10+i)),coin(1,330)]));
  assert.deepEqual(renewalChunks(many,()=>0).map(c=>c.length),[RENEWAL_CHUNK,1]);
  assert.deepEqual(renewalChunks({},()=>0),[[]],'with no reserve, one intent still renews the head');
+});
+
+test('a renewal pass does not charge again for the chunk recovered at startup',()=>{
+ const reserves=Object.fromEntries(Array.from({length:RENEWAL_CHUNK+1},(_,vout)=>[String(vout),{txid:'pool',vout}]));
+ const ids=Object.keys(reserves);
+ assert.deepEqual(renewalChunks(reserves,c=>c.vout,ids.slice(1)),[['0']]);
+ assert.deepEqual(renewalChunks(reserves,c=>c.vout,['0']),[ids.slice(1)]);
+ assert.deepEqual(renewalChunks({},()=>0,[]),[]);
 });
 
 test('a renewal repays every pool coin unchanged, pays the fee from an operator coin and returns its change',async()=>{
@@ -253,6 +346,39 @@ test('an intent no round picks up is reported absent, without confirming anythin
  assert.equal(await flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'intent-42',topics:[],waitMs:50,ark:ark as never}),'absent');
 });
 
+test('closing a recovery cancels its stream without confirming a late event or reporting absence',async()=>{
+ const owner=new AbortController(),hash=hex.encode(sha256(new TextEncoder().encode('prior')));
+ let confirmations=0,stopped=false;
+ const ark={confirmRegistration:async()=>{confirmations++;},getEventStream:async function*(signal:AbortSignal){
+  owner.abort();stopped=signal.aborted;
+  yield {type:'batch_started',id:'late',intentIdHashes:[hash]};
+  yield {type:'batch_failed',id:'late',reason:'timeout'};
+ }};
+ await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'prior',topics:[],ark:ark as never,signal:owner.signal}),{name:'AbortError'});
+ assert.deepEqual({stopped,confirmations},{stopped:true,confirmations:0});
+});
+
+test('shutdown during iterator cleanup takes precedence over a successful flush',async()=>{
+ const owner=new AbortController(),hash=hex.encode(sha256(new TextEncoder().encode('prior'))),confirmed:string[]=[];
+ const ark={confirmRegistration:async(id:string)=>{confirmed.push(id);},getEventStream:async function*(){
+  try{
+   yield {type:'batch_started',id:'ours',intentIdHashes:[hash]};
+   yield {type:'batch_failed',id:'ours',reason:'timeout'};
+  }finally{owner.abort();}
+ }};
+ await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'prior',topics:[],ark:ark as never,signal:owner.signal}),{name:'AbortError'});
+ assert.deepEqual(confirmed,['prior']);
+});
+
+test('shutdown during flush timeout cleanup takes precedence over an absent intent',async()=>{
+ const owner=new AbortController();
+ const ark={confirmRegistration:async()=>assert.fail('nothing to confirm'),getEventStream:async function*(signal:AbortSignal){
+  await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+  owner.abort();
+ }};
+ await assert.rejects(flushRollupIntent({arkUrl:'https://ark.invalid',intentId:'prior',topics:[],waitMs:5,ark:ark as never,signal:owner.signal}),{name:'AbortError'});
+});
+
 test('the pool notice carries a stalled renewal as well as a stuck batch, each on its own grace',()=>{
  const now=Date.now(),old=(ms:number)=>now-ms,BATCH=30_000;
  const batch=(ms:number)=>[{message:'proving is stuck',since:old(ms)},BATCH] as const;
@@ -275,6 +401,12 @@ test('a renewal left behind by a dead process is adopted, cleared or flushed acc
  assert.equal(leftoverRenewal(pending,pending.head,{settledBy:'cc'.repeat(32)}),'adopt','the round settled the head, so its new coins exist');
  assert.equal(leftoverRenewal(pending,pending.head,{isSpent:true}),'moved','an offchain spend is not a renewal');
  assert.equal(leftoverRenewal(pending,pending.head,{isSpent:false}),'flush');
+ assert.throws(()=>leftoverRenewal(pending,pending.head,undefined),/not indexed yet/);
+ const flushed={...pending,flushed:true as const};
+ assert.throws(()=>leftoverRenewal(flushed,pending.head,undefined),/not indexed yet/);
+ assert.equal(leftoverRenewal(flushed,pending.head,{isSpent:true}),'moved');
+ assert.equal(leftoverRenewal(flushed,pending.head,{isSpent:true,settledBy:'cc'.repeat(32)}),'adopt');
+ assert.equal(leftoverRenewal(flushed,pending.head,{isSpent:false}),'done');
 });
 
 test('an event stream that closes before the wait ends proves nothing about the intent',async()=>{

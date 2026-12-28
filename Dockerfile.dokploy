@@ -16,6 +16,7 @@ RUN node fetch-rollup-keys.mjs genesis-4.json "$SHIELDED_ROLLUP_KEYS_URL" /out/r
 FROM --platform=linux/amd64 node:24.22.1-trixie-slim AS app-build
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY vendor/arkade-os-spellbook-0.1.0-ad971104985a.tgz ./vendor/
 RUN npm ci
 COPY . .
 # The app cache's escape hatches and the private transport's pins (docs/DOKPLOY.md: App cache, Nostr carrier); RUN only sees build arguments declared here.

@@ -1,5 +1,66 @@
 # Native session safety model
 
+## Pool renewal
+
+[`PoolRenewal`](PoolRenewal.tla) starts after the operator has saved one intent for the head and one reserve. On restart [the service](../../src/rollup/service.ts) calls [`renewal.settle()`](../../src/rollup/renewal-journal.ts) to read that intent. [The renewal reader](../../src/rollup/renewal.ts) must match both coins to the same transaction before the operator replaces the archive. A competing batch goes through batch replay.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Pending: stop and restart with the journal
+    Pending --> Pending: no matching batch observed
+    Pending --> Read: renewal settled
+    Read --> Read: source unavailable or inconsistent
+    Read --> Saved: one head and reserve verified
+    Saved --> Saved: restart after saving the archive
+    Saved --> Done: clear journal entry
+    Pending --> Flushed: batch failure confirmed and saved
+    Flushed --> Flushed: missing index row or restart
+    Flushed --> Done: old head indexed and unspent
+    Pending --> Replay: another batch spent the head
+    Replay --> Done: operator applied the competing batch
+    Done --> Batch: current head indexed and customer ready
+```
+
+The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the batch resolves, the indexer eventually serves the old inputs' settlement records and the full replacement transaction, and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
+
+The operator saves `flushed: true` when the active or recovery listener sees the batch it confirmed fail. A timeout without a match leaves the intent pending. If the archive still points to that head on restart, a missing index row leaves the journal in place. A settlement requires full verification, and an unrelated spend still blocks recovery. The model counts completed flushes from the durable write. Fairness of `Flush` assumes the failure is observed and saved. The retry model below covers a missed failure.
+
+While the journal is present, the operator can reconcile a prior submission or follow the winning batch. A new customer batch waits. `FreshHead` checks this ordering. `CustomerProgress` checks that the waiting customer can start once recovery finishes. The model ends at admission and assumes a ready customer, a responsive indexer after catch-up and a fair scheduler.
+
+TLC visits 49 distinct states to depth 8. Run `PoolRenewal.cfg` with TLC and check the eight negative controls next to it. Starting a batch during incomplete renewal violates `FreshHead`, losing the flush marker violates `OneFlush`, dropping the intent on timeout or crash violates `Recoverable`, mixing in a direct payment violates `SameTx`, skipping the output check violates `ValuePreserved`, ignoring the commitment and state packet violates `Lineage`, and a stopped operator that never returns violates `Settled`.
+
+### Missed failure
+
+[`RenewalRetry`](RenewalRetry.tla) follows one saved reservation through release, refusal, a lost registration reply and a retry. arkd can settle the old claim or release it. It can accept a new claim only on a free head. The journal keeps the prior ID until the new ID is recorded. `visible` tracks live rows before registration. The head and the carried reserve must become visible. The other reserve can stay absent. After settlement, `history` represents proof that all carried inputs settled in the same commitment. `PoolRenewal` covers the replacement checks.
+
+TLC visits 102 states to depth 11. Five controls catch early registration, a missing input (`Scheduled`), losing the journal on refusal, accepting incomplete settlement history (`Durable`) and charging a chunk twice (`SingleCharge`). Four controls stall `Progress` by requiring an unrelated reserve, waiting forever after release, never releasing a claim or withholding settlement history. Completion assumes a known expiry enters the renewal window, the operator can pay, at most one reply is lost, and arkd eventually releases abandoned claims or settles the renewal.
+
+### Service handoff
+
+[`RenewalHandoff`](RenewalHandoff.tla) lets a callback return after another service acquires the archive lock. A verified renewal or replay can advance the archive before the old journal entry is removed. From then on the indexer never answers requests for the obsolete outpoint.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Waiting: read intent and await a response
+    Waiting --> Pending: close and reopen under a new owner
+    Waiting --> Flushed: current owner saves confirmation
+    Pending --> Advanced: verify renewal or replay
+    Flushed --> Advanced: verify renewal or replay
+    Advanced --> Clear: discard obsolete intent without a lookup
+    Clear --> Unconfirmed: arkd accepts but the owner closes before saving the ID
+    Unconfirmed --> Clear: arkd releases the inputs
+    Clear --> Registered: save the next intent
+    Registered --> Registered: ignore a previous owner's late result
+```
+
+`Successor` checks that the next intent survives delayed writes and removals. `Progress` requires the next registration to complete even if the old lookup never works. This assumes a finite number of handoffs and weak fairness for completing requests, advancing the archive, clearing the journal and registering the next intent. An unavailable **current** head is covered by `PoolRenewal` and still blocks new work.
+
+`LoseReply` leaves the new owner with an empty journal and reserved inputs. Progress assumes arkd eventually selects the unconfirmed registration and releases those inputs (`Release`). No timer forces this transition. In [the stalled queue control](RenewalHandoff_StalledQueue.cfg), the reservation persists and `Progress` fails.
+
+TLC explored 22 states with two owners and 112 with four. Allowing a former owner to save or delete the journal loses the new intent. Requiring a lookup of the obsolete head stalls recovery after the archive advances.
+
 ## Page and native activation ordering
 
 `PageLifecycle` models the renderer page lifecycle independently from native activation, queued health checks, late replies and explicit lock. `PageHide`/`PageReturn` anchor to `watchPageVisibility` in `app/src/page-visibility.ts`; `Inactive`/`Activate`/`Repair` anchor to the mobile window handler and `shielded_native_did_become_active` in `src-tauri/src/lib.rs`. `Poll`/`Begin`/`Dispatch`/`Complete`/`Drop` anchor to `createNativeTorMonitor` in `app/src/native-tor-monitor.ts`. The model abstracts amounts, storage, network I/O and OS delivery guarantees. It permits a lost renderer activation event; a DOM-visible status poll can recover that observation after native metadata has changed, without granting startup authority.

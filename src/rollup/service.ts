@@ -20,7 +20,6 @@ import {checkpointOf} from '../../packages/protocol/src/rollup/frontier.ts';
 import {parseRollupAddress,rollupRecipientOf} from '../../packages/protocol/src/rollup/wallet.ts';
 import {openCustomerArkWallet,withArkWallet} from '../stock/ark-wallet.ts';
 import {validateStockCheckpoint} from '../stock/checkpoint.ts';
-import {decodeStockIndexerTransaction} from '../stock/indexer.ts';
 import type {StockReleasePin} from '../stock/journal.ts';
 import {isStorageLocked} from '../storage.ts';
 import {preflightStockMutinynet,type StockNetworkInfo} from '../stock/network.ts';
@@ -28,11 +27,13 @@ import type {StockWireRequest} from '../stock/transport.ts';
 import {BATCH_WAIT_MS,type RollupSpend} from './batcher.ts';
 import {rollupEpochPoolTree,ROLLUP_STATE_PACKET,type RollupCoin,type RollupEpochLeaves} from './covenant.ts';
 import {epochNfArchivePath} from './epoch-archive-file.ts';
+import {openRollupRenewalJournal} from './renewal-journal.ts';
 import {openRollupEpochOperator,type RollupArchive,type RollupEpochOperator,type RollupEpochOperatorOptions,type RollupEpochSpend,type RollupEpochStatus,type RollupPoolCoin,type RollupTimings,type RollupTransport} from './epoch-operator.ts';
 import {loadRollupEpochLeaves,type RollupLeavesSpec} from './leaves.ts';
 import {createRollupProver,createWitnessProgram,type CircuitArtifacts,type RollupProver,type verifyRollupProof,type WitnessProgram} from './prover.ts';
-import {carriedReserves,flushRollupIntent,leftoverRenewal,renewalChunks,renewedRollupPool,renewRollupPool,rollupPoolPoints,rollupRenewalDue} from './renewal.ts';
+import {renewalChunks,renewRollupPool,rollupPoolPoints,rollupRenewalDue} from './renewal.ts';
 import {listingsOf,MAX_RESERVES} from './listings.ts';
+import {stockTransactions} from '../stock/indexer.ts';
 import {decodeEpochSpend,encodeEpochSpend,openSpendStore,type CoinRef,type EncodedEpochSpend} from './spend-store.ts';
 import {createRollupTransport} from './transport.ts';
 
@@ -47,7 +48,7 @@ const HEAD_SATS=1000,MINIMUM_FUNDING_SATS=2000,SIGN_TIMEOUT_MS=30_000;
 const SETUP_MEMORY_BYTES=6*1024**3,SETUP_ATTEMPTS=3,SETUP_RETRY_MS=10*60_000;
 // arkd sweeps a pool coin at its batch expiry, so the pool moves to a fresh round well before. A batch inherits its
 // earliest input expiry, so a deposit coin may shorten the head's life, but never below the renewal threshold's reach.
-const RENEW_BEFORE_MS=48*3600_000,RENEW_CHECK_MS=10*60_000,DEPOSIT_FLOOR_MS=24*3600_000,LIST_CHECK_MS=60_000,NOTICE_AFTER_MS=30_000;
+const RENEW_BEFORE_MS=48*3600_000,RENEW_CHECK_MS=10*60_000,RENEW_RETRY_MS=5000,DEPOSIT_FLOOR_MS=24*3600_000,LIST_CHECK_MS=60_000,NOTICE_AFTER_MS=30_000;
 // Batching retries every second but renewal only every RENEW_CHECK_MS, so one blip would read as a stall for most of that gap.
 export const RENEW_NOTICE_AFTER_MS=RENEW_CHECK_MS+NOTICE_AFTER_MS;
 export const rollupNotice=(reasons:readonly (readonly [{message:string;since:number}|undefined,number])[],now:number):string|undefined=>
@@ -260,7 +261,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  };
  /** A deposit coin as the indexer knows it: value, script and asset holdings come from there, never from the client. */
  const resolveCoin=async(c:CoinRef):Promise<RollupCoin&{assetAmount?:bigint;assetId?:string}>=>{
-  const raw=(await live!.indexer.getVirtualTxs([c.txid])).txs.map(decodeStockIndexerTransaction).find(tx=>tx.id===c.txid);
+  const raw=await stockTransactions(live!.indexer)(c.txid);
   const output=raw&&c.vout<raw.outputsLength?raw.getOutput(c.vout):undefined,tree=VtxoScript.decode(hex.decode(c.tapTree));
   if(!raw||!output?.script||hex.encode(output.script)!==hex.encode(tree.pkScript))throw new Error('The deposit coin is not indexed under that tree.');
   const assets=(await live!.indexer.getVtxos({outpoints:[{txid:c.txid,vout:c.vout}]})).vtxos.find(v=>v.txid===c.txid&&v.vout===c.vout)?.assets??[];
@@ -321,8 +322,8 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    for(let i=0;i<30&&!head;i++){await sleep(1000);head=(await indexer.getVtxos({scripts:[script],spendableOnly:true})).vtxos.find(v=>v.txid===txid);}
    if(!head)throw new Error(`Genesis ${txid} is not indexed yet.`);
   }
-  const raw=(await indexer.getVirtualTxs([head.txid])).txs.map(decodeStockIndexerTransaction).find(tx=>tx.id===head!.txid)!;
-  if(!Extension.fromTx(raw).getPacketByType(ROLLUP_STATE_PACKET))throw new Error('The pool head carries no state packet.');
+  const raw=await stockTransactions(indexer)(head.txid);
+  if(!raw||!Extension.fromTx(raw).getPacketByType(ROLLUP_STATE_PACKET))throw new Error('The pool head carries no state packet.');
   const saved=rollupGenesisOf({token,head:{txid:head.txid,vout:head.vout,value:head.value,sourceTxHex:hex.encode(raw.toBytes(true,true))},serverKey:network.serverKey,emulatorKey:network.emulatorKey,epochLen});
   writeFileSync(join(o.directory,'genesis.json'),JSON.stringify(saved),{flag:'wx'});
   log(`genesis ${head.txid}:${head.vout} token ${token}`);
@@ -405,7 +406,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
  function run(){
   const {operator}=live!;let paused=false,ticking:Promise<unknown>|undefined,lastError='',lock:Promise<unknown>=Promise.resolve();
   /** Renewal, listing and /external move the head or reserves, so batches pause and they run one at a time; only a follow goes while a batch is unresolved, since following the winner is what drops it. */
-  const exclusive=<T>(work:()=>Promise<T>,following=false)=>{const turn=lock.then(async()=>{paused=true;try{await ticking?.catch(()=>{});if(!following&&operator.status().pending)throw new Error('a submitted batch is unresolved; this waits.');return await work();}finally{paused=false;}});lock=turn.catch(()=>{});return turn;};
+  const exclusive=<T>(work:()=>Promise<T>,following=false)=>{const turn=lock.then(async()=>{paused=true;try{await ticking?.catch(()=>{});ending.signal.throwIfAborted();if(!following&&operator.status().pending)throw new Error('a submitted batch is unresolved; this waits.');return await work();}finally{paused=false;}});lock=turn.catch(()=>{});return turn;};
   follow=work=>exclusive(work,true);
   const note=(message:string)=>{if(message!==lastError)log(message);lastError=message;};
   const sweep=()=>{
@@ -417,6 +418,11 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
+  const beforeMs=o.renewBeforeMs??RENEW_BEFORE_MS;
+  const renewal=openRollupRenewalJournal({directory:o.directory,signal:ending.signal,log,arkUrl:live!.network.arkUrl,token:live!.genesis.token,
+   pool:live!.pool.tree,indexer:live!.indexer,archive:()=>operator.status().archive,relocate:operator.relocate,
+   renewal:{beforeMs,run:request=>renewRollupPool({...request,network:live!.network,identity,operatorSecret,pool:live!.pool.tree,
+    renewLeaf:live!.pool.renew,leaves:live!.leaves,token:live!.genesis.token,providers:{wallet:p.wallet}})}});
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
   const schedule=(ms:number)=>{if(stopped)return;if(next){clearTimeout(next);timers.delete(next);}next=later(()=>{next=undefined;void tick();},ms);};
   const tick=async()=>{
@@ -424,7 +430,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    running=true;again=false;
    try{
     if(!paused){
-     try{ticking=operator.tick();const r=await ticking as Awaited<ReturnType<RollupEpochOperator['tick']>>;if(r&&'txid' in r){log(`batch ${r.batch} ${r.txid}`+(r.timings?` (waited ${r.timings.waitedMs} ms, proved in ${r.timings.proveMs} ms, published in ${r.timings.publishMs} ms)`:''));if(r.timings)lastBatch={batch:r.batch,at:Date.now(),...r.timings,rotated:rotatesAt(r.batch,operator.state.epochLen)};included(r.batch,r.txid);blocked=undefined;}else if(r){note(r.blocked);blocked={message:r.blocked,since:blocked?.since??Date.now()};}else blocked=undefined;}
+     try{ticking=operator.tick({reconcileOnly:renewal.pending()});const r=await ticking as Awaited<ReturnType<RollupEpochOperator['tick']>>;if(r&&'txid' in r){log(`batch ${r.batch} ${r.txid}`+(r.timings?` (waited ${r.timings.waitedMs} ms, proved in ${r.timings.proveMs} ms, published in ${r.timings.publishMs} ms)`:''));if(r.timings)lastBatch={batch:r.batch,at:Date.now(),...r.timings,rotated:rotatesAt(r.batch,operator.state.epochLen)};included(r.batch,r.txid);blocked=undefined;}else if(r){note(r.blocked);blocked={message:r.blocked,since:blocked?.since??Date.now()};}else blocked=undefined;}
      catch(error){if(stopped)return;note((error as Error).message);blocked={message:(error as Error).message,since:blocked?.since??Date.now()};}
      finally{ticking=undefined;}
      sweep();
@@ -434,39 +440,26 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   };
   // An admitted spend can make a batch due at once; the next scheduled tick would only add up to a second.
   kick=()=>{if(running)again=true;else schedule(0);};
-  const renewalPath=join(o.directory,'renewal.json');
-  const settleRenewal=async()=>{
-   if(!existsSync(renewalPath))return;
-   const pending=readJson<{intentId:string;head:{txid:string;vout:number};reserves?:string[]}>(renewalPath),{archive}=operator.status();
-   const next=leftoverRenewal(pending,archive.head,(await live!.indexer.getVtxos({outpoints:[pending.head]})).vtxos[0]);
-   if(next==='moved')throw new Error('The pool head was spent outside this operator, which cannot follow that yet.');
-   if(next==='adopt'){
-    const moved=await renewedRollupPool(live!.indexer,live!.pool.tree,live!.genesis.token,{reserves:carriedReserves(archive.reserves,pending.reserves)});
-    await operator.relocate({head:moved.head,reserves:{...archive.reserves,...moved.reserves}});log('adopted the head an interrupted renewal created');
-   }
-   if(next==='flush')log(`interrupted renewal intent ${pending.intentId}: ${await flushRollupIntent({arkUrl:live!.network.arkUrl,intentId:pending.intentId,topics:[archive.head,...Object.values(archive.reserves)].map(c=>`${c.txid}:${c.vout}`)})}`);
-   rmSync(renewalPath,{force:true});
-  };
-  const renew=async()=>{
+  const renew=async(recovered?:string[])=>{
    if(stopped)return;
    try{
-    if(existsSync(renewalPath))await exclusive(settleRenewal);
+    if(renewal.pending())recovered=await exclusive(renewal.settle);
+    if(stopped)return;
     const {archive}=operator.status(),points=rollupPoolPoints(archive),{vtxos}=await live!.indexer.getVtxos({outpoints:points});
     // rollupRenewalDue below refuses any point the indexer left out, so the 0 never sorts a missing coin first.
     const expiresAt=(c:{txid:string;vout:number})=>vtxos.find(v=>v.txid===c.txid&&v.vout===c.vout)?.expiresAt?.getTime()??0;
     // A chunk per round, each under the lock alone, so batches keep landing between rounds.
-    if(rollupRenewalDue(points,vtxos,o.renewBeforeMs??RENEW_BEFORE_MS,Date.now()))for(const chunk of renewalChunks(archive.reserves,expiresAt))await exclusive(async()=>{
-     const from=operator.status().archive.head;
-     try{
-      const moved=await renewRollupPool({network:live!.network,identity,operatorSecret,pool:live!.pool.tree,renewLeaf:live!.pool.renew,leaves:live!.leaves,token:live!.genesis.token,archive:operator.status().archive,reserves:chunk,providers:{wallet:p.wallet},
-       onIntent:intentId=>writeFileSync(renewalPath,JSON.stringify({intentId,head:{txid:from.txid,vout:from.vout},reserves:chunk}))});
-      await operator.relocate({head:moved.head,reserves:{...operator.status().archive.reserves,...moved.reserves}});rmSync(renewalPath,{force:true});
-      log(`renewed the head and ${chunk.length} reserve(s) into round ${moved.commitment}, head ${moved.head.txid}`);
-     }catch(error){await settleRenewal().catch(e=>note('renewal: '+(e as Error).message));throw error;}
+    if(rollupRenewalDue(points,vtxos,beforeMs,Date.now()))for(const chunk of renewalChunks(archive.reserves,expiresAt,recovered))await exclusive(async()=>{
+     try{await renewal.renew(chunk);}
+     catch(error){
+      if(stopped)throw error;
+      const retried=await renewal.settle().catch(e=>note('renewal: '+(e as Error).message));
+      if(!retried)throw error;
+     }
     });
     stalled=undefined;
-   }catch(error){const message='renewal: '+(error as Error).message;note(message);stalled={message,since:stalled?.since??Date.now()};}
-   later(renew,RENEW_CHECK_MS);
+   }catch(error){if(stopped)return;const message='renewal: '+(error as Error).message;note(message);stalled={message,since:stalled?.since??Date.now()};}
+   if(!stopped)later(renew,renewal.pending()?RENEW_RETRY_MS:RENEW_CHECK_MS);
   };
   const turnedAway=new Set<string>();
   const list=async()=>{
@@ -476,9 +469,10 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     const found=listingsOf(vtxos,live!.genesis.token,new Set(Object.keys(archive.reserves)));
     for(const assetId of found.dropped)if(!turnedAway.has(assetId)){turnedAway.add(assetId);log(`the pool already holds ${MAX_RESERVES} reserves, so the listing of ${assetId} is ignored`);}
     if(found.adopt.length)await exclusive(async()=>{
+     if(renewal.pending())return;
      const reserves={...operator.status().archive.reserves};
      for(const f of found.adopt){
-      const raw=(await live!.indexer.getVirtualTxs([f.coin.txid])).txs.map(decodeStockIndexerTransaction).find(tx=>tx.id===f.coin.txid);
+      const raw=await stockTransactions(live!.indexer)(f.coin.txid);
       if(!raw)continue;
       reserves[f.assetId]={txid:f.coin.txid,vout:f.coin.vout,value:f.coin.value,sourceTxHex:hex.encode(raw.toBytes(true,true)),amount:String(f.amount)};
       log(`listed asset ${f.assetId} with ${f.amount} units at ${f.coin.txid}:${f.coin.vout}`);
@@ -488,9 +482,9 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    }catch(error){note('listing: '+(error as Error).message);}
    later(list,LIST_CHECK_MS);
   };
-  const start=()=>{void tick();void renew();void list();};
-  // A batch started before the leftover intent clears would only be refused, and its deposits dropped.
-  if(existsSync(renewalPath))void exclusive(settleRenewal).catch(error=>note('renewal: '+(error as Error).message)).finally(start);else start();
+  const start=(recovered?:string[])=>{void tick();void renew(recovered);void list();};
+  // An incomplete recovery still lets the loops retry and follow a winner. New batches wait for the journal to clear.
+  if(renewal.pending())void exclusive(renewal.settle).then(start,error=>{if(!stopped){note('renewal: '+(error as Error).message);start();}});else start();
  }
 
  const archives=join(o.directory,'operator','nullifiers');
@@ -572,10 +566,10 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   /** Follows a batch another prover got accepted; its transaction, checkpoints and reserve come from the indexer, never the caller. Without slots it is followed chain-only. */
   external:async(txid:string,slots?:FollowedSlots)=>{
    if(!live)throw new Error('The rollup pool is not open yet.');
-   const {operator,indexer}=live,txs=async(ids:string[])=>(await indexer.getVirtualTxs(ids)).txs.map(decodeStockIndexerTransaction);
-   const tx=(await txs([txid])).find(t=>t.id===txid);if(!tx)throw new Error('The indexer does not know that transaction.');
-   const ids=Array.from({length:tx.inputsLength},(_,vin)=>hex.encode(tx.getInput(vin).txid!)),found=await txs(ids),checkpoints=ids.map(id=>found.find(t=>t.id===id));
-   if(checkpoints.some(c=>!c))throw new Error('The indexer lacks a checkpoint of that transaction.');
+   const {operator,indexer}=live,read=stockTransactions(indexer);
+   const tx=await read(txid);if(!tx)throw new Error('The indexer does not know that transaction.');
+   // Each input spends output zero of its own checkpoint, even when the original VTXOs share a funding transaction.
+   const checkpoints=await read.requireAll(Array.from({length:tx.inputsLength},(_,vin)=>hex.encode(tx.getInput(vin).txid!)));
    const {archive}=operator.status(),[head]=(await indexer.getVtxos({outpoints:[{txid:archive.head.txid,vout:archive.head.vout}]})).vtxos;
    // A batch this pool already followed no longer spends the head, so its slots fill its record in rather than following it again.
    if(!head?.isSpent||head.arkTxId!==txid){
@@ -588,7 +582,7 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    if(spender?.txid!==txid)spender={txid,at:Date.now()};
    // The SDK turns an empty or garbled time into the epoch or an Invalid Date, and a transaction cannot land after this process saw it spend the head.
    const landedAt=created instanceof Date&&Number.isFinite(created.getTime())&&created.getTime()>0?Math.min(created.getTime(),spender.at):spender.at;
-   const followed={tx,checkpoints:checkpoints as Transaction[],at:landedAt,...(reserveAmount!==undefined?{reserveAmount}:{})};
+   const followed={tx,checkpoints,at:landedAt,...(reserveAmount!==undefined?{reserveAmount}:{})};
    const result=await follow(()=>operator.follow({...followed,slots}));if(spender?.txid===txid)spender=undefined;included(result.batch,result.txid);return result;
   },
   submit:async(spend:Omit<RollupEpochSpend,'receivedAt'>,coin?:CoinRef)=>{

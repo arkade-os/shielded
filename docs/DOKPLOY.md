@@ -4,13 +4,46 @@ Create a Dokploy **Application** from this repository and its `main` branch. Cho
 
 Add the variables from [`dokploy.env.example`](../dokploy.env.example) to the runtime environment. Only Mutinynet is supported. Read [FEE-WALLET.md](FEE-WALLET.md) before setting the deposit fee variables.
 
-Use a single-node host. In **Advanced → Volumes/Mounts**, mount one persistent volume at `/data` and set the container port to `8792`. Keep one replica: the pool journal allows a single writer. The default Swarm update order works: a replacement reports healthy while it waits for the previous container to release the pool, then takes over. Keep the volume across updates. It holds the operator keys, the proving keys and the pool journal; losing it loses the pool. It also keeps a verified copy of the current native app release under `native-releases/` (about 500 MB, briefly twice that while a new release replaces it); the download page serves that copy and falls back to GitHub until it is complete.
+Use a single-node host. Mount one persistent volume at `/data` under **Settings → Volumes** (**Advanced → Volumes** in Dokploy 0.31). Set the container port to `8792`. Keep one replica. The pool journal allows a single writer. Keep the volume across updates and rollbacks. It holds the operator keys, the proving keys and the pool journal. Losing it loses the pool. It also keeps a verified copy of the current native app release under `native-releases/` (about 500 MB, briefly twice that while a new release replaces it). The download page serves that copy and falls back to GitHub until it is complete.
 
-On first start the service copies those keys onto the volume and verifies them. It then shows an operator funding address in `/api/rollup/status`. Send at least 2,000 sats there and the service creates the pool.
+**New pool only.** On first start the service copies the proving keys onto the volume and verifies them. It then shows an operator funding address in `/api/rollup/status`. Send at least 2,000 sats there and the service creates the pool.
 
-For the domain, point an A record at the Dokploy server. In the application's **Domains** settings, route the hostname to port `8792` over HTTP and enable HTTPS. The wallet is at `https://HOSTNAME/wallet` and the health check at `/health`. Do not expose port `8792` directly; Dokploy's proxy handles public traffic.
+For the domain, point an A record at the Dokploy server. In **Settings → Networking → Domains** (**Domains** in 0.31), route the hostname to port `8792` over HTTP and enable HTTPS. The wallet is at `https://HOSTNAME/wallet` and the health check at `/health`. Keep port `8792` private. Dokploy's proxy handles public traffic.
 
 Pushes to `main` deploy automatically and do not wait for GitHub Actions. Confirm a deploy by the bundle hash the site serves, not by Dokploy's status.
+
+## Upgrades and rollbacks
+
+**Disable automatic rollback before deploying.** An older build can delete a pending renewal if the indexer has not returned the pool head. The pool can still report `ready` with the same token and script after losing that recovery record.
+
+In Dokploy 0.32, open **Settings → Deploy → Swarm → Advanced service spec**. In 0.31, open **Advanced → Cluster Settings → Swarm Settings**. Set **Order** to **Stop first** (`stop-first`) in both **Update config** and **Rollback config**. In **Update config**, set **Failure action** to **Pause**. Save both forms. Disable any other automation that can restore an older image.
+
+Record `pool.token` and `pool.script` from `/api/rollup/status` before changing builds. Wait until the old process has exited before starting its replacement on the same volume. Older builds can still write the journal after releasing the pool lock.
+
+If arkd accepted a registration before shutdown but the reply arrived too late to save its ID, the new service has no ID to confirm. Even with no journal, arkd can refuse another spend of those inputs. On arkd v0.9.29, the ten-minute proof validity window gives no deadline for releasing the reservation. Let the service retry. If conflicts persist, have the arkd operator check batch selection, the minimum participant count and release of the input claims.
+
+If the log says `The pool head is not indexed yet`, check both the transaction ID and the output index of `pool.head` against the configured indexer. Restore access or resync it. Even with no renewal journal, fresh batches wait for this row. Admitted spends stay queued and resume automatically if the head is still unspent.
+
+`No matching batch was observed` leaves the saved ID in place. Check the arkd event stream, batch selection and settlement records. Neither an empty queue lookup nor an expired proof establishes that arkd released the inputs.
+
+If both listeners missed a failure, leave the compatible build running. After a three-minute wait without a match, it rechecks the head. The retry needs a known pool expiry inside the renewal window (48 hours by default), the usual operator fee and live index rows for the head and each reserve listed in `renewal.json`. If the list is absent, all reserves are required. A missing row outside the recorded chunk can delay the next scheduled pass but does not block this retry. Conflicting or duplicate rows still stop it.
+
+The operator retries the same inputs. This requires arkd's [exclusive input claims](https://github.com/arkade-os/arkd/blob/v0.9.29/internal/infrastructure/live-store/redis/intents.go#L65-L138) and [spent-input checks](https://github.com/arkade-os/arkd/blob/v0.9.29/internal/core/application/service.go#L2709-L2800). A refusal keeps the old ID. A new ID replaces it before the operator joins the batch. Verify that settlement advances the archive and clears the journal.
+
+If arkd keeps refusing the claim, contact its operator with the saved intent ID and head outpoint. Check the fee balance and indexer coverage too. A stalled queue can still block new batches and reserve listings indefinitely. Never edit the journal, advance the renewal window or submit a separate intent to test for release.
+
+**Before a manual rollback**, suspend automatic deployments. **Do not start an older build** until recovery is complete.
+
+1. Run this build or a compatible recovery build with the original volume and operator keys. Check the operator logs and verify the current `pool.head` outpoint (`txid` and `vout`) from `/api/rollup/status` against the indexer. If the head is missing, restore indexer access and let recovery finish.
+2. Stop the service. After its process has exited, check the retained volume for `/data/rollup4/renewal.json`. If the file exists, even with `flushed: true`, confirm the current head is still indexed before restarting the compatible build. Let that build clear the journal itself. Never delete or edit the file. Repeat both checks after recovery.
+
+   If the archive still points to the journaled head and the renewal settled, check **every input carried by that renewal**. For each asset ID listed under `reserves` in `renewal.json`, look up its archived outpoint. A journal without that field carried all archived reserves. The indexer must show the old head and each carried outpoint spent by the same commitment. Recovery also needs the live replacement outputs and their transaction. If a spent row is missing, restore the historical index data. Re-registering spent inputs cannot repair it.
+
+   A missing settlement row blocks new batches and reserve listings even if the new coins are visible. Check the outpoint and commitment in the operator log and restore or resync the indexer. Replay applies only if a competing batch spent the head.
+
+3. Start the older build only once you have verified the head and confirmed the journal is absent with the service stopped. If either check is inconclusive, keep the older build stopped.
+
+After any change, check that `/api/rollup/status` returns `phase` equal to `ready` and the original token and script. If the service asks to fund a new pool or either value differs, stop and check the volume mount.
 
 ## App cache
 
@@ -18,7 +51,7 @@ The browser wallet runs from a service worker cache. Worker registrations revali
 
 **Forcing.** `SHIELDED_APP_CACHE_FORCE=1` is only for a release that crashes before the Update bar can show: a browser installs the forced build and reloads its tabs without asking. Set it as a build argument, deploy, then purge `/sw.js` in Cloudflare. Unset it before the next push to `main` deploys, or every later deploy skips consent too.
 
-**Rollback.** A forced build of the last good commit. If that commit predates the app cache, its build has no worker and answers `/sw.js` with a 404, which leaves the old worker in control. Deploy a cache-enabled build with `SHIELDED_APP_CACHE_OFF=1` first, keep it deployed until affected browsers have fetched it (at least a day, plus however long their users take to visit), and only then roll back to the older commit.
+**Rollback.** Follow the [pool rollback procedure](#upgrades-and-rollbacks) before deploying a forced build of the last good commit. If that commit predates the app cache, its build has no worker and answers `/sw.js` with a 404, which leaves the old worker in control. Deploy a cache-enabled build with `SHIELDED_APP_CACHE_OFF=1` first, keep it deployed until affected browsers have fetched it (at least a day, plus however long their users take to visit), and repeat the pool checks before rolling back to the older commit.
 
 **Security headers.** The response headers, the Content-Security-Policy among them, live in `src/security-headers.ts`, and the build hashes them into the worker version, so a policy change ships as a new worker. An install that meets a container still sending the previous headers fails and is retried at a later update check, so a rolling deploy cannot pin the old policy; a forced build skips that check, so let its rollout finish before purging `/sw.js`. The worker serves wallet pages with the headers it stored, so an installed wallet gets a new policy only when its user taps Update or closes every tab. A wrong policy is therefore fixed forward with a new build, or a `SHIELDED_APP_CACHE_FORCE=1` build, not by reverting the server. `Strict-Transport-Security` starts at one day, because browsers keep it after a revert.
 

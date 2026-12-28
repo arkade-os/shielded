@@ -10,7 +10,7 @@ import (
 
 // buildRollupRenewalLeaf renews pool coins unchanged, in a register intent only.
 // Its witness is the operator's BIP340 signature over sha256(cosigners JSON ||
-// head outpoint), because arkd re-queues an unconfirmed intent and locks its coins.
+// head outpoint), because even an unconfirmed registration reserves its inputs.
 func buildRollupRenewalLeaf(token asset.AssetId, operator []byte) ([]byte, error) {
 	if len(operator) != 32 {
 		return nil, errors.New("renewal operator key must be 32-byte x-only")

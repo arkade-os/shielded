@@ -41,7 +41,11 @@ export function createRollupTransport(network:StockNetworkInfo,providers:{emulat
    return landedOrAnswered(answer,()=>stock.lookup(request));
   },
   unspent:async coin=>live(await coinOf(coin)),
-  spentBy:async coin=>{const v=await coinOf(coin);return v?.isSpent?v.arkTxId||v.settledBy||'an unknown transaction':undefined;},
+  spentBy:async coin=>{
+   const v=await coinOf(coin);
+   if(!v)throw new Error('The pool head is not indexed yet.');
+   return v.isSpent?v.arkTxId||v.settledBy||'an unknown transaction':undefined;
+  },
   // A client that misstates its coin's value or assets would unbalance the batch arkd checks, so compare both.
   fresh:async(coin,floorMs)=>{
    const v=await coinOf(coin);

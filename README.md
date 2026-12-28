@@ -15,6 +15,24 @@ A private pool for Bitcoin and Arkade assets on Arkade. Inside the pool, value m
 - Anyone can list an Arkade asset by sending one unit and 330 sats to the pool address; the operator turns it into that asset's reserve.
 - The operator renews the head and reserves in fresh batch swaps, eight reserves per swap, 48 hours before they expire.
 
+## Following the pool
+
+The wallet and the operator read indexed transactions by ID with `@arkade-os/spellbook/txid-reader`. Each operation has its own reader. Concurrent wallets keep separate requests and a later check asks the indexer again.
+
+Even without a pending renewal, a fresh batch needs the current head in the index. If that row is missing, the operator keeps admitted spends queued and retries before proving or submitting a batch.
+
+Before saving a renewal, the operator matches the settlement of the old head and carried reserves to the commitment of the new coins. It reads all their outputs from one transaction, checks their order, scripts, sats, asset IDs and amounts, and compares the state packet with the archived head. A missing current head or inconsistent transaction leaves the intent on disk. After a verified renewal or replay advances the archive, recovery can clear the prior intent without looking up the obsolete outpoint.
+
+Both listeners save a failure only for the batch they confirmed. If they miss it, a timeout leaves the saved intent in place. Once a known pool expiry makes renewal due, a retry needs live index rows for the head and the saved reserve chunk. A missing row for a reserve outside that chunk does not block the retry. This relies on arkd rejecting a second claim on a reserved or spent head. Only a fresh registration ID replaces the old ID. The operator skips that chunk for the rest of the renewal pass. New batches and listings wait for recovery. See the [operator recovery checks](docs/DOKPLOY.md#upgrades-and-rollbacks).
+
+Closing the service cancels its renewal streams before it releases the pool lock. Cancellation during the last index read also rejects the renewal result. A settlement can still have occurred. Late responses cannot change the next operator's journal. If arkd accepts an intent but its ID never reaches disk, the successor can encounter reserved inputs until arkd processes the registration and releases them. Proof expiry gives no release deadline. Recovery needs the operator's keys, the journal and an indexer that reports settlement of every carried pool input as well as the replacement transaction.
+
+The operator still signs each renewal and pays its fee. The pool token, private notes, proof keys and covenant leaves are unchanged. Existing archives need no conversion. Keep the journal and the original operator keys. [Disable automatic rollback before upgrading](docs/DOKPLOY.md#upgrades-and-rollbacks). An older build can discard an unresolved renewal. Let a compatible build finish recovery and clear `renewal.json` before any downgrade.
+
+The checked-in package under `vendor/` is the [verified SDK build](https://github.com/arkade-os/ts-sdk/commit/07b40cbb) pinned by the lockfile. Include it in the build context for `npm ci`. The [dedicated vault package](https://github.com/arkade-os/ts-sdk/pull/1411) is the intended home for the reader once published.
+
+To reproduce the archive, use Node 24.22.1, pnpm 10.25.0 and npm 11.19.1 with the SDK commit above. Start with LF line endings and convert only `packages/spellbook/lib/dia.ark` and `packages/spellbook/lib/ocr2.ark` to CRLF, matching the original checkout. Run `pnpm install --frozen-lockfile --ignore-scripts` at the SDK root, then `npm pack` in `packages/spellbook`. Check the result against the lockfile integrity or SHA-256 `ad971104985ad8eaf7a81ac686357a696fcdd47f20e98fb0e10c5921d9d4fbea`. An all-LF checkout also changes the two strings embedded by the text loader.
+
 ## Bitcoin on Mutinynet
 
 **Receive → Bitcoin** registers one fresh address with the Mutinynet executor. The wallet shows it only after saving the watch. Use the displayed minimum and send once. The executor can charge up to 100 sats. After confirmation the executor boards the coin without an interactive batch. Open the wallet to forward that coin alone to a dedicated child key and shield it. The pool deposit fee also applies. Keep this device's data until the funds are shielded. The phrase derives the keys, but a new device cannot reconstruct all executor registrations.
@@ -121,6 +139,27 @@ npm run test:rollup:epoch-witness
 ```
 
 `npm test` needs the VM binary from `npm run vm:build`; the epoch witness test needs the compiled circuits (`npm run circom && npm run rollup:compile:epoch`).
+
+### Funded renewal on isolated regtest
+
+Run `npm run vm:build` first. Set `SHIELDED_REGTEST_ROOT` to an [arkade-regtest checkout](https://github.com/ArkLabsHQ/arkade-regtest/tree/9a48e981f5f55ce1c023e7904b359b648f5835ad) with a separate project, container prefix and loopback ports in `../.env.regtest`. Start its `ark,emulator` profiles. The test reads `ARKD_PORT`, `EMULATOR_PORT` and `MEMPOOL_WEB_PORT` from that file. Use arkd, signer and wallet v0.9.29, emulator v0.0.10, the default 1% input fee and zero offchain output fee.
+
+Use time-based expiries for this test. The verified profile uses these values in `.env.regtest`.
+
+```dotenv
+ARKD_VTXO_TREE_EXPIRY=604672
+ARKD_UNILATERAL_EXIT_DELAY=86528
+ARKD_PUBLIC_UNILATERAL_EXIT_DELAY=86528
+ARKD_CHECKPOINT_EXIT_DELAY=86528
+ARKD_BOARDING_EXIT_DELAY=7775744
+ARKD_UNROLLED_VTXO_MIN_EXPIRY_MARGIN=1024
+```
+
+`npm run test:rollup:renewal` funds a new wallet from that project's regtest faucet and mines six blocks. Run it with no other participants and a minimum of one intent per batch. First the operator closes after arkd accepts a registration but before the reply reaches the journal. The test observes that intent's batch fail without confirmation. Next the active listener confirms its batch, withholds nonces and saves the observed failure for restart. A third registration stops after saving the ID. Recovery confirms that batch, then loses sight of the head after the failure. The journal must keep the flush marker. None of the three failed batches charges the operator.
+
+The test holds a real indexer response until the next owner registers a fourth intent. arkd must reject a duplicate claim, and the late response must leave the new journal unchanged. Both service listeners miss the failure, which a separate observer verifies. A wider test renewal window makes the pool due. The test hides a separate reserve worth 99,000 sats and seven units from the retry lookup. Recovery waits the full three minutes, registers the same inputs under a new ID and settles once. The separate reserve must remain unspent and unchanged in the archive.
+
+The test checks the funding checkpoints, 1,000-sat head, 330-sat reserve with ten units, state packet and operator balance change. Hiding the carried reserve's old settlement row must block adoption even with the replacement transaction available. Once that row returns, the test interrupts recovery after saving the replacement head. Restart must clear the old intent even if the old outpoint is unavailable. The test uses the service's renewal journal, a temporary archive and fixture verification keys. It exercises the operator signature and leaves the private note tree untouched. Public service startup still requires Mutinynet. See the [recovery model](spec/tla/README.md#pool-renewal).
 
 ## Deploy
 
