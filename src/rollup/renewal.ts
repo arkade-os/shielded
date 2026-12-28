@@ -49,10 +49,10 @@ export function rollupRenewalDue(points:readonly {txid:string;vout:number}[],fou
 /** The renew leaf only needs the head at input 1, so each intent carries it and this many reserves: about 16.5k of arkd's 40k WU. */
 export const RENEWAL_CHUNK=8;
 /** Reserve ids in the order they come due, a chunk per intent; with no reserve, one intent renews the head alone. */
-export function renewalChunks(reserves:Readonly<Record<string,{txid:string;vout:number}>>,expiresAt:(coin:{txid:string;vout:number})=>number):string[][]{
- const ids=Object.keys(reserves).sort((a,b)=>expiresAt(reserves[a]!)-expiresAt(reserves[b]!)),chunks:string[][]=[];
+export function renewalChunks(reserves:Readonly<Record<string,{txid:string;vout:number}>>,expiresAt:(coin:{txid:string;vout:number})=>number,recovered?:readonly string[]):string[][]{
+ const ids=Object.keys(reserves).filter(id=>!recovered?.includes(id)).sort((a,b)=>expiresAt(reserves[a]!)-expiresAt(reserves[b]!)),chunks:string[][]=[];
  for(let i=0;i<ids.length;i+=RENEWAL_CHUNK)chunks.push(ids.slice(i,i+RENEWAL_CHUNK));
- return chunks.length?chunks:[[]];
+ return chunks.length||recovered?chunks:[[]];
 }
 /** The reserves an intent carries, in its output order; an id the archive lacks is refused, since skipping it would shift every later vout. */
 export function carriedReserves<T>(reserves:Readonly<Record<string,T>>,ids:readonly string[]=Object.keys(reserves)):Record<string,T>{

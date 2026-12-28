@@ -21,7 +21,7 @@ import {openCustomerArkWallet,withArkWallet} from '../src/stock/ark-wallet.ts';
 import {hash,keySet,le32,scratch} from '../tests/fixtures/epoch-service.ts';
 
 // Opt in with an isolated arkade-regtest checkout. Only its faucet funds this ephemeral operator.
-test('an operator renews a pool head and its reserve, then reconstructs them from the indexer',{timeout:310_000},async t=>{
+test('an operator renews a pool head and its reserve, then reconstructs them from the indexer',{timeout:500_000},async t=>{
  const root=process.env.SHIELDED_REGTEST_ROOT;
  assert(root,'Set SHIELDED_REGTEST_ROOT to a local arkade-regtest checkout.');
  const envFile=resolve(root,'..','.env.regtest'),env=parseEnv(readFileSync(envFile,'utf8'));
@@ -94,9 +94,9 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  const before=await balance();
  const interrupted=join(dir,'renewal.json'),saved=join(dir,'relocated.json');
  const archived=():RollupArchive=>existsSync(saved)?JSON.parse(readFileSync(saved,'utf8')):archive;
- const journal=(owner:AbortController,getVtxos?:RestIndexerProvider['getVtxos'])=>{
+ const journal=(owner:AbortController,getVtxos?:RestIndexerProvider['getVtxos'],renewal?:Parameters<typeof openRollupRenewalJournal>[0]['renewal'])=>{
   const reader=new RestIndexerProvider(arkUrl);
-  return openRollupRenewalJournal({directory:dir,signal:owner.signal,token,pool:pool.tree,arkUrl,archive:archived,
+  return openRollupRenewalJournal({directory:dir,signal:owner.signal,token,pool:pool.tree,arkUrl,archive:archived,renewal,
    indexer:{getVtxos:getVtxos??reader.getVtxos.bind(reader),getVirtualTxs:reader.getVirtualTxs.bind(reader)},
    relocate:async coins=>{writeFileSync(saved,JSON.stringify({...archive,...coins}),{flag:'wx'});owner.abort();},
    log:message=>t.diagnostic(message)});
@@ -111,7 +111,7 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
   accepted(createHash('sha256').update(id).digest('hex'));
   return id;
  };
- const observe=async()=>{
+ const observe=async(expected:Promise<string>)=>{
   const watch=new AbortController(),signal=AbortSignal.any([watch.signal,t.signal,AbortSignal.timeout(90_000)]);
   let batch='';
   try{
@@ -125,7 +125,7 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
    assert.fail('The unconfirmed registration never reached a failed batch.');
   }finally{watch.abort();}
  };
- await Promise.all([observe(),assert.rejects(renewRollupPool({...opArgs,providers:{wallet:open,ark:delayed},signal:closing.signal,
+ await Promise.all([observe(expected),assert.rejects(renewRollupPool({...opArgs,providers:{wallet:open,ark:delayed},signal:closing.signal,
   onIntent:()=>assert.fail('A closed operator received the late registration.')}),e=>e instanceof Error&&e.cause instanceof DOMException&&e.cause.name==='AbortError')]);
  assert(!existsSync(interrupted));
  assert.equal(await balance(),before);
@@ -169,7 +169,7 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  assert.equal(leftoverRenewal(readPending(),head,await oldHead()),'done');
  assert.equal(await balance(),before);
  t.diagnostic('A funded intent was interrupted after registration, flushed, and recovered from a persisted marker with the old head spendable. No charge for the failed batch.');
- const previous=new AbortController(),current=new AbortController(),successor=journal(current);
+ const previous=new AbortController(),next=new AbortController(),owner=journal(next);
  let reached=()=>{},release=()=>{};
  const arrived=new Promise<void>(resolve=>{reached=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
  t.after(()=>release());
@@ -180,17 +180,48 @@ test('an operator renews a pool head and its reserve, then reconstructs them fro
  }).settle();
  await Promise.race([arrived,late.then(()=>assert.fail('expected a held lookup'))]);
  previous.abort();
- await successor.settle();
- assert.equal(successor.pending(),false);
- const moved=await renewRollupPool({...opArgs,signal:current.signal,onIntent:async intentId=>{
+ await owner.settle();
+ assert.equal(owner.pending(),false);
+ const missed=new RestArkProvider(arkUrl);
+ let hashId!:(hash:string)=>void;
+ const unseen=new Promise<string>(resolve=>{hashId=resolve;});
+ missed.registerIntent=async request=>{
+  const id=await ark.registerIntent(request);
+  hashId(createHash('sha256').update(id).digest('hex'));
+  await assert.rejects(ark.registerIntent(request),/duplicated input|already registered|already.*intent|already.*reserved/i);
+  return id;
+ };
+ await Promise.all([observe(unseen),assert.rejects(renewRollupPool({...opArgs,providers:{wallet:open,ark:missed},signal:next.signal,onIntent:async intentId=>{
   assert.notEqual(intentId,prior.intentId);
-  successor.record({intentId,head:{txid,vout:0},reserves:[reserve]});
+  owner.record({intentId,head:{txid,vout:0},reserves:[reserve]});
   const recorded=readFileSync(interrupted);
   release();
   await assert.rejects(late,{name:'AbortError'});
   assert.deepEqual(readFileSync(interrupted),recorded);
- }});
+  next.abort();
+  throw new Error('test shutdown before observing failure');
+ }}),/test shutdown before observing failure/)]);
  t.diagnostic('A delayed funded head lookup returned after handoff. The next registered intent survived byte for byte.');
+ const lost=readPending(),unchanged=readFileSync(interrupted),started=Date.now();
+ assert.equal(lost.flushed,undefined);
+ assert.equal(await balance(),before);
+ const retrying=new AbortController(),results:Awaited<ReturnType<typeof renewRollupPool>>[]=[];
+ const recoveryJournal=journal(retrying,undefined,{beforeMs:365*86400_000,run:async request=>{
+  assert(Date.now()-started>=179_000);
+  assert.deepEqual(readFileSync(interrupted),unchanged);
+  assert.deepEqual(request.reserves,[reserve]);
+  const result=await renewRollupPool({...opArgs,...request});
+  results.push(result);
+  retrying.abort();
+  return result;
+ }});
+ await assert.rejects(recoveryJournal.settle(),{name:'AbortError'});
+ assert.equal(results.length,1);
+ const [moved]=results,current=new AbortController(),successor=journal(current);
+ assert.notEqual(readPending().intentId,lost.intentId);
+ assert.deepEqual(readPending(),{...lost,intentId:readPending().intentId});
+ assert(!existsSync(saved));
+ t.diagnostic('arkd refused a duplicate claim. After both listeners missed the failure, a due renewal replaced the saved ID and settled once.');
  const after=await balance(),fee=before-after;
  assert.equal(fee,(before+1330)/100);
  assert.notEqual(moved.head.txid,txid);

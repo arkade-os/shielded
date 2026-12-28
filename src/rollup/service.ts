@@ -418,8 +418,11 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
     const since=entered.get(id);if(since!==undefined&&!waiting.has(id)&&performance.now()-since>3600_000){tracked.delete(id);entered.delete(id);removeRecord(id);warned.delete(id);}
    }
   };
+  const beforeMs=o.renewBeforeMs??RENEW_BEFORE_MS;
   const renewal=openRollupRenewalJournal({directory:o.directory,signal:ending.signal,log,arkUrl:live!.network.arkUrl,token:live!.genesis.token,
-   pool:live!.pool.tree,indexer:live!.indexer,archive:()=>operator.status().archive,relocate:operator.relocate});
+   pool:live!.pool.tree,indexer:live!.indexer,archive:()=>operator.status().archive,relocate:operator.relocate,
+   renewal:{beforeMs,run:request=>renewRollupPool({...request,network:live!.network,identity,operatorSecret,pool:live!.pool.tree,
+    renewLeaf:live!.pool.renew,leaves:live!.leaves,token:live!.genesis.token,providers:{wallet:p.wallet}})}});
   let running=false,again=false,next:ReturnType<typeof setTimeout>|undefined;
   const schedule=(ms:number)=>{if(stopped)return;if(next){clearTimeout(next);timers.delete(next);}next=later(()=>{next=undefined;void tick();},ms);};
   const tick=async()=>{
@@ -437,24 +440,22 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
   };
   // An admitted spend can make a batch due at once; the next scheduled tick would only add up to a second.
   kick=()=>{if(running)again=true;else schedule(0);};
-  const renew=async()=>{
+  const renew=async(recovered?:string[])=>{
    if(stopped)return;
    try{
-    if(renewal.pending())await exclusive(renewal.settle);
+    if(renewal.pending())recovered=await exclusive(renewal.settle);
     if(stopped)return;
     const {archive}=operator.status(),points=rollupPoolPoints(archive),{vtxos}=await live!.indexer.getVtxos({outpoints:points});
     // rollupRenewalDue below refuses any point the indexer left out, so the 0 never sorts a missing coin first.
     const expiresAt=(c:{txid:string;vout:number})=>vtxos.find(v=>v.txid===c.txid&&v.vout===c.vout)?.expiresAt?.getTime()??0;
     // A chunk per round, each under the lock alone, so batches keep landing between rounds.
-    if(rollupRenewalDue(points,vtxos,o.renewBeforeMs??RENEW_BEFORE_MS,Date.now()))for(const chunk of renewalChunks(archive.reserves,expiresAt))await exclusive(async()=>{
-     const from=operator.status().archive.head;
-     const record=(intentId:string,flushed?:true)=>renewal.record({intentId,head:{txid:from.txid,vout:from.vout},reserves:chunk,flushed});
-     try{
-      const moved=await renewRollupPool({signal:ending.signal,network:live!.network,identity,operatorSecret,pool:live!.pool.tree,renewLeaf:live!.pool.renew,leaves:live!.leaves,token:live!.genesis.token,archive:operator.status().archive,reserves:chunk,providers:{wallet:p.wallet},
-       onIntent:record,onBatchFailed:id=>record(id,true)});
-      await renewal.adopt(moved);
-      log(`renewed the head and ${chunk.length} reserve(s) into round ${moved.commitment}, head ${moved.head.txid}`);
-     }catch(error){if(!stopped)await renewal.settle().catch(e=>note('renewal: '+(e as Error).message));throw error;}
+    if(rollupRenewalDue(points,vtxos,beforeMs,Date.now()))for(const chunk of renewalChunks(archive.reserves,expiresAt,recovered))await exclusive(async()=>{
+     try{await renewal.renew(chunk);}
+     catch(error){
+      if(stopped)throw error;
+      const retried=await renewal.settle().catch(e=>note('renewal: '+(e as Error).message));
+      if(!retried)throw error;
+     }
     });
     stalled=undefined;
    }catch(error){if(stopped)return;const message='renewal: '+(error as Error).message;note(message);stalled={message,since:stalled?.since??Date.now()};}
@@ -481,9 +482,9 @@ export async function openRollupService(o:{directory:string;circuits:string;setu
    }catch(error){note('listing: '+(error as Error).message);}
    later(list,LIST_CHECK_MS);
   };
-  const start=()=>{void tick();void renew();void list();};
+  const start=(recovered?:string[])=>{void tick();void renew(recovered);void list();};
   // An incomplete recovery still lets the loops retry and follow a winner. New batches wait for the journal to clear.
-  if(renewal.pending())void exclusive(renewal.settle).catch(error=>{if(!stopped)note('renewal: '+(error as Error).message);}).finally(start);else start();
+  if(renewal.pending())void exclusive(renewal.settle).then(start,error=>{if(!stopped){note('renewal: '+(error as Error).message);start();}});else start();
  }
 
  const archives=join(o.directory,'operator','nullifiers');

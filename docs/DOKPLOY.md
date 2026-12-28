@@ -24,7 +24,11 @@ If arkd accepted a registration before shutdown but the reply arrived too late t
 
 If the log says `The pool head is not indexed yet`, check both the transaction ID and the output index of `pool.head` against the configured indexer. Restore access or resync it. Even with no renewal journal, fresh batches wait for this row. Admitted spends stay queued and resume automatically if the head is still unspent.
 
-`No matching batch was observed` means the operator still needs evidence for the saved intent. It retries with the same ID while the head is unspent. Check the arkd event stream, batch selection and settlement records. If both listeners missed the batch failure and no settlement or competing spend can be verified, recovery can remain blocked indefinitely. Escalate to the arkd operator with the saved intent ID and head outpoint. Preserve the journal even if the proof has expired.
+`No matching batch was observed` leaves the saved ID in place. Check the arkd event stream, batch selection and settlement records. Neither an empty queue lookup nor an expired proof establishes that arkd released the inputs.
+
+If both listeners missed a failure, leave the compatible build running. After a three-minute wait without a match, it rechecks the head. If the pool is due for renewal (by default, within 48 hours of the first expiry) and all pool outpoints are live, it tries the same head and reserve chunk with the usual operator fee. This requires arkd's [exclusive input claims](https://github.com/arkade-os/arkd/blob/v0.9.29/internal/infrastructure/live-store/redis/intents.go#L65-L138) and [spent-input checks](https://github.com/arkade-os/arkd/blob/v0.9.29/internal/core/application/service.go#L2709-L2800). A refusal keeps the old ID. A new ID replaces it before the operator joins the batch. Verify that settlement advances the archive and clears the journal.
+
+If arkd keeps refusing the claim, contact its operator with the saved intent ID and head outpoint. Check the fee balance and indexer coverage too. A stalled queue can still block new batches and reserve listings indefinitely. Never edit the journal, advance the renewal window or submit a separate intent to test for release.
 
 **Before a manual rollback**, suspend automatic deployments. **Do not start an older build** until recovery is complete.
 

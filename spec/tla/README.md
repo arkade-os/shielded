@@ -24,11 +24,17 @@ stateDiagram-v2
 
 The model allows one crash, including after settlement and before the reply arrives. Completion assumes the operator restarts, the batch resolves, the indexer eventually serves the old inputs' settlement records and the full replacement transaction, and any competing batch can be replayed. It abstracts the signature, proof system and transaction ID binding. The funded test checks the renewal leaf, state packet, asset packet and commitment.
 
-The operator saves `flushed: true` when the active or recovery listener sees the batch it confirmed fail. A timeout without a match leaves the intent pending. If the archive still points to that head on restart, a missing index row leaves the journal in place. A settlement requires full verification, and an unrelated spend still blocks recovery. The model counts completed flushes from the durable write. Fairness of `Flush` assumes the failure is observed and saved. If the event is missed or the operator crashes before saving it, progress is not guaranteed.
+The operator saves `flushed: true` when the active or recovery listener sees the batch it confirmed fail. A timeout without a match leaves the intent pending. If the archive still points to that head on restart, a missing index row leaves the journal in place. A settlement requires full verification, and an unrelated spend still blocks recovery. The model counts completed flushes from the durable write. Fairness of `Flush` assumes the failure is observed and saved. The retry model below covers a missed failure.
 
 While the journal is present, the operator can reconcile a prior submission or follow the winning batch. A new customer batch waits. `FreshHead` checks this ordering. `CustomerProgress` checks that the waiting customer can start once recovery finishes. The model ends at admission and assumes a ready customer, a responsive indexer after catch-up and a fair scheduler.
 
 TLC visits 49 distinct states to depth 8. Run `PoolRenewal.cfg` with TLC and check the eight negative controls next to it. Starting a batch during incomplete renewal violates `FreshHead`, losing the flush marker violates `OneFlush`, dropping the intent on timeout or crash violates `Recoverable`, mixing in a direct payment violates `SameTx`, skipping the output check violates `ValuePreserved`, ignoring the commitment and state packet violates `Lineage`, and a stopped operator that never returns violates `Settled`.
+
+### Missed failure
+
+[`RenewalRetry`](RenewalRetry.tla) follows one saved reservation through release, refusal, a lost registration reply and a retry. arkd can settle the old claim or release it. It can accept a new claim only on a free head. The journal keeps the prior ID until the new ID is recorded. `Verify` abstracts the settlement checks in `PoolRenewal`.
+
+TLC visits 17 states to depth 10. The five controls expose early renewal (`Scheduled`), loss of the journal on refusal (`Durable`), charging the recovered chunk again (`SingleCharge`) and two failures of `Progress`. Waiting forever after release stalls a due pool, and retrying cannot make progress when arkd never releases an abandoned claim. Completion assumes the pool becomes due, at most one reply is lost, the operator can fund a renewal, and a new confirmed round eventually settles and becomes verifiable.
 
 ### Service handoff
 

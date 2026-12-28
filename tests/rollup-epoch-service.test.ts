@@ -22,6 +22,7 @@ import {nullifierHint} from '../packages/protocol/src/rollup/scan.ts';
 import {rollupAddressOf,rollupRecipientOf} from '../packages/protocol/src/rollup/wallet.ts';
 import {buildRollupBatchTx,rollupEpochPoolTree,rollupWitness,type SnarkProof} from '../src/rollup/covenant.ts';
 import {openRollupEpochOperator,OWN_FOLLOW_GRACE_MS,ROLLUP_RESEND_GRACE_MS} from '../src/rollup/epoch-operator.ts';
+import {openRollupRenewalJournal} from '../src/rollup/renewal-journal.ts';
 import {DEFAULT_VM_BINARY,loadRollupEpochLeaves} from '../src/rollup/leaves.ts';
 import {EPOCH_KEY_FILES,openRollupService,rollupDepositFeeFromEnv,rollupEpochLenOf,rollupEpochPin,rollupGenesisOf,rollupProvingOf,rollupSpecOf,type RollupService} from '../src/rollup/service.ts';
 import {encodeEpochSpend,openSpendStore} from '../src/rollup/spend-store.ts';
@@ -288,15 +289,21 @@ test('a queued batch waits for renewal recovery before using the archived head',
  assert.equal(service.status().pool!.batches,1);
 });
 
+function shortFlush(t:TestContext){
+ const delay=globalThis.setTimeout;
+ t.mock.method(globalThis,'setTimeout',(fn:()=>void,ms:number,...args:unknown[])=>delay(fn,ms===180_000?0:ms,...args));
+}
+
 test('a flush timeout retains the intent for a matching batch after restart',async t=>{
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-absent-'),path=join(directory,'renewal.json');
  const first=await ready(net,directory,keys,64),{txid,vout}=first.status().pool!.head;
  first.close();
  const intentId='queued',pending=JSON.stringify({intentId,head:{txid,vout},reserves:[]});
  writeFileSync(path,pending);
- const confirmed:string[]=[],delay=globalThis.setTimeout;
+ const confirmed:string[]=[];
  let available=false;
- t.mock.method(globalThis,'setTimeout',(fn:()=>void,ms:number,...args:unknown[])=>delay(fn,ms===180_000?0:ms,...args));
+ shortFlush(t);
+ const registration=t.mock.method(RestArkProvider.prototype,'registerIntent',async()=>assert.fail('renewal is not due'));
  t.mock.method(RestArkProvider.prototype,'confirmRegistration',async(id:string)=>{confirmed.push(id);});
  t.mock.method(RestArkProvider.prototype,'getEventStream',async function*(signal:AbortSignal){
   if(!available){
@@ -310,6 +317,7 @@ test('a flush timeout retains the intent for a matching batch after restart',asy
  const service=await ready(net,directory,keys);
  await until('the wait ends without a matching batch',()=>!existsSync(path)||net.logs.some(m=>m.includes('renewal: No matching batch')),net);
  service.close();
+ assert.equal(registration.mock.callCount(),0);
  assert.deepEqual(confirmed,[]);
  assert.equal(existsSync(path),true);
  assert.equal(readFileSync(path,'utf8'),pending);
@@ -426,6 +434,93 @@ function activeRenewal(t:TestContext,net:ReturnType<typeof offline>){
  t.mock.method(RestArkProvider.prototype,'getInfo',async()=>arkInfo);
  t.mock.method(RestEmulatorProvider.prototype,'submitIntent',async({proof}:{proof:string})=>proof);
 }
+
+test('a due retry requires live inputs and preserves the exact saved reserve order',async t=>{
+ const directory=scratch('rollup-epoch-retry-rows-'),path=join(directory,'renewal.json'),arkUrl='http://ark.test';
+ const indexer=new RestIndexerProvider(arkUrl),txid='ab'.repeat(32),owner=new AbortController();
+ const head={txid,vout:0,value:1000,sourceTxHex:''},coin=(vout:number)=>({...head,vout,value:330,amount:'1'});
+ const reserves={a:coin(1),b:coin(2),c:coin(3)},calls:unknown[]=[];
+ const all=[head,...Object.values(reserves)].map(c=>({...c,isSpent:false,expiresAt:new Date(Date.now()+1000)}));
+ let rows=all;
+ shortFlush(t);
+ t.mock.method(RestArkProvider.prototype,'getEventStream',async function*(signal:AbortSignal){
+  await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+ });
+ t.mock.method(indexer,'getVtxos',async({outpoints}:{outpoints:unknown[]})=>({vtxos:outpoints.length===1?[all[0]]:rows}));
+ const journal=openRollupRenewalJournal({directory,signal:owner.signal,token,pool:{pkScript:new Uint8Array()},arkUrl,indexer,
+  archive:()=>({version:1,head,reserves,batches:0}),log:()=>{},relocate:async()=>assert.fail('unexpected relocation'),
+  renewal:{beforeMs:60_000,run:async request=>{calls.push(request.reserves);throw new Error('registration refused');}}});
+ const blocked=async(ids:unknown,reason:RegExp)=>{
+  const pending=JSON.stringify({intentId:'prior',head:{txid,vout:0},reserves:ids},null,2);
+  writeFileSync(path,pending);
+  await assert.rejects(journal.settle(),reason);
+  assert.equal(readFileSync(path,'utf8'),pending);
+ };
+ for(const ids of [null,[],['a','a'],['unknown'],['constructor'],[1],'a'])await blocked(ids,/Invalid pending renewal reserves/);
+ for(rows of [all.slice(0,3),[...all,all[0]],[...all.slice(0,3),all[0]],all.map(c=>({...c,isSpent:c.vout===1}))])
+  await blocked(['c','a'],/live pool inputs|not indexed/);
+ assert.deepEqual(calls,[]);
+ rows=all;
+ await blocked(['c','a'],/registration refused/);
+ await blocked(undefined,/registration refused/);
+ assert.deepEqual(calls,[['c','a'],['a','b','c']]);
+});
+
+for(const outcome of ['reserved','released','handoff','empty ID','same ID'])test('a due renewal retries after an unobserved failure: '+outcome,async t=>{
+ const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-retry-'),path=join(directory,'renewal.json');
+ const first=await ready(net,directory,keys,64),{txid,vout}=first.status().pool!.head;
+ first.close();
+ const head={txid,vout},pending=JSON.stringify({intentId:'prior',head,reserves:[]});
+ writeFileSync(path,pending);
+ activeRenewal(t,net);shortFlush(t);
+ let attempts=0,release=()=>{},accepted=false,reopened=false;
+ const gate=new Promise<void>(resolve=>{release=resolve;}),confirmed:string[]=[];
+ t.after(()=>release());
+ t.mock.method(RestArkProvider.prototype,'registerIntent',async()=>{
+  attempts++;await gate;
+  if(outcome==='reserved')throw new Error('head still claimed');
+  if(outcome==='same ID')return 'prior';
+  if(outcome==='empty ID')return ' ';
+  accepted=true;return 'replacement';
+ });
+ t.mock.method(RestArkProvider.prototype,'confirmRegistration',async(id:string)=>{confirmed.push(id);});
+ t.mock.method(RestArkProvider.prototype,'getEventStream',async function*(signal:AbortSignal){
+  if(!reopened){
+   await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+   return;
+  }
+  yield {type:'batch_started',id:'retry',intentIdHashes:[sha('replacement')]};
+  yield {type:'batch_failed',id:'retry',reason:'nonce collection timed out'};
+ });
+ const service=await ready(net,directory,keys,64,{renewBeforeMs:90*86400_000});
+ t.after(()=>service.close());
+ await until('an attempt on the same head',()=>attempts>0||net.logs.some(m=>m.includes('renewal: No matching batch')),net);
+ assert.equal(attempts,1);
+ assert.equal(readFileSync(path,'utf8'),pending);
+ if(outcome==='handoff'){
+  service.close();
+  const successor=JSON.stringify({intentId:'next-owner',head});
+  writeFileSync(path,successor);
+  release();await nextTurn();
+  assert.equal(accepted,true);
+  assert.equal(readFileSync(path,'utf8'),successor);
+  return;
+ }
+ release();await nextTurn();
+ if(outcome!=='released'){
+  assert(net.logs.some(m=>m.includes(outcome==='reserved'?'head still claimed':'Invalid renewal intent ID')),net.logs.slice(-4).join(' | '));
+  assert.equal(readFileSync(path,'utf8'),pending);
+  return;
+ }
+ assert.deepEqual(JSON.parse(readFileSync(path,'utf8')),{intentId:'replacement',head,reserves:[]});
+ service.close();reopened=true;
+ const current=await ready(net,directory,keys);
+ t.after(()=>current.close());
+ await until('restart resolves only the replacement',()=>!existsSync(path),net);
+ assert.deepEqual(confirmed,['replacement']);
+ assert.equal(current.status().pool!.head.txid,txid);
+ assert.equal(attempts,1);
+});
 
 test('a joined renewal records its own batch failure before another index read',async t=>{
  const net=offline(),keys=keySet('epoch'),directory=scratch('rollup-epoch-joined-'),path=join(directory,'renewal.json');

@@ -251,6 +251,14 @@ test('a renewal chunk carries the head and only the reserves it names, and chunk
  assert.deepEqual(renewalChunks({},()=>0),[[]],'with no reserve, one intent still renews the head');
 });
 
+test('a renewal pass does not charge again for the chunk recovered at startup',()=>{
+ const reserves=Object.fromEntries(Array.from({length:RENEWAL_CHUNK+1},(_,vout)=>[String(vout),{txid:'pool',vout}]));
+ const ids=Object.keys(reserves);
+ assert.deepEqual(renewalChunks(reserves,c=>c.vout,ids.slice(1)),[['0']]);
+ assert.deepEqual(renewalChunks(reserves,c=>c.vout,['0']),[ids.slice(1)]);
+ assert.deepEqual(renewalChunks({},()=>0,[]),[]);
+});
+
 test('a renewal repays every pool coin unchanged, pays the fee from an operator coin and returns its change',async()=>{
  const id=(b:string)=>asset.AssetId.create(b.repeat(32),0).toString(),token=id('cc'),x=id('d1');
  const identity=SingleKey.fromHex('04'.repeat(32));
