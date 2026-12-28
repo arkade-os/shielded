@@ -8,15 +8,25 @@ Use a single-node host. Mount one persistent volume at `/data` under **Settings 
 
 **New pool only.** On first start the service copies the proving keys onto the volume and verifies them. It then shows an operator funding address in `/api/rollup/status`. Send at least 2,000 sats there and the service creates the pool.
 
-**Upgrades and rollbacks.** In Dokploy 0.32, open **Settings → Deploy → Swarm → Advanced service spec**. In 0.31, open **Advanced → Cluster Settings → Swarm Settings**. Set **Order** to **Stop first** (`stop-first`) in both **Update config** and **Rollback config**. If you rely on automatic rollback, also set **Failure action** to **Rollback** in **Update config**. Save both forms.
-
-Record `pool.token` and `pool.script` from `/api/rollup/status` before the change. Wait until the old process has exited before starting the replacement on the same volume. Older builds can still write `/data/rollup4/renewal.json` after releasing the pool lock.
-
-Check that `/api/rollup/status` returns `phase` equal to `ready` and the same token and script. If the service asks to fund a new pool or either value differs, stop and check the volume mount before proceeding. A ready service can still be recovering a renewal. Keep the journal intact and check the operator logs and indexer if a renewal remains pending.
-
 For the domain, point an A record at the Dokploy server. In **Settings → Networking → Domains** (**Domains** in 0.31), route the hostname to port `8792` over HTTP and enable HTTPS. The wallet is at `https://HOSTNAME/wallet` and the health check at `/health`. Keep port `8792` private. Dokploy's proxy handles public traffic.
 
 Pushes to `main` deploy automatically and do not wait for GitHub Actions. Confirm a deploy by the bundle hash the site serves, not by Dokploy's status.
+
+## Upgrades and rollbacks
+
+**Disable automatic rollback before deploying.** An older build can delete a pending renewal if the indexer has not returned the pool head. The pool can still report `ready` with the same token and script after losing that recovery record.
+
+In Dokploy 0.32, open **Settings → Deploy → Swarm → Advanced service spec**. In 0.31, open **Advanced → Cluster Settings → Swarm Settings**. Set **Order** to **Stop first** (`stop-first`) in both **Update config** and **Rollback config**. In **Update config**, set **Failure action** to **Pause**. Save both forms. Disable any other automation that can restore an older image.
+
+Record `pool.token` and `pool.script` from `/api/rollup/status` before changing builds. Wait until the old process has exited before starting its replacement on the same volume. Older builds can still write the journal after releasing the pool lock.
+
+**Before a manual rollback**, suspend automatic deployments. **Do not start an older build** until recovery is complete.
+
+1. Run this build or a compatible recovery build with the original volume and operator keys. Check the operator logs and verify the current `pool.head` outpoint (`txid` and `vout`) from `/api/rollup/status` against the indexer. If the head is missing, restore indexer access and let recovery finish.
+2. Stop the service. After its process has exited, check the retained volume for `/data/rollup4/renewal.json`. If the file exists, even with `flushed: true`, restart the compatible build and let it clear the journal itself. Never delete or edit the file. Repeat both checks after recovery.
+3. Start the older build only once you have verified the head and confirmed the journal is absent with the service stopped. If either check is inconclusive, keep the older build stopped.
+
+After any change, check that `/api/rollup/status` returns `phase` equal to `ready` and the original token and script. If the service asks to fund a new pool or either value differs, stop and check the volume mount.
 
 ## App cache
 
@@ -24,7 +34,7 @@ The browser wallet runs from a service worker cache. Worker registrations revali
 
 **Forcing.** `SHIELDED_APP_CACHE_FORCE=1` is only for a release that crashes before the Update bar can show: a browser installs the forced build and reloads its tabs without asking. Set it as a build argument, deploy, then purge `/sw.js` in Cloudflare. Unset it before the next push to `main` deploys, or every later deploy skips consent too.
 
-**Rollback.** A forced build of the last good commit. If that commit predates the app cache, its build has no worker and answers `/sw.js` with a 404, which leaves the old worker in control. Deploy a cache-enabled build with `SHIELDED_APP_CACHE_OFF=1` first, keep it deployed until affected browsers have fetched it (at least a day, plus however long their users take to visit), and only then roll back to the older commit.
+**Rollback.** Follow the [pool rollback procedure](#upgrades-and-rollbacks) before deploying a forced build of the last good commit. If that commit predates the app cache, its build has no worker and answers `/sw.js` with a 404, which leaves the old worker in control. Deploy a cache-enabled build with `SHIELDED_APP_CACHE_OFF=1` first, keep it deployed until affected browsers have fetched it (at least a day, plus however long their users take to visit), and repeat the pool checks before rolling back to the older commit.
 
 **Security headers.** The response headers, the Content-Security-Policy among them, live in `src/security-headers.ts`, and the build hashes them into the worker version, so a policy change ships as a new worker. An install that meets a container still sending the previous headers fails and is retried at a later update check, so a rolling deploy cannot pin the old policy; a forced build skips that check, so let its rollout finish before purging `/sw.js`. The worker serves wallet pages with the headers it stored, so an installed wallet gets a new policy only when its user taps Update or closes every tab. A wrong policy is therefore fixed forward with a new build, or a `SHIELDED_APP_CACHE_FORCE=1` build, not by reverting the server. `Strict-Transport-Security` starts at one day, because browsers keep it after a revert.
 

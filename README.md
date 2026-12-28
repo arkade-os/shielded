@@ -21,7 +21,7 @@ The wallet and the operator read indexed transactions by ID with `@arkade-os/spe
 
 Before saving a renewal, the operator matches the settlement of the old head and carried reserves to the commitment of the new coins. It reads all their outputs from one transaction, checks their order, scripts, sats, asset IDs and amounts, and compares the state packet with the archived head. A missing head or inconsistent transaction leaves the intent on disk. Recovery still needs the operator's journal and an indexer that eventually reports the spend and its transaction. A competing batch must be replayed before the operator can clear the intent.
 
-The operator still signs each renewal and pays its fee. The pool token, private notes, proof keys and covenant leaves are unchanged. Existing archives and recovery paths need no conversion. Keep the journal and the original operator keys across an upgrade or rollback.
+The operator still signs each renewal and pays its fee. The pool token, private notes, proof keys and covenant leaves are unchanged. Existing archives need no conversion. Keep the journal and the original operator keys. [Disable automatic rollback before upgrading](docs/DOKPLOY.md#upgrades-and-rollbacks). An older build can discard an unresolved renewal. Let a compatible build finish recovery and clear `renewal.json` before any downgrade.
 
 The checked-in package under `vendor/` is the [verified SDK build](https://github.com/arkade-os/ts-sdk/commit/07b40cbb) pinned by the lockfile. Include it in the build context for `npm ci`. The [dedicated vault package](https://github.com/arkade-os/ts-sdk/pull/1411) is the intended home for the reader once published.
 
